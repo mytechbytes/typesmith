@@ -6,6 +6,7 @@ use typst_syntax::ast;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
 use crate::document::{Document, EditError};
+use crate::header;
 
 /// Lengths are in centimetres. `None` leaves Typst's own value.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -31,7 +32,7 @@ const OWNED: [&str; 7] = [
 const SIDES: [&str; 4] = ["top", "bottom", "left", "right"];
 
 /// The first `set` rule for `target` that comes before any content.
-fn rule<'a>(root: &LinkedNode<'a>, target: &str) -> Option<LinkedNode<'a>> {
+fn rule<'a>(root: &LinkedNode<'a>, root_text: &str, target: &str) -> Option<LinkedNode<'a>> {
     root.children()
         .take_while(|node| {
             matches!(
@@ -47,6 +48,7 @@ fn rule<'a>(root: &LinkedNode<'a>, target: &str) -> Option<LinkedNode<'a>> {
                     | SyntaxKind::ModuleImport
             )
         })
+        .filter(|node| !header::inside_block(root_text, node.offset()))
         .find(|node| {
             node.get()
                 .cast::<ast::SetRule>()
@@ -133,7 +135,7 @@ pub fn page_setup(text: &str) -> Option<PageSetup> {
         columns: 1,
         ..PageSetup::default()
     };
-    if let Some(found) = rule(&root, "page") {
+    if let Some(found) = rule(&root, text, "page") {
         for arg in args(&found)?.get().cast::<ast::Args>()?.items() {
             let named = match arg {
                 ast::Arg::Named(named) => named,
@@ -168,7 +170,7 @@ pub fn page_setup(text: &str) -> Option<PageSetup> {
     if setup.width.is_some() || setup.height.is_some() {
         setup.paper.clear();
     }
-    if let Some(found) = rule(&root, "columns") {
+    if let Some(found) = rule(&root, text, "columns") {
         for arg in args(&found)?.get().cast::<ast::Args>()?.items() {
             if let ast::Arg::Named(named) = arg
                 && named.name().as_str() == "gutter"
@@ -249,7 +251,7 @@ fn with_rule(text: &str, target: &str, names: &[&str], mut parts: Vec<String>) -
     let root = LinkedNode::new(source.root());
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut result = text.to_owned();
-    let found = rule(&root, target);
+    let found = rule(&root, text, target);
     if let Some(args) = found.as_ref().and_then(args) {
         for child in args.children() {
             let kept = match child.get().cast::<ast::Arg>() {

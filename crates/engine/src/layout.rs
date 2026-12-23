@@ -259,9 +259,47 @@ impl Renderer {
             | SyntaxKind::Escape
             | SyntaxKind::Shorthand
             | SyntaxKind::SmartQuote => Some(node.range()),
+            SyntaxKind::FuncCall => {
+                // A page number stands for the whole `#context` expression.
+                let mut parent = node.parent();
+                while let Some(found) = parent {
+                    if found.kind() == SyntaxKind::Contextual {
+                        let range = found.range().start.checked_sub(1)?..found.range().end;
+                        return is_page_field(self.main.text().get(range.clone())?)
+                            .then_some(range);
+                    }
+                    parent = found.parent();
+                }
+                None
+            }
             _ => None,
         }
     }
+}
+
+const PAGE_COUNT: &str = "#context counter(page).final().first()";
+const PAGE_NUMBER: &str = "#context counter(page).display(\"";
+
+/// The formats a page number can take.
+pub(crate) const PAGE_FORMATS: [&str; 5] = ["1", "i", "I", "a", "A"];
+
+fn is_page_field(text: &str) -> bool {
+    text == PAGE_COUNT || PAGE_FORMATS.iter().any(|f| text == page_field(false, f))
+}
+
+pub(crate) fn page_field(count: bool, format: &str) -> String {
+    if count {
+        PAGE_COUNT.to_owned()
+    } else {
+        format!("{PAGE_NUMBER}{format}\")")
+    }
+}
+
+/// The length of a page number or count that ends `text`.
+pub(crate) fn page_field_before(text: &str) -> Option<usize> {
+    let at = text.rfind("#context counter(page)")?;
+    let field = text[at..].strip_suffix(';').unwrap_or(&text[at..]);
+    is_page_field(field).then(|| text.len() - at)
 }
 
 fn enclosing_call(source: &Source, offset: usize) -> Option<String> {

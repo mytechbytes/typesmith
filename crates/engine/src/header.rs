@@ -1,0 +1,198 @@
+//! Headers and footers. Their content is ordinary markup bound to names in a
+//! marked block, so it is edited like any other text and the file renders the
+//! same without the Studio.
+
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+use typst_syntax::ast;
+use typst_syntax::{LinkedNode, Source, SyntaxKind};
+
+use crate::document::{Document, EditError};
+
+pub(crate) const BEGIN: &str = "// header:begin";
+const END: &str = "// header:end";
+
+/// Region names in the order they are written.
+const NAMES: [&str; 6] = [
+    "header",
+    "header-first",
+    "header-even",
+    "footer",
+    "footer-first",
+    "footer-even",
+];
+
+/// The content of one header or footer, between its brackets.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Region {
+    pub name: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum HeaderOp {
+    /// Adds headers and footers, or changes which variants there are.
+    Set {
+        first: bool,
+        even: bool,
+    },
+    Remove,
+}
+
+fn block_range(text: &str) -> Option<Range<usize>> {
+    let start = text.find(BEGIN)?;
+    let end = start + text[start..].find(END)? + END.len();
+    Some(start..end)
+}
+
+pub(crate) fn inside_block(text: &str, at: usize) -> bool {
+    block_range(text).is_some_and(|r| r.contains(&at))
+}
+
+/// The headers and footers the document has.
+pub fn regions(text: &str) -> Vec<Region> {
+    let Some(block) = block_range(text) else {
+        return Vec::new();
+    };
+    let source = Source::detached(text);
+    let mut out = Vec::new();
+    for node in LinkedNode::new(source.root()).children() {
+        if !block.contains(&node.offset()) || node.kind() != SyntaxKind::LetBinding {
+            continue;
+        }
+        let name = node
+            .children()
+            .find_map(|c| c.get().cast::<ast::Ident>())
+            .and_then(|i| i.as_str().strip_prefix("page-"));
+        let content = node
+            .children()
+            .find(|c| c.kind() == SyntaxKind::ContentBlock);
+        if let (Some(name), Some(content)) = (name, content)
+            && NAMES.contains(&name)
+        {
+            let range = content.range();
+            out.push(Region {
+                name: name.to_owned(),
+                from: range.start + 1,
+                to: range.end - 1,
+            });
+        }
+    }
+    out
+}
+
+/// The header or footer that holds all of `from..to`.
+pub(crate) fn region_at(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
+    regions(text)
+        .into_iter()
+        .find(|r| r.from <= from && to <= r.to)
+        .map(|r| r.from..r.to)
+}
+
+fn choose(kind: &str, has: &dyn Fn(&str) -> bool) -> String {
+    let base = format!("page-{kind}");
+    let mut cases = Vec::new();
+    if has(&format!("{kind}-first")) {
+        cases.push(format!("if n == 1 {{ {base}-first }}"));
+    }
+    if has(&format!("{kind}-even")) {
+        cases.push(format!("if calc.even(n) {{ {base}-even }}"));
+    }
+    if cases.is_empty() {
+        return base;
+    }
+    format!(
+        "context {{ let n = here().page(); {} else {{ {base} }} }}",
+        cases.join(" else ")
+    )
+}
+
+fn write(contents: &[(&str, &str)], eol: &str) -> String {
+    let has = |name: &str| contents.iter().any(|c| c.0 == name);
+    let mut lines = vec![BEGIN.to_owned()];
+    for (name, content) in contents {
+        lines.push(format!("#let page-{name} = [{content}]"));
+    }
+    lines.push(format!(
+        "#set page(header: {}, footer: {})",
+        choose("header", &has),
+        choose("footer", &has)
+    ));
+    lines.push(END.to_owned());
+    lines.join(eol)
+}
+
+/// The block's contents, or `None` when it was changed by hand.
+fn managed<'a>(text: &'a str, eol: &str) -> Option<Vec<(&'static str, &'a str)>> {
+    let Some(block) = block_range(text) else {
+        return Some(Vec::new());
+    };
+    let found = regions(text);
+    let contents: Vec<_> = NAMES
+        .iter()
+        .filter_map(|name| {
+            let region = found.iter().find(|r| r.name == *name)?;
+            Some((*name, &text[region.from..region.to]))
+        })
+        .collect();
+    (write(&contents, eol) == text[block]).then_some(contents)
+}
+
+/// Where a new block goes: after the page setup, or else the styles.
+fn insertion(text: &str) -> usize {
+    let after_line = |at: usize| at + text[at..].find('\n').map_or(text.len() - at, |i| i + 1);
+    let styles = text.find("// styles:end").map(after_line).unwrap_or(0);
+    if text[styles..].starts_with("#set page(") {
+        after_line(styles)
+    } else {
+        styles
+    }
+}
+
+impl Document {
+    /// Adds, changes or removes headers and footers as one undo step.
+    pub fn set_header(&mut self, op: &HeaderOp) -> Result<(), EditError> {
+        let eol = self.line_ending();
+        let mut text = self.text().to_owned();
+        let current = managed(&text, eol).ok_or(EditError::Protected)?;
+        let block = match op {
+            HeaderOp::Remove => None,
+            HeaderOp::Set { first, even } => {
+                let wanted = NAMES.iter().filter(|name| {
+                    (*first || !name.ends_with("-first")) && (*even || !name.ends_with("-even"))
+                });
+                let contents: Vec<_> = wanted
+                    .map(|name| {
+                        let kept = current.iter().find(|c| c.0 == *name);
+                        (*name, kept.map_or("", |c| c.1))
+                    })
+                    .collect();
+                Some(write(&contents, eol))
+            }
+        };
+        match (block_range(&text), block) {
+            (Some(range), Some(block)) => text.replace_range(range, &block),
+            (Some(mut range), None) => {
+                if text[range.end..].starts_with(eol) {
+                    range.end += eol.len();
+                }
+                text.replace_range(range, "");
+            }
+            (None, Some(block)) => {
+                let at = insertion(&text);
+                let lead = if at > 0 && !text[..at].ends_with('\n') {
+                    eol
+                } else {
+                    ""
+                };
+                text.insert_str(at, &format!("{lead}{block}{eol}"));
+            }
+            (None, None) => {}
+        }
+        self.set_text(&text);
+        Ok(())
+    }
+}

@@ -34,6 +34,23 @@ export interface PageSetup {
   fill: string | null;
 }
 
+/** The content of a header or footer, as byte offsets into the source. */
+export interface Region {
+  name: string;
+  from: number;
+  to: number;
+}
+
+/** Margins are in centimetres, or `null` for Typst's own. */
+export interface Headers {
+  regions: Region[];
+  top: number | null;
+  bottom: number | null;
+  left: number | null;
+}
+
+export type HeaderOp = { op: "set"; first: boolean; even: boolean } | { op: "remove" };
+
 export interface OpenDocument {
   id: number;
   text: string;
@@ -43,6 +60,7 @@ export interface OpenDocument {
   lineEnding: "\n" | "\r\n";
   outline: Heading[];
   properties: Properties;
+  headers: Headers;
 }
 
 export interface Snapshot {
@@ -113,4 +131,5 @@ export type Edit =
   | { kind: "insert"; at: number; text: string }
   | { kind: "replace"; from: number; to: number; text: string }
   | { kind: "paste"; from: number; to: number; blocks: Block[] }
+  | { kind: "pageField"; at: number; count: boolean; format: string }
   | { kind: "backspace" | "delete" | "paragraph" | "lineBreak" | "pageBreak"; at: number };

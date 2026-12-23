@@ -12,9 +12,9 @@ use tauri_plugin_dialog::{
     DialogExt, FileDialogBuilder, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
 };
 use typesmith_engine::{
-    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, Heading, Page, PageSetup, ParagraphOp,
-    Properties, Query, Renderer, StyleInfo, StyleOp, Styles, find, outline, paragraph_styles,
-    properties, style_list, styles_of,
+    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp, Heading, Page, PageSetup,
+    ParagraphOp, Properties, Query, Region, Renderer, StyleInfo, StyleOp, Styles, find, outline,
+    paragraph_styles, properties, style_list, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, write_safely};
 
@@ -43,6 +43,7 @@ struct Open {
     line_ending: &'static str,
     outline: Vec<Heading>,
     properties: Properties,
+    headers: Headers,
 }
 
 #[derive(Serialize)]
@@ -50,6 +51,26 @@ struct Snapshot {
     tabs: Vec<TabInfo>,
     document: Option<Open>,
     recent: Vec<String>,
+}
+
+/// The headers and footers, and where the page leaves room for them.
+#[derive(Serialize)]
+struct Headers {
+    regions: Vec<Region>,
+    /// Margins in centimetres, when the document sets them.
+    top: Option<f64>,
+    bottom: Option<f64>,
+    left: Option<f64>,
+}
+
+fn headers(text: &str) -> Headers {
+    let setup = typesmith_engine::page_setup(text).unwrap_or_default();
+    Headers {
+        regions: typesmith_engine::regions(text),
+        top: setup.top,
+        bottom: setup.bottom,
+        left: setup.left,
+    }
 }
 
 fn snapshot(workspace: &Workspace, cursor: Option<usize>) -> Snapshot {
@@ -74,6 +95,7 @@ fn snapshot(workspace: &Workspace, cursor: Option<usize>) -> Snapshot {
             line_ending: document.line_ending(),
             outline: outline(document.text()),
             properties: properties(document.text()),
+            headers: headers(document.text()),
         })
     });
     Snapshot {
@@ -535,6 +557,18 @@ fn moved(before: &str, after: &str, cursor: usize) -> usize {
     moved
 }
 
+#[tauri::command]
+fn header(app: State<App>, id: u32, op: HeaderOp, cursor: usize) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
+    let before = document.text().to_owned();
+    document
+        .set_header(&op)
+        .map_err(|_| "The header was changed by hand. Edit it in Source view.".to_owned())?;
+    let moved = moved(&before, document.text(), cursor);
+    Ok(snapshot(&workspace, Some(moved)))
+}
+
 /// `None` when code computes the page setup.
 #[tauri::command]
 fn page_setup(app: State<App>, id: u32) -> Result<Option<PageSetup>, String> {
@@ -724,6 +758,7 @@ fn main() {
             history,
             set_properties,
             page_setup,
+            header,
             set_page_setup,
             render,
             report_refresh

@@ -32,9 +32,15 @@ interface Props {
   /** Moves list items in or out. */
   level: (by: 1 | -1) => void;
   symbols: boolean;
+  /** The space of the header or footer being edited. */
+  band: { page: number; top: number; height: number } | null;
+  /** Returns whether the click opened or left a header or footer. */
+  doubleClick: (page: number, x: number, y: number) => boolean;
+  /** Set while a header or footer is being edited. */
+  leave: (() => void) | null;
 }
 
-export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols }: Props) {
+export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave }: Props) {
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const dragging = useRef(false);
@@ -147,6 +153,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
       edit((at, range) => (range ? { kind: "replace", ...range, text: "\n" } : { kind: "paragraph", at }));
     } else if (key === "Escape" && selected) {
       select(null, cursor);
+    } else if (key === "Escape" && leave) {
+      leave();
     } else return;
     event.preventDefault();
   };
@@ -177,6 +185,10 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const mouseDown = (event: MouseEvent<HTMLDivElement>, index: number) => {
     event.preventDefault();
     if (locked || event.button !== 0) return;
+    if (event.detail === 2) {
+      const box = event.currentTarget.getBoundingClientRect();
+      if (doubleClick(index, (event.clientX - box.left) / scale, (event.clientY - box.top) / scale)) return;
+    }
     const offset = at(event.currentTarget, event, index);
     input.current?.focus({ preventScroll: true });
     if (offset === null) return;
@@ -207,6 +219,9 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
           onMouseMove={(event) => mouseMove(event, index)}
         >
           <img src={pictures.get(page.hash)} alt={`Page ${index + 1}`} draggable={false} />
+          {!locked && band?.page === index && (
+            <span className="band" style={{ top: band.top * scale, height: band.height * scale }} />
+          )}
           {!locked &&
             selected &&
             boxes(page, selected).map((box) => (

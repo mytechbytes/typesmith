@@ -1,4 +1,5 @@
 import {
+  Hash, PanelBottom,
   BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, SunMoon, Table, TableOfContents, Undo2, X,
@@ -54,6 +55,9 @@ export const commands: Record<string, Command> = {
   pageSetup: { label: "Page Setup", icon: Ruler, help: "Paper, orientation and margins", needsDocument: doc },
   columns: { label: "Columns", icon: Columns2, help: "Page columns", needsDocument: doc },
   breaks: { label: "Page Break", icon: SquareSplitVertical, keys: "Mod+Enter", help: "Start a new page", needsDocument: doc },
+  header: { label: "Header", icon: PanelTop, help: "Edit the header", needsDocument: doc },
+  footer: { label: "Footer", icon: PanelBottom, help: "Edit the footer", needsDocument: doc },
+  pageNumber: { label: "Page Number", icon: Hash, help: "Number the pages", needsDocument: doc },
   contents: { label: "Contents", icon: TableOfContents, help: "Table of contents", later: 7 },
   footnote: { label: "Footnote", icon: BookOpen, help: "Insert a footnote", later: 7 },
   comment: { label: "Comment", icon: MessageSquare, help: "Comment on the selection", later: 7 },
@@ -80,7 +84,9 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Styles", items: [] },
     { name: "Editing", items: ["find"] },
   ],
-  Insert: [{ name: "Insert", items: ["table", "picture", "link", "equation"] }],
+  Insert: [{ name: "Insert", items: ["table", "picture", "link", "equation"] },
+    { name: "Header and footer", items: ["header", "footer", "pageNumber"] },
+  ],
   Layout: [
     { name: "Indent and spacing", items: [] },
     { name: "Page", items: ["pageSetup", "columns", "breaks"] },

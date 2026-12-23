@@ -7,6 +7,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::find::{Query, search};
 use crate::format::{FormatOp, Styles, format, styles_of};
 use crate::fragment::{Block, fragment, to_source};
+use crate::header;
+use crate::layout::{PAGE_FORMATS, page_field, page_field_before};
 use crate::paragraph::{self, ParagraphOp, paragraph_styles};
 use crate::styles::{self, Definition, StyleOp};
 
@@ -38,6 +40,12 @@ pub enum Edit {
     PageBreak {
         at: usize,
     },
+    /// Inserts the page number, or the number of pages.
+    PageField {
+        at: usize,
+        count: bool,
+        format: String,
+    },
     /// Replaces a selection with formatted content.
     Paste {
         from: usize,
@@ -52,6 +60,41 @@ pub enum EditError {
     Protected,
     /// The offset is outside the text or inside a character.
     InvalidOffset,
+}
+
+impl Edit {
+    /// The text the edit touches.
+    fn range(&self) -> (usize, usize) {
+        match self {
+            Edit::Insert { at, .. }
+            | Edit::Backspace { at }
+            | Edit::Delete { at }
+            | Edit::Paragraph { at }
+            | Edit::LineBreak { at }
+            | Edit::PageBreak { at }
+            | Edit::PageField { at, .. } => (*at, *at),
+            Edit::Replace { from, to, .. } | Edit::Paste { from, to, .. } => (*from, *to),
+        }
+    }
+
+    /// The same edit on text that starts `by` bytes later.
+    fn shifted(&self, by: usize) -> Edit {
+        let mut edit = self.clone();
+        match &mut edit {
+            Edit::Insert { at, .. }
+            | Edit::Backspace { at }
+            | Edit::Delete { at }
+            | Edit::Paragraph { at }
+            | Edit::LineBreak { at }
+            | Edit::PageBreak { at }
+            | Edit::PageField { at, .. } => *at -= by,
+            Edit::Replace { from, to, .. } | Edit::Paste { from, to, .. } => {
+                *from -= by;
+                *to -= by;
+            }
+        }
+        edit
+    }
 }
 
 struct Change {
@@ -172,6 +215,21 @@ impl Document {
 
     /// Applies a visual edit and returns the new cursor offset.
     pub fn apply(&mut self, edit: &Edit) -> Result<usize, EditError> {
+        let (from, to) = edit.range();
+        if let Some(region) = header::region_at(self.text(), from, to) {
+            // Pages cannot be broken inside a header.
+            if matches!(edit, Edit::PageBreak { .. }) {
+                return Err(EditError::Protected);
+            }
+            let inner = edit.shifted(region.start);
+            let typing = matches!(edit, Edit::Insert { text, .. } if text.chars().count() == 1);
+            return self
+                .within(region.clone(), from, typing, |sub| {
+                    let cursor = sub.apply(&inner)?;
+                    Ok((cursor, cursor))
+                })
+                .map(|cursor| cursor + region.start);
+        }
         let eol = self.line_ending();
         match edit {
             Edit::Insert { at, text } => self.type_text(*at..*at, &paragraphs(text, eol)),
@@ -179,6 +237,11 @@ impl Document {
             Edit::Paste { from, to, blocks } => self.paste(*from..*to, blocks),
             Edit::Backspace { at } => {
                 self.check(*at)?;
+                if let Some(length) = page_field_before(&self.text()[..*at]) {
+                    let start = at - length;
+                    self.commit(start..*at, String::new(), *at, start, false);
+                    return Ok(start);
+                }
                 if let Some(result) = self.remove_page_break(*at) {
                     return result;
                 }
@@ -214,6 +277,7 @@ impl Document {
                 }
             }
             Edit::PageBreak { at } => self.page_break(*at),
+            Edit::PageField { at, count, format } => self.page_field(*at, *count, format),
             Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
         }
     }
@@ -227,6 +291,15 @@ impl Document {
     ) -> Result<(usize, usize), EditError> {
         self.check(from)?;
         self.check(to)?;
+        if let Some(region) = header::region_at(self.text(), from, to) {
+            let start = region.start;
+            return self
+                .within(region, to, false, |sub| {
+                    let (a, b) = sub.format(from - start, to - start, op)?;
+                    Ok(((a, b), b))
+                })
+                .map(|(a, b)| (a + start, b + start));
+        }
         if from >= to {
             return Err(EditError::InvalidOffset);
         }
@@ -249,6 +322,15 @@ impl Document {
     ) -> Result<(usize, usize), EditError> {
         self.check(from)?;
         self.check(to)?;
+        if let Some(region) = header::region_at(self.text(), from, to) {
+            let start = region.start;
+            return self
+                .within(region, to, false, |sub| {
+                    let (a, b) = sub.paragraph(from - start, to - start, op)?;
+                    Ok(((a, b), b))
+                })
+                .map(|(a, b)| (a + start, b + start));
+        }
         if from > to {
             return Err(EditError::InvalidOffset);
         }
@@ -584,6 +666,55 @@ impl Document {
         Some(Ok(cursor))
     }
 
+    /// Runs a command on a header or footer as if it were the whole document,
+    /// so that nothing reaches outside its brackets.
+    fn within<T>(
+        &mut self,
+        region: Range<usize>,
+        cursor_before: usize,
+        typing: bool,
+        run: impl FnOnce(&mut Document) -> Result<(T, usize), EditError>,
+    ) -> Result<T, EditError> {
+        let old = self.text()[region.clone()].to_owned();
+        let mut sub = Document::new(old.clone());
+        let (result, cursor) = run(&mut sub)?;
+        let new = sub.text();
+        if new != old {
+            let prefix = common_prefix(&old, new);
+            let suffix = common_suffix(&old[prefix..], &new[prefix..]);
+            let range = region.start + prefix..region.end - suffix;
+            let inserted = new[prefix..new.len() - suffix].to_owned();
+            self.commit(
+                range,
+                inserted,
+                cursor_before,
+                region.start + cursor,
+                typing,
+            );
+        }
+        Ok(result)
+    }
+
+    fn page_field(&mut self, at: usize, count: bool, format: &str) -> Result<usize, EditError> {
+        self.check(at)?;
+        if !PAGE_FORMATS.contains(&format) {
+            return Err(EditError::Protected);
+        }
+        let mut written = page_field(count, format);
+        // What follows must not be read as part of the expression.
+        if self.text()[at..].starts_with(|c: char| c.is_alphanumeric() || "_-.([".contains(c)) {
+            written.push(';');
+        }
+        let cursor = at + written.len();
+        let mut candidate = self.source.clone();
+        candidate.edit(at..at, &written);
+        if broken(&candidate) && !broken(&self.source) {
+            return Err(EditError::Protected);
+        }
+        self.commit(at..at, written, at, cursor, false);
+        Ok(cursor)
+    }
+
     /// Makes a change that moves wrappers about, checking the source still parses.
     fn reshape(&mut self, change: paragraph::Split, at: usize) -> Result<usize, EditError> {
         let mut candidate = self.source.clone();
@@ -604,6 +735,9 @@ impl Document {
     ) -> Result<(usize, usize), EditError> {
         self.check(from)?;
         self.check(to)?;
+        if header::region_at(self.text(), from, to).is_some() {
+            return Err(EditError::Protected);
+        }
         if from > to {
             return Err(EditError::InvalidOffset);
         }

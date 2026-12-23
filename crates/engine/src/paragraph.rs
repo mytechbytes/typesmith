@@ -1,6 +1,7 @@
 //! Paragraph formatting and lists. A paragraph's settings are the `block`,
 //! `pad`, `align` and `par` calls around it; lists are Typst's own markup.
 
+use crate::header;
 use std::ops::Range;
 
 use serde::Deserialize;
@@ -588,6 +589,14 @@ fn reindent(content: &str, by: isize) -> String {
 
 /// Settings that all of the selected paragraphs share.
 pub fn paragraph_styles(text: &str, from: usize, to: usize) -> Styles {
+    // A header or footer is read on its own.
+    if let Some(region) = header::region_at(text, from, to) {
+        return paragraph_styles(
+            &text[region.clone()],
+            from - region.start,
+            to - region.start,
+        );
+    }
     let outers = read(&Source::detached(text));
     let mut common: Option<Styles> = None;
     for outer in &outers {

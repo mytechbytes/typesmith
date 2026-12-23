@@ -2,14 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
-import { caretAt } from "./caret";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
 import { FontControls, stepSize } from "./FontControls";
 import { StyleControls } from "./StyleControls";
 import { PageSetupDialog } from "./PageSetupDialog";
+import { HeaderBar } from "./HeaderBar";
+import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
+import { caretAt, hit } from "./caret";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
 import { DesignView, SCALE } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
@@ -20,6 +22,8 @@ import { Ribbon } from "./Ribbon";
 import { SourceView } from "./SourceView";
 
 const stored = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
+
+const NO_HEADERS: Headers = { regions: [], top: null, bottom: null, left: null };
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>({ tabs: [], document: null, recent: [] });
@@ -60,7 +64,15 @@ export function App() {
 
   const id = document?.id ?? 0;
   const source = useMemo(() => new TextEncoder().encode(document?.text), [document?.text]);
-  const pages = rendered.id === id ? rendered.pages : [];
+  const laid = rendered.id === id ? rendered.pages : [];
+  const headers = document?.headers ?? NO_HEADERS;
+  /** The page a header or footer was opened on. */
+  const [sheet, setSheet] = useState(0);
+  const region = view === "design" ? regionAt(headers.regions, cursor) : undefined;
+  const editing = region ? sheetFor(laid, headers.regions, region, sheet) : 0;
+  const page = useRef(0);
+  page.current = editing;
+  const pages = useMemo(() => editable(laid, headers, region, editing), [laid, headers, region, editing]);
   const shown = useRef<Page[]>([]);
   shown.current = pages;
   const failed = diagnostics.filter((d) => d.error).length;
@@ -114,7 +126,8 @@ export function App() {
         pictures.current = next;
         setRendered({ id: target, pages: output.pages });
         if (snap.current.delete(target)) {
-          const offsets = output.pages.flatMap((p) => p.glyphs.flatMap((g) => [g.start, g.end]));
+          const body = editable(output.pages, open.current!.headers, undefined, 0);
+          const offsets = body.flatMap((p) => p.glyphs.flatMap((g) => [g.start, g.end]));
           const from = cursors.current.get(target) ?? 0;
           // A document without editable text takes new typing at its end.
           place(
@@ -322,6 +335,68 @@ export function App() {
     [run],
   );
 
+  /** Moves into the header or footer of a page, adding one if there is none. */
+  const enter = useCallback(
+    (kind: Kind, index: number) =>
+      run(async () => {
+        const target = open.current;
+        if (!target) return;
+        let next: Snapshot | undefined;
+        if (!target.headers.regions.length) {
+          const op: HeaderOp = { op: "set", first: false, even: false };
+          next = await invoke<Snapshot>("header", { id: target.id, op, cursor: cursors.current.get(target.id)! });
+        }
+        const found = shownOn((next?.document ?? target).headers.regions, kind, index);
+        if (!found) return next;
+        setSheet(index);
+        if (!next?.document) return void place(found.to);
+        next.document.cursor = found.to;
+        return next;
+      }),
+    [run, place],
+  );
+
+  /** Puts the caret back in the body, near a point if one was clicked. */
+  const leave = (at?: { index: number; x: number; y: number }) => {
+    const body = editable(laid, headers, undefined, 0);
+    const near = at ? hit(body, at.index, at.x, at.y) : null;
+    place(near ?? everything(body)?.to ?? source.length);
+  };
+
+  /** A double click opens a header or footer, or leaves it. */
+  const doubleClick = (index: number, x: number, y: number) => {
+    const kind = marginAt(laid[index], headers, y);
+    if (region && kind === kindOf(region) && index === editing) return false;
+    if (kind) enter(kind, index);
+    else if (region) leave({ index, x, y });
+    return !!kind || !!region;
+  };
+
+  /** Inserts a page number where the caret is, going to the footer if need be. */
+  const number = useCallback(
+    (count: boolean, format: string) => {
+      if (!regionAt(open.current?.headers.regions ?? [], cursors.current.get(open.current?.id ?? 0) ?? 0)) enter("footer", 0);
+      edit((at) => ({ kind: "pageField", at, count, format }));
+    },
+    [enter, edit],
+  );
+
+  const variants = useCallback(
+    (first: boolean, even: boolean) =>
+      run(async () => {
+        const target = open.current;
+        if (!target) return;
+        const old = regionAt(target.headers.regions, cursors.current.get(target.id)!);
+        const next = await invoke<Snapshot>("header", { id: target.id, op: { op: "set", first, even }, cursor: 0 });
+        const regions = next.document!.headers.regions;
+        // Stay on the page, in whichever header it now shows.
+        const kept = old && shownOn(regions, kindOf(old), page.current);
+        if (kept) next.document!.cursor = kept.to;
+        return next;
+      }),
+    [run],
+  );
+
   const command = useCallback(
     (name: string) => {
       // Undo in a form field belongs to that field.
@@ -344,6 +419,9 @@ export function App() {
           // The padding on both sides of the page.
           if (area && page) setZoom(clamp(Math.floor(((area.clientWidth - 48) / (page.width * SCALE)) * 100), 25, 400));
         },
+        header: () => enter("header", 0),
+        footer: () => enter("footer", 0),
+        pageNumber: () => number(false, "1"),
         alignLeft: () => arrange({ op: "set", style: "align", value: "left" }),
         alignCenter: () => arrange({ op: "set", style: "align", value: "center" }),
         alignRight: () => arrange({ op: "set", style: "align", value: "right" }),
@@ -412,7 +490,7 @@ export function App() {
       } else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, edit, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
+    [call, onDocument, edit, enter, number, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
   );
 
   useEffect(() => {
@@ -563,6 +641,17 @@ export function App() {
         />
       )}
 
+      {region && document && (
+        <HeaderBar
+          region={region}
+          regions={headers.regions}
+          variants={variants}
+          insert={number}
+          remove={() => onDocument("header", { op: { op: "remove" }, cursor: 0 })}
+          close={() => leave()}
+        />
+      )}
+
       {finding && document && view === "design" && (
         <FindBar
           id={id}
@@ -610,6 +699,9 @@ export function App() {
             fragment={fragment}
             level={(by) => arrange({ op: "level", by })}
             symbols={symbols}
+            band={region && laid[editing] ? { page: editing, ...band(laid[editing], headers, kindOf(region)) } : null}
+            doubleClick={doubleClick}
+            leave={region ? () => leave() : null}
           />
         ) : (
           <SourceView

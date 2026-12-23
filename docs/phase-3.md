@@ -47,3 +47,34 @@ handwritten header, are kept. If code computes a setting the dialog does not ope
 
 - One setup for the whole document. Separate sections come with slice 2.
 - Page borders, watermarks and line numbering are deferred.
+
+## Slice 2a: headers, footers and page numbers
+
+Decided for slice 2: headers and footers are edited on the page, and the slice comes in two
+parts, with section breaks in the second.
+
+- Double-click the top or bottom margin, or use Insert or the Format menu. Double-click the body,
+  press Escape or choose Close to return.
+- A different first page, and different odd and even pages.
+- Page number and page count, in five number formats.
+
+The content is ordinary markup bound to names between `// header:begin` and `// header:end`, with
+one `#set page(header: .., footer: ..)` rule. A block changed by hand is left alone.
+
+### Checked
+
+- Engine tests for the variants on their own pages, editing and alignment inside the brackets,
+  page numbers, page setup beside headers and a handwritten block.
+- In the app: typing in the header and footer, right alignment, "Page 1 of 2", a different first
+  page, double-clicking in and out, and the saved source.
+
+### Not yet checked in the app
+
+- Different odd and even pages, other number formats, Remove all and Escape.
+- Formatting text in a header, and the Insert tab buttons.
+
+### Limits
+
+- A header sits in the top margin, as in Typst, so a tall one needs a larger margin. It does not
+  push the body down by itself. The same holds for footers.
+- Named styles and page breaks cannot be used in a header or footer.

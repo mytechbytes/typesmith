@@ -94,6 +94,10 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &line()?,
             &item("breaks", "Page Break", "CmdOrCtrl+Enter")?,
             &item("pageSetup", "Page Setup…", "")?,
+            &line()?,
+            &item("header", "Edit Header", "")?,
+            &item("footer", "Edit Footer", "")?,
+            &item("pageNumber", "Insert Page Number", "")?,
         ],
     )?;
     let view = Submenu::with_items(

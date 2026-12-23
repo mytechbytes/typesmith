@@ -118,6 +118,8 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .find-bar input[type="checkbox"], .dialog input[type="checkbox"] { width: auto; }
 .overlay { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: rgb(0 0 0 / 0.25); }
 .dialog { display: flex; flex-direction: column; gap: 8px; min-width: 280px; max-height: 90vh; overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.page .band { position: absolute; inset-inline: 0; border-block: 1px dashed #1a5fd0; pointer-events: none; }
+.header-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .dialog h2 { margin: 0; font-size: 15px; }
 .dialog h3 { margin: 4px 0 0; font-size: 13px; }
 .dialog input[type="color"] { width: 48px; margin-left: auto; }
