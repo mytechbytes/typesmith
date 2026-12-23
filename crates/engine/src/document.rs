@@ -1,8 +1,7 @@
 use std::ops::Range;
 
 use serde::Deserialize;
-use typst_syntax::ast::{self, AstNode};
-use typst_syntax::{LinkedNode, Side, Source, SyntaxKind};
+use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::find::{Query, search};
@@ -177,6 +176,9 @@ impl Document {
             Edit::Paste { from, to, blocks } => self.paste(*from..*to, blocks),
             Edit::Backspace { at } => {
                 self.check(*at)?;
+                if let Some(change) = paragraph::remove_empty(&self.source, *at) {
+                    return self.reshape(change, *at);
+                }
                 // At the start of a heading or list item, only the marker goes.
                 if let Some(start) = self.marker_before(*at) {
                     return self.erase(start..*at, *at);
@@ -195,10 +197,16 @@ impl Document {
                 self.patch(range.clone(), "", *at, false)
                     .or_else(|_| self.erase(range, *at))
             }
-            Edit::Paragraph { at } => match self.next_item(*at).or_else(|| self.after_style(*at)) {
-                Some(result) => result,
-                None => self.patch(*at..*at, &eol.repeat(2), *at, false),
-            },
+            Edit::Paragraph { at } => {
+                self.check(*at)?;
+                if let Some(result) = self.next_item(*at) {
+                    result
+                } else if let Some(change) = paragraph::split(&self.source, *at, eol) {
+                    self.reshape(change, *at)
+                } else {
+                    self.patch(*at..*at, &eol.repeat(2), *at, false)
+                }
+            }
             Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
         }
     }
@@ -494,47 +502,15 @@ impl Document {
         Some(Ok(cursor))
     }
 
-    /// Enter inside a styled paragraph: at its end the next one is Normal, in
-    /// the middle both keep the style. `None` means there is no style here.
-    fn after_style(&mut self, at: usize) -> Option<Result<usize, EditError>> {
-        self.check(at).ok()?;
-        let mut node = LinkedNode::new(self.source.root()).leaf_at(at, Side::Before)?;
-        let (name, content, call) = loop {
-            if let Some(call) = node.get().cast::<ast::FuncCall>() {
-                let name = call.callee().to_untyped().full_text().to_string();
-                let block = node
-                    .children()
-                    .find(|c| c.kind() == SyntaxKind::Args)
-                    .and_then(|args| {
-                        args.children()
-                            .find(|c| c.kind() == SyntaxKind::ContentBlock)
-                    });
-                if let Some(block) = block
-                    && name.starts_with("style-")
-                    && block.range().start < at
-                    && at < block.range().end
-                {
-                    break (name, block.range(), node.range());
-                }
-            }
-            node = node.parent()?.clone();
-        };
-        let inner = content.start + 1..content.end - 1;
-        let text = self.text();
-        let eol = self.line_ending();
-        let gap = eol.repeat(2);
-        let trimmed = text[inner.clone()].trim_end().len() + inner.start;
-        let (place, inserted) = if at >= trimmed {
-            (call.end, gap)
-        } else if text[inner.start..at].trim().is_empty() {
-            // The call starts with the `#` before it.
-            (call.start - 1, gap)
-        } else {
-            (at, format!("]{gap}#{name}["))
-        };
-        let cursor = place.max(at) + inserted.len();
-        self.commit(place..place, inserted, at, cursor, false);
-        Some(Ok(cursor))
+    /// Makes a change that moves wrappers about, checking the source still parses.
+    fn reshape(&mut self, change: paragraph::Split, at: usize) -> Result<usize, EditError> {
+        let mut candidate = self.source.clone();
+        candidate.edit(change.range.clone(), &change.text);
+        if broken(&candidate) && !broken(&self.source) {
+            return Err(EditError::Protected);
+        }
+        self.commit(change.range, change.text, at, change.cursor, false);
+        Ok(change.cursor)
     }
 
     /// Applies, changes or creates a named style, as one undo step.
@@ -748,7 +724,7 @@ impl Document {
                 let mut candidate = self.source.clone();
                 candidate.edit(range.clone(), &with);
                 let terminator = LinkedNode::new(candidate.root())
-                    .leaf_at(range.start, Side::After)
+                    .leaf_at(range.start, typst_syntax::Side::After)
                     .is_some_and(|leaf| leaf.kind() == SyntaxKind::Semicolon);
                 if terminator {
                     self.patch(range, &with, cursor, true)
@@ -845,7 +821,9 @@ impl Document {
             return Err(EditError::Protected);
         }
         let root = LinkedNode::new(self.source.root());
-        let leaf = root.leaf_at(at, Side::After).ok_or(EditError::Protected)?;
+        let leaf = root
+            .leaf_at(at, typst_syntax::Side::After)
+            .ok_or(EditError::Protected)?;
         let whole = match leaf.kind() {
             SyntaxKind::Escape | SyntaxKind::Shorthand | SyntaxKind::Linebreak => {
                 leaf.range().start == at

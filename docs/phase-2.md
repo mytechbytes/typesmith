@@ -155,3 +155,30 @@ stepping between matches and Replace All, with the saved source inspected.
 - Copy and paste does not carry a paragraph's style.
 - A match cannot span two paragraphs, and matches that cross code are skipped when replacing.
 - Find works on the words as written, not on text produced by code.
+
+## Exit test: a letter written in Design view
+
+Phase 2 is done when a multi-page letter can be written using only Design view. The test is
+partly run: page one is complete and page two is started.
+
+### Covered
+
+Title, a right-aligned date, address lines with line breaks, salutation, a justified
+paragraph with a bold word, headings, a bulleted list with a nested point, a page break, a
+Hindi sentence and characters that are markup in Typst (`#`, `*`, `@`, `_`, `[ ]`).
+
+### Found and fixed
+
+- After an aligned paragraph, Enter put everything that followed inside the same wrapper, and
+  Align Left could not undo it. Each paragraph now gets wrappers of its own.
+- Tab did nothing on a new, empty list item.
+
+### Still to run
+
+- The numbered list, correcting text, the sign-off, find and replace, undo and redo.
+- A final check of the saved source and of the page count.
+
+### Noticed
+
+- At 100% an A4 page is wider than the space between the panels in the default window, and
+  there is no Fit Width.

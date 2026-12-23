@@ -205,7 +205,7 @@ fn wrapper<'a>(parts: &[Part<'a>]) -> Option<(Wrapper, LinkedNode<'a>)> {
     // Only a wrapper around one paragraph or list can be written out again.
     // Rules, page breaks and further paragraphs would be lost or split apart.
     let inner = self::parts(&markup);
-    let simple = inner.len() == 1
+    let simple = inner.len() <= 1
         && markup.children().all(|c| {
             !matches!(
                 c.kind(),
@@ -238,8 +238,11 @@ fn items(node: &LinkedNode, text: &str, out: &mut Vec<Line>) {
     };
     let body = node.children().find(|c| c.kind() == SyntaxKind::Markup);
     let mut content = body.as_ref().map_or(start..start, |b| b.range());
-    if body.is_none() {
-        content = marker.range().end..marker.range().end;
+    // In an empty item the caret sits after the marker's space.
+    if text[content.clone()].trim().is_empty() {
+        let after = marker.range().end;
+        let at = after + usize::from(text[after..].starts_with(' '));
+        content = at..at;
     }
     let nested: Vec<_> = body
         .iter()
@@ -265,7 +268,21 @@ fn items(node: &LinkedNode, text: &str, out: &mut Vec<Line>) {
 fn units(parts: &[Part], wrappers: &[Wrapper], text: &str, out: &mut Vec<Unit>) {
     if let Some((outer, markup)) = wrapper(parts) {
         let wrappers = [wrappers, &[outer]].concat();
-        for (inner, _) in self::parts(&markup) {
+        let inner = self::parts(&markup);
+        if inner.is_empty() {
+            let at = markup.range().start;
+            out.push(Unit {
+                wrappers,
+                lines: vec![Line {
+                    indent: 0,
+                    marker: None,
+                    content: String::new(),
+                    old: at..at,
+                }],
+            });
+            return;
+        }
+        for (inner, _) in inner {
             units(&inner, &wrappers, text, out);
         }
         return;
@@ -314,7 +331,16 @@ fn read(source: &Source) -> Vec<Outer> {
             let start = group[0].range.start;
             let end = group.last().map_or(start, |p| p.range.end);
             // A list item's range can run into the blank lines after it.
-            let end = start + text[start..end].trim_end().len();
+            let mut end = start + text[start..end].trim_end().len();
+            // The space of an empty item belongs to it.
+            let empty = found.iter().any(|u| {
+                u.lines.last().is_some_and(|l| {
+                    l.marker.is_some() && l.content.is_empty() && l.old.start > end
+                })
+            });
+            if empty {
+                end += 1;
+            }
             Outer {
                 range: start..end,
                 units: found,
@@ -604,6 +630,113 @@ fn numbers(outers: &[Outer]) -> Vec<(usize, u64)> {
         }
     }
     out
+}
+
+/// A change that keeps each wrapped paragraph in wrappers of its own.
+pub(crate) struct Split {
+    pub range: Range<usize>,
+    pub text: String,
+    pub cursor: usize,
+}
+
+/// The wrapped paragraph that holds `at`, if it is one that can be rewritten.
+fn wrapped(outers: &[Outer], at: usize) -> Option<(usize, &Unit, &Line)> {
+    outers.iter().enumerate().find_map(|(index, outer)| {
+        let [unit] = outer.units.as_slice() else {
+            return None;
+        };
+        let [line] = unit.lines.as_slice() else {
+            return None;
+        };
+        let inside = line.old.start <= at && at <= line.old.end;
+        (inside && !unit.wrappers.is_empty() && line.list().is_none())
+            .then_some((index, unit, line))
+    })
+}
+
+/// Enter in a wrapped paragraph. At its end the next one keeps the settings but
+/// not the named style; `None` means there is no wrapper here.
+pub(crate) fn split(source: &Source, at: usize, eol: &str) -> Option<Split> {
+    let outers = read(source);
+    let (index, unit, line) = wrapped(&outers, at)?;
+    let outer = &outers[index].range;
+    let gap = eol.repeat(2);
+    let empty = |wrappers: Vec<Wrapper>| {
+        let unit = Unit {
+            wrappers,
+            lines: vec![Line {
+                indent: 0,
+                marker: None,
+                content: String::new(),
+                old: 0..0,
+            }],
+        };
+        let (mut text, mut places) = (String::new(), Vec::new());
+        write(&unit, eol, &mut text, &mut places);
+        (text, places[0].1)
+    };
+    let direct: Vec<_> = unit
+        .wrappers
+        .iter()
+        .filter(|w| !w.name.starts_with("style-"))
+        .cloned()
+        .collect();
+    Some(if at >= line.old.end {
+        let (next, inside) = match direct.is_empty() {
+            true => (String::new(), 0),
+            false => empty(direct),
+        };
+        Split {
+            range: outer.end..outer.end,
+            cursor: outer.end + gap.len() + inside,
+            text: format!("{gap}{next}"),
+        }
+    } else if at == line.old.start {
+        // An empty paragraph goes above, and the caret stays with the words.
+        let (above, _) = empty(unit.wrappers.clone());
+        let text = format!("{above}{gap}");
+        Split {
+            range: outer.start..outer.start,
+            cursor: at + text.len(),
+            text,
+        }
+    } else {
+        let closing = "]".repeat(unit.wrappers.len());
+        let (opened, inside) = empty(unit.wrappers.clone());
+        let opening = &opened[..inside];
+        let text = format!("{closing}{gap}{opening}");
+        Split {
+            range: at..at,
+            cursor: at + text.len(),
+            text,
+        }
+    })
+}
+
+/// Backspace in an empty wrapped paragraph removes it with its wrappers.
+pub(crate) fn remove_empty(source: &Source, at: usize) -> Option<Split> {
+    let outers = read(source);
+    let (index, _, line) = wrapped(&outers, at)?;
+    if !line.old.is_empty() {
+        return None;
+    }
+    let outer = outers[index].range.clone();
+    let previous = index.checked_sub(1).map(|i| &outers[i]);
+    let (start, cursor) = match previous {
+        Some(before) => {
+            let end = before.units.last().and_then(|u| u.lines.last());
+            (
+                before.range.end,
+                end.map_or(before.range.end, |l| l.old.end),
+            )
+        }
+        None => (outer.start, outer.start),
+    };
+    Some(Split {
+        range: start..outer.end,
+        text: String::new(),
+        cursor,
+    })
 }
 
 pub(crate) fn apply(

@@ -253,3 +253,70 @@ fn a_caret_changes_the_kind_of_its_whole_list_level() {
     document.paragraph(at, at, &NUMBERS).unwrap();
     assert_eq!(document.text(), "+ a\n\nb\n\n  - c\n+ d\n");
 }
+
+fn press(document: &mut Document, at: usize) -> usize {
+    document.apply(&Edit::Paragraph { at }).unwrap()
+}
+
+#[test]
+fn each_paragraph_after_enter_has_its_own_wrapper() {
+    let mut document = Document::new("#align(right)[Date]".into());
+    let at = press(&mut document, 18);
+    assert_eq!(document.text(), "#align(right)[Date]\n\n#align(right)[]");
+    document
+        .apply(&Edit::Insert {
+            at,
+            text: "Dear".into(),
+        })
+        .unwrap();
+    let start = document.text().find("Dear").unwrap();
+    document
+        .paragraph(start, start, &set("align", "left"))
+        .unwrap();
+    assert_eq!(document.text(), "#align(right)[Date]\n\nDear");
+    renders(document.text());
+}
+
+#[test]
+fn an_empty_wrapped_paragraph_can_be_aligned_or_removed() {
+    let mut document = Document::new("#align(right)[Date]".into());
+    let at = press(&mut document, 18);
+    assert_eq!(paragraph_styles(document.text(), at, at)["align"], "right");
+    let (at, _) = document.paragraph(at, at, &unset("align")).unwrap();
+    assert_eq!(document.text(), "#align(right)[Date]\n\n");
+    assert_eq!(at, document.text().len());
+
+    let mut document = Document::new("#align(right)[Date]".into());
+    let at = press(&mut document, 18);
+    let back = document.apply(&Edit::Backspace { at }).unwrap();
+    assert_eq!(document.text(), "#align(right)[Date]");
+    assert_eq!(back, 18);
+}
+
+#[test]
+fn enter_splits_stacked_wrappers() {
+    let text = "#pad(left: 1cm)[#align(right)[OneTwo]]";
+    let mut document = Document::new(text.into());
+    press(&mut document, text.find("Two").unwrap());
+    assert_eq!(
+        document.text(),
+        "#pad(left: 1cm)[#align(right)[One]]\n\n#pad(left: 1cm)[#align(right)[Two]]"
+    );
+    renders(document.text());
+}
+
+#[test]
+fn an_empty_list_item_changes_level() {
+    let mut document = Document::new("- a".into());
+    let at = press(&mut document, 3);
+    let (at, _) = document
+        .paragraph(at, at, &ParagraphOp::Level { by: 1 })
+        .unwrap();
+    assert_eq!(document.text(), "- a\n  - ");
+    assert_eq!(at, document.text().len());
+    let (at, _) = document
+        .paragraph(at, at, &ParagraphOp::Level { by: -1 })
+        .unwrap();
+    assert_eq!(document.text(), "- a\n- ");
+    assert_eq!(at, document.text().len());
+}
