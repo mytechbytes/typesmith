@@ -1,5 +1,5 @@
 import {
-  Hash, PanelBottom,
+  Hash, PanelBottom, SeparatorHorizontal,
   BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, SunMoon, Table, TableOfContents, Undo2, X,
@@ -58,6 +58,7 @@ export const commands: Record<string, Command> = {
   header: { label: "Header", icon: PanelTop, help: "Edit the header", needsDocument: doc },
   footer: { label: "Footer", icon: PanelBottom, help: "Edit the footer", needsDocument: doc },
   pageNumber: { label: "Page Number", icon: Hash, help: "Number the pages", needsDocument: doc },
+  sectionBreak: { label: "Section Break", icon: SeparatorHorizontal, help: "Start a section with its own page settings", needsDocument: doc },
   contents: { label: "Contents", icon: TableOfContents, help: "Table of contents", later: 7 },
   footnote: { label: "Footnote", icon: BookOpen, help: "Insert a footnote", later: 7 },
   comment: { label: "Comment", icon: MessageSquare, help: "Comment on the selection", later: 7 },
@@ -89,7 +90,7 @@ export const ribbon: Record<string, Group[]> = {
   ],
   Layout: [
     { name: "Indent and spacing", items: [] },
-    { name: "Page", items: ["pageSetup", "columns", "breaks"] },
+    { name: "Page", items: ["pageSetup", "columns", "breaks", "sectionBreak"] },
   ],
   References: [{ name: "References", items: ["contents", "footnote"] }],
   Review: [{ name: "Review", items: ["comment"] }],

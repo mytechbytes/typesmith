@@ -14,7 +14,9 @@ fn pages(text: &str) -> Vec<Vec<(usize, usize)>> {
 
 fn with_header(text: &str, first: bool, even: bool) -> Document {
     let mut document = Document::new(text.into());
-    document.set_header(&HeaderOp::Set { first, even }).unwrap();
+    document
+        .set_header(&HeaderOp::Set { first, even }, 0)
+        .unwrap();
     document
 }
 
@@ -59,15 +61,18 @@ fn variants_keep_the_content_that_stays() {
     let mut document = with_header("Body", false, false);
     type_into(&mut document, "footer", "Kept");
     document
-        .set_header(&HeaderOp::Set {
-            first: true,
-            even: false,
-        })
+        .set_header(
+            &HeaderOp::Set {
+                first: true,
+                even: false,
+            },
+            0,
+        )
         .unwrap();
     let (from, to) = region(&document, "footer");
     assert_eq!(&document.text()[from..to], "Kept");
     assert_eq!(regions(document.text()).len(), 4);
-    document.set_header(&HeaderOp::Remove).unwrap();
+    document.set_header(&HeaderOp::Remove, 0).unwrap();
     assert_eq!(document.text(), "Body");
 }
 
@@ -131,17 +136,20 @@ fn page_numbers_are_typed_around_and_removed_whole() {
 #[test]
 fn page_setup_and_headers_do_not_disturb_each_other() {
     let mut document = with_header("Body", false, false);
-    let mut setup = page_setup(document.text()).unwrap();
+    let mut setup = page_setup(document.text(), 0).unwrap();
     setup.top = Some(4.0);
-    document.set_page_setup(&setup).unwrap();
+    document.set_page_setup(&setup, 0).unwrap();
     document
-        .set_header(&HeaderOp::Set {
-            first: true,
-            even: true,
-        })
+        .set_header(
+            &HeaderOp::Set {
+                first: true,
+                even: true,
+            },
+            0,
+        )
         .unwrap();
     assert_eq!(
-        page_setup(document.text()),
+        page_setup(document.text(), 0),
         Some(PageSetup {
             top: Some(4.0),
             ..setup
@@ -154,5 +162,5 @@ fn page_setup_and_headers_do_not_disturb_each_other() {
 fn a_handwritten_block_is_left_alone() {
     let text = "// header:begin\n#let page-header = [Hi]\n#set page(header: page-header, footer: none)\n// header:end\n";
     let mut document = Document::new(text.into());
-    assert!(document.set_header(&HeaderOp::Remove).is_err());
+    assert!(document.set_header(&HeaderOp::Remove, 0).is_err());
 }

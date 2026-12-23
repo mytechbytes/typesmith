@@ -9,6 +9,7 @@ mod header;
 mod layout;
 mod page;
 mod paragraph;
+mod section;
 mod structure;
 mod styles;
 
@@ -20,5 +21,6 @@ pub use header::{HeaderOp, Region, regions};
 pub use layout::{Diagnostic, FontFamily, Glyph, Page, Renderer};
 pub use page::{PageSetup, page_setup};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};
+pub use section::section_at;
 pub use structure::{Heading, Properties, outline, properties};
 pub use styles::{StyleInfo, StyleOp, style_list};

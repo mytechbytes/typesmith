@@ -13,16 +13,20 @@ const FORMATS = [
 interface Props {
   region: Region;
   regions: Region[];
+  /** The section of the page being edited. */
+  section: number;
+  link: (on: boolean, first: boolean, even: boolean) => void;
   variants: (first: boolean, even: boolean) => void;
   insert: (count: boolean, format: string) => void;
   remove: () => void;
   close: () => void;
 }
 
-export function HeaderBar({ region, regions, variants, insert, remove, close }: Props) {
+export function HeaderBar({ region, regions, section, link, variants, insert, remove, close }: Props) {
   const [format, setFormat] = useState("1");
-  const first = regions.some((r) => r.name.endsWith("-first"));
-  const even = regions.some((r) => r.name.endsWith("-even"));
+  const own = regions.filter((r) => r.section === region.section);
+  const first = own.some((r) => r.name.endsWith("-first"));
+  const even = own.some((r) => r.name.endsWith("-even"));
   const which = region.name.endsWith("-first") ? "First page " : region.name.endsWith("-even") ? "Even page " : even ? "Odd page " : "";
   const kind = kindOf(region);
   return (
@@ -30,7 +34,14 @@ export function HeaderBar({ region, regions, variants, insert, remove, close }: 
       <strong>
         {which}
         {which ? kind : kind === "header" ? "Header" : "Footer"}
+        {section > 0 && ` — section ${section + 1}`}
       </strong>
+      {section > 0 && (
+        <label>
+          <input type="checkbox" checked={region.section < section} onChange={(e) => link(e.target.checked, first, even)} />
+          Same as previous
+        </label>
+      )}
       <label>
         <input type="checkbox" checked={first} onChange={(e) => variants(e.target.checked, even)} />
         Different first page
@@ -48,7 +59,7 @@ export function HeaderBar({ region, regions, variants, insert, remove, close }: 
       </select>
       <button onClick={() => insert(false, format)}>Page number</button>
       <button onClick={() => insert(true, format)}>Page count</button>
-      <button onClick={remove}>Remove all</button>
+      {section === 0 && <button onClick={remove}>Remove all</button>}
       <button onClick={close}>Close</button>
     </div>
   );

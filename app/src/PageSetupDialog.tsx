@@ -14,11 +14,12 @@ type Length = "width" | "height" | "top" | "bottom" | "left" | "right" | "gutter
 
 interface Props {
   setup: PageSetup;
+  section: number;
   apply: (setup: PageSetup) => void;
   close: () => void;
 }
 
-export function PageSetupDialog({ setup, apply, close }: Props) {
+export function PageSetupDialog({ setup, section, apply, close }: Props) {
   const [page, setPage] = useState(setup);
   const change = (part: Partial<PageSetup>) => setPage((p) => ({ ...p, ...part }));
   const length = (key: Length, label: string, placeholder: string, min = 0) => (
@@ -45,7 +46,7 @@ export function PageSetupDialog({ setup, apply, close }: Props) {
   return (
     <div className="overlay" data-keeps-focus onKeyDown={(e) => e.key === "Escape" && close()}>
       <form className="dialog" role="dialog" aria-label="Page setup" onSubmit={submit}>
-        <h2>Page setup</h2>
+        <h2>Page setup{section > 0 && ` — section ${section + 1}`}</h2>
         <label>
           Paper
           <select
@@ -98,6 +99,12 @@ export function PageSetupDialog({ setup, apply, close }: Props) {
             <input type="color" aria-label="Page colour" value={page.fill} onChange={(e) => change({ fill: e.target.value })} />
           )}
         </label>
+        {section > 0 && (
+          <label>
+            <input type="checkbox" checked={page.restart} onChange={(e) => change({ restart: e.target.checked })} />
+            Start page numbers at 1
+          </label>
+        )}
         <div className="buttons">
           <button type="button" onClick={close}>
             Cancel

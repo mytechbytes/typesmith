@@ -23,7 +23,7 @@ import { SourceView } from "./SourceView";
 
 const stored = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
 
-const NO_HEADERS: Headers = { regions: [], top: null, bottom: null, left: null };
+const NO_HEADERS: Headers = { regions: [], sections: [] };
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>({ tabs: [], document: null, recent: [] });
@@ -42,7 +42,7 @@ export function App() {
   const [symbols, setSymbols] = useState(false);
   const [styleList, setStyleList] = useState<StyleInfo[]>([]);
   const [finding, setFinding] = useState(false);
-  const [setup, setSetup] = useState<PageSetup | null>(null);
+  const [setup, setSetup] = useState<{ section: number; setup: PageSetup } | null>(null);
   const [refresh, setRefresh] = useState<number | null>(null);
   const [zoom, setZoom] = useState(() => clamp(Number(stored("zoom", "100")) || 100, 25, 400));
   const [ribbonClosed, setRibbonClosed] = useState(() => stored("ribbon", "") === "closed");
@@ -72,6 +72,8 @@ export function App() {
   const editing = region ? sheetFor(laid, headers.regions, region, sheet) : 0;
   const page = useRef(0);
   page.current = editing;
+  /** The page the caret is on, for commands from the menu. */
+  const caretPage = useRef(0);
   const pages = useMemo(() => editable(laid, headers, region, editing), [laid, headers, region, editing]);
   const shown = useRef<Page[]>([]);
   shown.current = pages;
@@ -335,6 +337,11 @@ export function App() {
     [run],
   );
 
+  caretPage.current = pages.length ? caretAt(pages, source, cursor).page : 0;
+  /** The latest layout, for callbacks that outlive a render. */
+  const layouts = useRef(laid);
+  layouts.current = laid;
+
   /** Moves into the header or footer of a page, adding one if there is none. */
   const enter = useCallback(
     (kind: Kind, index: number) =>
@@ -342,11 +349,12 @@ export function App() {
         const target = open.current;
         if (!target) return;
         let next: Snapshot | undefined;
-        if (!target.headers.regions.length) {
+        if (!shownOn(target.headers.regions, kind, layouts.current, index)) {
           const op: HeaderOp = { op: "set", first: false, even: false };
-          next = await invoke<Snapshot>("header", { id: target.id, op, cursor: cursors.current.get(target.id)! });
+          const cursor = cursors.current.get(target.id)!;
+          next = await invoke<Snapshot>("header", { id: target.id, op, section: 0, cursor });
         }
-        const found = shownOn((next?.document ?? target).headers.regions, kind, index);
+        const found = shownOn((next?.document ?? target).headers.regions, kind, layouts.current, index);
         if (!found) return next;
         setSheet(index);
         if (!next?.document) return void place(found.to);
@@ -375,22 +383,23 @@ export function App() {
   /** Inserts a page number where the caret is, going to the footer if need be. */
   const number = useCallback(
     (count: boolean, format: string) => {
-      if (!regionAt(open.current?.headers.regions ?? [], cursors.current.get(open.current?.id ?? 0) ?? 0)) enter("footer", 0);
+      if (!regionAt(open.current?.headers.regions ?? [], cursors.current.get(open.current?.id ?? 0) ?? 0)) enter("footer", caretPage.current);
       edit((at) => ({ kind: "pageField", at, count, format }));
     },
     [enter, edit],
   );
 
-  const variants = useCallback(
-    (first: boolean, even: boolean) =>
+  /** Changes the headers of the section on the page, staying on that page. */
+  const reshape = useCallback(
+    (op: HeaderOp) =>
       run(async () => {
         const target = open.current;
         if (!target) return;
         const old = regionAt(target.headers.regions, cursors.current.get(target.id)!);
-        const next = await invoke<Snapshot>("header", { id: target.id, op: { op: "set", first, even }, cursor: 0 });
+        const section = layouts.current[page.current]?.section ?? 0;
+        const next = await invoke<Snapshot>("header", { id: target.id, op, section, cursor: 0 });
         const regions = next.document!.headers.regions;
-        // Stay on the page, in whichever header it now shows.
-        const kept = old && shownOn(regions, kindOf(old), page.current);
+        const kept = old && shownOn(regions, kindOf(old), layouts.current, page.current);
         if (kept) next.document!.cursor = kept.to;
         return next;
       }),
@@ -413,14 +422,18 @@ export function App() {
           if (current.current.view !== "design") setNotice("Page breaks can be inserted in Design view.");
           else edit((at) => ({ kind: "pageBreak", at }));
         },
+        sectionBreak: () => {
+          if (current.current.view !== "design") setNotice("Section breaks can be inserted in Design view.");
+          else edit((at) => ({ kind: "sectionBreak", at }));
+        },
         fitWidth: () => {
           const area = window.document.querySelector(".design");
           const page = shown.current[0];
           // The padding on both sides of the page.
           if (area && page) setZoom(clamp(Math.floor(((area.clientWidth - 48) / (page.width * SCALE)) * 100), 25, 400));
         },
-        header: () => enter("header", 0),
-        footer: () => enter("footer", 0),
+        header: () => enter("header", caretPage.current),
+        footer: () => enter("footer", caretPage.current),
         pageNumber: () => number(false, "1"),
         alignLeft: () => arrange({ op: "set", style: "align", value: "left" }),
         alignCenter: () => arrange({ op: "set", style: "align", value: "center" }),
@@ -475,7 +488,8 @@ export function App() {
         if (!open.current) return;
         // After any typing that is still on its way.
         await queue.current;
-        const found = await invoke<PageSetup | null>("page_setup", { id: open.current.id });
+        const at = cursors.current.get(open.current.id) ?? 0;
+        const found = await invoke<{ section: number; setup: PageSetup } | null>("page_setup", { id: open.current.id, at });
         if (found) setSetup(found);
         else setNotice("This page is set up by code. Edit it in Source view.");
       }
@@ -635,9 +649,12 @@ export function App() {
 
       {setup && document && (
         <PageSetupDialog
-          setup={setup}
+          setup={setup.setup}
+          section={setup.section}
           close={() => setSetup(null)}
-          apply={(next) => onDocument("set_page_setup", { setup: next, cursor: cursors.current.get(id) ?? 0 })}
+          apply={(next) =>
+            onDocument("set_page_setup", { setup: next, section: setup.section, cursor: cursors.current.get(id) ?? 0 })
+          }
         />
       )}
 
@@ -645,9 +662,11 @@ export function App() {
         <HeaderBar
           region={region}
           regions={headers.regions}
-          variants={variants}
+          section={laid[editing]?.section ?? 0}
+          variants={(first, even) => reshape({ op: "set", first, even })}
+          link={(on, first, even) => reshape(on ? { op: "remove" } : { op: "set", first, even })}
           insert={number}
-          remove={() => onDocument("header", { op: { op: "remove" }, cursor: 0 })}
+          remove={() => onDocument("header", { op: { op: "remove" }, section: 0, cursor: 0 })}
           close={() => leave()}
         />
       )}

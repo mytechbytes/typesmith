@@ -93,6 +93,7 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("symbols", "Show Formatting Symbols", "")?,
             &line()?,
             &item("breaks", "Page Break", "CmdOrCtrl+Enter")?,
+            &item("sectionBreak", "Section Break", "")?,
             &item("pageSetup", "Page Setup…", "")?,
             &line()?,
             &item("header", "Edit Header", "")?,

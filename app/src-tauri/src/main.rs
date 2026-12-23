@@ -14,7 +14,7 @@ use tauri_plugin_dialog::{
 use typesmith_engine::{
     Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp, Heading, Page, PageSetup,
     ParagraphOp, Properties, Query, Region, Renderer, StyleInfo, StyleOp, Styles, find, outline,
-    paragraph_styles, properties, style_list, styles_of,
+    paragraph_styles, properties, section_at, style_list, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, write_safely};
 
@@ -53,23 +53,35 @@ struct Snapshot {
     recent: Vec<String>,
 }
 
-/// The headers and footers, and where the page leaves room for them.
+/// The headers and footers, and where each section leaves room for them.
 #[derive(Serialize)]
 struct Headers {
     regions: Vec<Region>,
-    /// Margins in centimetres, when the document sets them.
+    sections: Vec<Margins>,
+}
+
+/// Margins in centimetres, when the document sets them.
+#[derive(Serialize)]
+struct Margins {
     top: Option<f64>,
     bottom: Option<f64>,
     left: Option<f64>,
 }
 
 fn headers(text: &str) -> Headers {
-    let setup = typesmith_engine::page_setup(text).unwrap_or_default();
+    let sections = (0..=section_at(text, text.len()))
+        .map(|section| {
+            let setup = typesmith_engine::page_setup(text, section).unwrap_or_default();
+            Margins {
+                top: setup.top,
+                bottom: setup.bottom,
+                left: setup.left,
+            }
+        })
+        .collect();
     Headers {
         regions: typesmith_engine::regions(text),
-        top: setup.top,
-        bottom: setup.bottom,
-        left: setup.left,
+        sections,
     }
 }
 
@@ -558,23 +570,41 @@ fn moved(before: &str, after: &str, cursor: usize) -> usize {
 }
 
 #[tauri::command]
-fn header(app: State<App>, id: u32, op: HeaderOp, cursor: usize) -> Result<Snapshot, String> {
+fn header(
+    app: State<App>,
+    id: u32,
+    op: HeaderOp,
+    section: usize,
+    cursor: usize,
+) -> Result<Snapshot, String> {
     let mut workspace = app.workspace.lock().unwrap();
     let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
     let before = document.text().to_owned();
     document
-        .set_header(&op)
+        .set_header(&op, section)
         .map_err(|_| "The header was changed by hand. Edit it in Source view.".to_owned())?;
     let moved = moved(&before, document.text(), cursor);
     Ok(snapshot(&workspace, Some(moved)))
 }
 
+/// The page setup of the section at a place in the document.
+#[derive(Serialize)]
+struct SectionSetup {
+    section: usize,
+    setup: PageSetup,
+}
+
 /// `None` when code computes the page setup.
 #[tauri::command]
-fn page_setup(app: State<App>, id: u32) -> Result<Option<PageSetup>, String> {
+fn page_setup(app: State<App>, id: u32, at: usize) -> Result<Option<SectionSetup>, String> {
     let workspace = app.workspace.lock().unwrap();
-    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
-    Ok(typesmith_engine::page_setup(tab.document.text()))
+    let text = workspace
+        .tab(id)
+        .map_err(|e| e.to_string())?
+        .document
+        .text();
+    let section = section_at(text, at);
+    Ok(typesmith_engine::page_setup(text, section).map(|setup| SectionSetup { section, setup }))
 }
 
 #[tauri::command]
@@ -582,13 +612,14 @@ fn set_page_setup(
     app: State<App>,
     id: u32,
     setup: PageSetup,
+    section: usize,
     cursor: usize,
 ) -> Result<Snapshot, String> {
     let mut workspace = app.workspace.lock().unwrap();
     let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
     let before = document.text().to_owned();
     document
-        .set_page_setup(&setup)
+        .set_page_setup(&setup, section)
         .map_err(|_| "Those page settings cannot be applied. Check the values.".to_owned())?;
     let moved = moved(&before, document.text(), cursor);
     Ok(snapshot(&workspace, Some(moved)))
@@ -608,6 +639,7 @@ struct PageUpdate {
     /// Omitted when the interface already holds this picture.
     svg: Option<String>,
     glyphs: Vec<Glyph>,
+    section: usize,
 }
 
 #[tauri::command]
@@ -629,6 +661,7 @@ async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rend
         svg: (!known.contains(&page.hash)).then_some(page.svg),
         hash: page.hash,
         glyphs: page.glyphs,
+        section: page.section,
     };
     Ok(Rendered {
         pages: pages.map(|p| p.into_iter().map(update).collect()),

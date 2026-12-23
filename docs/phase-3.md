@@ -78,3 +78,35 @@ one `#set page(header: .., footer: ..)` rule. A block changed by hand is left al
 - A header sits in the top margin, as in Typst, so a tall one needs a larger margin. It does not
   push the body down by itself. The same holds for footers.
 - Named styles and page breaks cannot be used in a header or footer.
+
+## Slice 2b: section breaks
+
+- Section Break, from Layout or the Format menu. Backspace just after one removes it.
+- Page Setup applies to the section the cursor is in: paper, orientation, margins, columns, page
+  colour, and whether page numbers start at 1 again.
+- A section follows the one before it until it has its own settings. Setting them back to match
+  links it again.
+- Headers and footers have "Same as previous". Turning it off copies them for this section.
+
+A section is a block between `// section:begin` and `// section:end`: a page break, the
+`#set page(..)` rules that differ, its own headers if it has them, and a label that marks where
+it starts. A block changed by hand is left alone.
+
+### Checked
+
+- Engine tests for one new page per break, removal, inherited and separate page setup, and
+  headers per section with their own first page.
+- In the app: a section break, a different left margin, numbering restarted, a header unlinked
+  and edited, and the saved source.
+
+### Not yet checked in the app
+
+- Turning "Same as previous" back on, orientation and paper per section, and Backspace after a
+  break.
+
+### Limits
+
+- A section always starts on a new page. There is no continuous section break.
+- Page Count shows the last page number of the document, so it is wrong in a section that comes
+  before one that restarts numbering, and after a restart counts only from there.
+- Page borders are deferred.

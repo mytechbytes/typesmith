@@ -32,6 +32,8 @@ export interface PageSetup {
   columns: number;
   gutter: number | null;
   fill: string | null;
+  /** Numbering starts again at this section. */
+  restart: boolean;
 }
 
 /** The content of a header or footer, as byte offsets into the source. */
@@ -39,14 +41,21 @@ export interface Region {
   name: string;
   from: number;
   to: number;
+  /** The section that defines it. */
+  section: number;
 }
 
 /** Margins are in centimetres, or `null` for Typst's own. */
-export interface Headers {
-  regions: Region[];
+export interface Margins {
   top: number | null;
   bottom: number | null;
   left: number | null;
+}
+
+export interface Headers {
+  regions: Region[];
+  /** One for each section. */
+  sections: Margins[];
 }
 
 export type HeaderOp = { op: "set"; first: boolean; even: boolean } | { op: "remove" };
@@ -75,6 +84,8 @@ export interface Page {
   hash: string;
   svg: string | null;
   glyphs: Glyph[];
+  /** Which section the page belongs to, counting from zero. */
+  section: number;
 }
 
 export interface Diagnostic {
@@ -132,4 +143,4 @@ export type Edit =
   | { kind: "replace"; from: number; to: number; text: string }
   | { kind: "paste"; from: number; to: number; blocks: Block[] }
   | { kind: "pageField"; at: number; count: boolean; format: string }
-  | { kind: "backspace" | "delete" | "paragraph" | "lineBreak" | "pageBreak"; at: number };
+  | { kind: "backspace" | "delete" | "paragraph" | "lineBreak" | "pageBreak" | "sectionBreak"; at: number };

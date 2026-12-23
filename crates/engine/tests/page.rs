@@ -20,8 +20,8 @@ fn page_setup_is_written_and_read_back() {
         fill: Some("#fff8e7".into()),
         ..PageSetup::default()
     };
-    document.set_page_setup(&wanted).unwrap();
-    assert_eq!(page_setup(document.text()), Some(wanted));
+    document.set_page_setup(&wanted, 0).unwrap();
+    assert_eq!(page_setup(document.text(), 0), Some(wanted));
     renders(document.text());
     document.undo();
     assert_eq!(document.text(), "Hello");
@@ -36,19 +36,19 @@ fn a_custom_size_has_no_paper() {
         columns: 1,
         ..PageSetup::default()
     };
-    document.set_page_setup(&wanted).unwrap();
+    document.set_page_setup(&wanted, 0).unwrap();
     assert_eq!(document.text(), "#set page(width: 10cm, height: 15cm)\n");
-    assert_eq!(page_setup(document.text()), Some(wanted));
+    assert_eq!(page_setup(document.text(), 0), Some(wanted));
 }
 
 #[test]
 fn handwritten_page_arguments_are_kept() {
     let text = "#set page(numbering: \"1\", margin: 2cm)\n\nHello";
     let mut document = Document::new(text.into());
-    let mut setup = page_setup(text).unwrap();
+    let mut setup = page_setup(text, 0).unwrap();
     assert_eq!(setup.right, Some(2.0));
     setup.right = Some(3.0);
-    document.set_page_setup(&setup).unwrap();
+    document.set_page_setup(&setup, 0).unwrap();
     assert!(document.text().contains("numbering: \"1\")"));
     assert!(document.text().contains("right: 3cm"));
     renders(document.text());
@@ -57,9 +57,9 @@ fn handwritten_page_arguments_are_kept() {
 #[test]
 fn a_computed_page_is_left_alone() {
     let text = "#set page(margin: 1cm * 2)\n\nHello";
-    assert_eq!(page_setup(text), None);
+    assert_eq!(page_setup(text, 0), None);
     let mut document = Document::new(text.into());
-    assert!(document.set_page_setup(&PageSetup::default()).is_err());
+    assert!(document.set_page_setup(&PageSetup::default(), 0).is_err());
     assert_eq!(document.text(), text);
 }
 

@@ -36,6 +36,8 @@ pub struct Page {
     pub hash: String,
     pub svg: String,
     pub glyphs: Vec<Glyph>,
+    /// Which section the page belongs to, counting from zero.
+    pub section: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,10 +134,26 @@ impl Renderer {
         let (document, diagnostics) = self.compile(text);
         let pages = document.map(|document| {
             let options = typst_svg::SvgOptions::default();
+            // The pages on which sections after the first start.
+            use typst::introspection::Introspector;
+            let starts: Vec<usize> =
+                typst::foundations::Label::new(typst::utils::PicoStr::intern("section"))
+                    .map(|label| {
+                        let found = document
+                            .introspector()
+                            .query(&typst::foundations::Selector::Label(label));
+                        found
+                            .iter()
+                            .filter_map(|c| document.introspector().position(c.location()?))
+                            .map(|p| p.page.get() - 1)
+                            .collect()
+                    })
+                    .unwrap_or_default();
             document
                 .pages()
                 .iter()
-                .map(|page| {
+                .enumerate()
+                .map(|(number, page)| {
                     let svg = typst_svg::svg(page, &options);
                     let mut hasher = DefaultHasher::new();
                     svg.hash(&mut hasher);
@@ -147,6 +165,7 @@ impl Renderer {
                         hash: format!("{:016x}", hasher.finish()),
                         svg,
                         glyphs,
+                        section: starts.iter().filter(|s| **s <= number).count(),
                     }
                 })
                 .collect()

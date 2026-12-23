@@ -10,6 +10,7 @@ use crate::fragment::{Block, fragment, to_source};
 use crate::header;
 use crate::layout::{PAGE_FORMATS, page_field, page_field_before};
 use crate::paragraph::{self, ParagraphOp, paragraph_styles};
+use crate::section::{self, Section};
 use crate::styles::{self, Definition, StyleOp};
 
 /// A visual editing operation. Offsets are UTF-8 byte offsets into the source.
@@ -38,6 +39,9 @@ pub enum Edit {
         at: usize,
     },
     PageBreak {
+        at: usize,
+    },
+    SectionBreak {
         at: usize,
     },
     /// Inserts the page number, or the number of pages.
@@ -72,6 +76,7 @@ impl Edit {
             | Edit::Paragraph { at }
             | Edit::LineBreak { at }
             | Edit::PageBreak { at }
+            | Edit::SectionBreak { at }
             | Edit::PageField { at, .. } => (*at, *at),
             Edit::Replace { from, to, .. } | Edit::Paste { from, to, .. } => (*from, *to),
         }
@@ -87,6 +92,7 @@ impl Edit {
             | Edit::Paragraph { at }
             | Edit::LineBreak { at }
             | Edit::PageBreak { at }
+            | Edit::SectionBreak { at }
             | Edit::PageField { at, .. } => *at -= by,
             Edit::Replace { from, to, .. } | Edit::Paste { from, to, .. } => {
                 *from -= by;
@@ -218,7 +224,7 @@ impl Document {
         let (from, to) = edit.range();
         if let Some(region) = header::region_at(self.text(), from, to) {
             // Pages cannot be broken inside a header.
-            if matches!(edit, Edit::PageBreak { .. }) {
+            if matches!(edit, Edit::PageBreak { .. } | Edit::SectionBreak { .. }) {
                 return Err(EditError::Protected);
             }
             let inner = edit.shifted(region.start);
@@ -242,7 +248,7 @@ impl Document {
                     self.commit(start..*at, String::new(), *at, start, false);
                     return Ok(start);
                 }
-                if let Some(result) = self.remove_page_break(*at) {
+                if let Some(result) = self.remove_break(*at) {
                     return result;
                 }
                 if let Some(change) = paragraph::remove_empty(&self.source, *at) {
@@ -276,7 +282,11 @@ impl Document {
                     self.patch(*at..*at, &eol.repeat(2), *at, false)
                 }
             }
-            Edit::PageBreak { at } => self.page_break(*at),
+            Edit::PageBreak { at } => self.page_break(*at, "#pagebreak()"),
+            Edit::SectionBreak { at } => {
+                let block = Section::default().write(eol);
+                self.page_break(*at, &block)
+            }
             Edit::PageField { at, count, format } => self.page_field(*at, *count, format),
             Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
         }
@@ -593,7 +603,7 @@ impl Document {
 
     /// Puts a page break at the caret. A break cannot sit inside a container,
     /// so a wrapped paragraph is split first and a heading or item is followed.
-    fn page_break(&mut self, at: usize) -> Result<usize, EditError> {
+    fn page_break(&mut self, at: usize, mark: &str) -> Result<usize, EditError> {
         self.check(at)?;
         let eol = self.line_ending();
         let gap = eol.repeat(2);
@@ -630,7 +640,7 @@ impl Document {
         let after = self.text().len() - self.text()[place..].trim_start().len();
         let range = before..after.max(before);
         let lead = if before == 0 { "" } else { &gap };
-        let written = format!("{lead}#pagebreak(){gap}");
+        let written = format!("{lead}{mark}{gap}");
         let cursor = range.start + written.len();
         let mut candidate = self.source.clone();
         candidate.edit(range.clone(), &written);
@@ -647,11 +657,16 @@ impl Document {
         }
     }
 
-    /// Backspace just after a page break takes the break away.
-    fn remove_page_break(&mut self, at: usize) -> Option<Result<usize, EditError>> {
-        const BREAK: &str = "#pagebreak()";
+    /// Backspace just after a page or section break takes the break away.
+    fn remove_break(&mut self, at: usize) -> Option<Result<usize, EditError>> {
+        const PAGE: &str = "#pagebreak()";
         let before = self.text()[..at].trim_end();
-        let start = before.strip_suffix(BREAK)?.trim_end().len();
+        let start = if before.ends_with(section::END) {
+            section::blocks(before).last()?.start
+        } else {
+            before.strip_suffix(PAGE)?.len()
+        };
+        let start = self.text()[..start].trim_end().len();
         let between = &self.text()[before.len()..at];
         if !between.contains('\n') {
             return None;

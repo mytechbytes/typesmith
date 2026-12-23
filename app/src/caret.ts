@@ -88,7 +88,7 @@ export function caretAt(pages: PageGlyphs[], source: Uint8Array, offset: number)
   const trailing = gap.length - gap.trimEnd().length;
   // An empty page has no text of its own, so the caret goes where the page
   // before it starts.
-  const breaks = gap.match(/#pagebreak\(\)/g)?.length ?? 0;
+  const breaks = gap.match(/#pagebreak\(/g)?.length ?? 0;
   if (breaks > 0 && line.page + breaks < pages.length) {
     const top = all.find((l) => l.page === line.page)!;
     return { page: line.page + breaks, x: left, y: top.y, size: glyph.size };
