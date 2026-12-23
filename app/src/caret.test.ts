@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+import { caretAt, hit, move, type Glyph, type PageGlyphs } from "./caret";
+
+const glyph = (start: number, x: number, y: number): Glyph => ({ x, y, width: 5, size: 10, start, end: start + 1 });
+// Source "ab\n\ncd": two paragraphs.
+const source = new TextEncoder().encode("ab\n\ncd");
+const pages: PageGlyphs[] = [{ glyphs: [glyph(0, 10, 20), glyph(1, 15, 20), glyph(4, 10, 40), glyph(5, 15, 40)] }];
+
+describe("caret", () => {
+  it("sits before a glyph or after the last one", () => {
+    expect(caretAt(pages, source, 1)).toMatchObject({ x: 15, y: 20 });
+    expect(caretAt(pages, source, 2)).toMatchObject({ x: 20, y: 20 });
+  });
+
+  it("is placed below the text for an empty paragraph", () => {
+    const text = new TextEncoder().encode("ab\n\n");
+    const caret = caretAt([{ glyphs: pages[0].glyphs.slice(0, 2) }], text, 4);
+    expect(caret.x).toBe(10);
+    expect(caret.y).toBeGreaterThan(20);
+  });
+
+  it("follows clicks and arrow keys", () => {
+    expect(hit(pages, 0, 16, 38)).toBe(5);
+    expect(hit(pages, 0, 100, 18)).toBe(2);
+    expect(move(pages, source, 2, "right")).toBe(4);
+    expect(move(pages, source, 1, "down")).toBe(5);
+    expect(move(pages, source, 5, "up")).toBe(1);
+    expect(move(pages, source, 5, "home")).toBe(4);
+    expect(move(pages, source, 4, "end")).toBe(6);
+  });
+
+  it("returns nothing on a page without text", () => {
+    expect(hit([{ glyphs: [] }], 0, 1, 1)).toBeNull();
+  });
+});

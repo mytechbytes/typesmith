@@ -1,0 +1,266 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+
+use serde::Serialize;
+use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
+use typst::foundations::{Bytes, Datetime, Duration};
+use typst::layout::{Frame, FrameItem, Point, Transform};
+use typst::syntax::{FileId, RootedPath, Source, SyntaxKind, VirtualPath, VirtualRoot};
+use typst::text::{Font, FontBook, TextItem};
+use typst::utils::LazyHash;
+use typst::{Library, LibraryExt, World, WorldExt};
+use typst_kit::fonts::FontStore;
+use typst_layout::PagedDocument;
+
+/// One shaped glyph that maps back to editable source. Lengths are in points.
+#[derive(Debug, Serialize)]
+pub struct Glyph {
+    pub x: f64,
+    /// Baseline.
+    pub y: f64,
+    pub width: f64,
+    pub size: f64,
+    /// Source byte range.
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Page {
+    pub width: f64,
+    pub height: f64,
+    /// Changes when the page picture changes.
+    pub hash: String,
+    pub svg: String,
+    pub glyphs: Vec<Glyph>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Diagnostic {
+    pub error: bool,
+    pub message: String,
+    pub hints: Vec<String>,
+    /// 1-based, absent when the message has no source location.
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+/// Compiles one document. Files are read from `root`, the document's folder.
+pub struct Renderer {
+    library: LazyHash<Library>,
+    fonts: FontStore,
+    main: Source,
+    root: Option<PathBuf>,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        let mut fonts = FontStore::new();
+        fonts.extend(typst_kit::fonts::embedded());
+        fonts.extend(typst_kit::fonts::system());
+        let path = VirtualPath::new("main.typ").expect("static path is valid");
+        let id = RootedPath::new(VirtualRoot::Project, path).intern();
+        Self {
+            library: LazyHash::new(Library::default()),
+            fonts,
+            main: Source::new(id, String::new()),
+            root: None,
+        }
+    }
+
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+    }
+
+    /// Lays out `text`. The pages are `None` when it has errors.
+    pub fn render(&mut self, text: &str) -> (Option<Vec<Page>>, Vec<Diagnostic>) {
+        let (document, diagnostics) = self.compile(text);
+        let pages = document.map(|document| {
+            let options = typst_svg::SvgOptions::default();
+            document
+                .pages()
+                .iter()
+                .map(|page| {
+                    let svg = typst_svg::svg(page, &options);
+                    let mut hasher = DefaultHasher::new();
+                    svg.hash(&mut hasher);
+                    let mut glyphs = Vec::new();
+                    self.collect(&page.frame, Transform::identity(), &mut glyphs);
+                    Page {
+                        width: page.frame.width().to_pt(),
+                        height: page.frame.height().to_pt(),
+                        hash: format!("{:016x}", hasher.finish()),
+                        svg,
+                        glyphs,
+                    }
+                })
+                .collect()
+        });
+        comemo::evict(10);
+        (pages, diagnostics)
+    }
+
+    pub fn pdf(&mut self, text: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+        let (document, diagnostics) = self.compile(text);
+        let Some(document) = document else {
+            return Err(diagnostics);
+        };
+        typst_pdf::pdf(&document, &Default::default())
+            .map_err(|errors| errors.iter().map(|e| self.diagnostic(e)).collect())
+    }
+
+    fn compile(&mut self, text: &str) -> (Option<PagedDocument>, Vec<Diagnostic>) {
+        // `replace` reparses only the changed part, which keeps compiles incremental.
+        self.main.replace(text);
+        let result = typst::compile::<PagedDocument>(self);
+        let mut diagnostics: Vec<_> = result.warnings.iter().map(|w| self.diagnostic(w)).collect();
+        match result.output {
+            Ok(document) => (Some(document), diagnostics),
+            Err(errors) => {
+                diagnostics.extend(errors.iter().map(|e| self.diagnostic(e)));
+                (None, diagnostics)
+            }
+        }
+    }
+
+    fn diagnostic(&self, source: &SourceDiagnostic) -> Diagnostic {
+        let position = self.range(source.span).and_then(|range| {
+            let in_main = source.span.id() == Some(self.main.id());
+            let lines = self.main.lines();
+            in_main.then_some(())?;
+            Some((
+                lines.byte_to_line(range.start)? + 1,
+                lines.byte_to_column(range.start)? + 1,
+            ))
+        });
+        Diagnostic {
+            error: source.severity == Severity::Error,
+            message: source.message.to_string(),
+            hints: source.hints.iter().map(|h| h.v.to_string()).collect(),
+            line: position.map(|p| p.0),
+            column: position.map(|p| p.1),
+        }
+    }
+
+    fn collect(&self, frame: &Frame, transform: Transform, out: &mut Vec<Glyph>) {
+        for (position, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(position.x, position.y));
+            match item {
+                FrameItem::Group(group) => {
+                    self.collect(&group.frame, local.pre_concat(group.transform), out)
+                }
+                FrameItem::Text(text) => self.collect_text(text, local, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_text(&self, item: &TextItem, transform: Transform, out: &mut Vec<Glyph>) {
+        let origin = Point::zero().transform(transform);
+        let mut x = origin.x.to_pt();
+        for glyph in &item.glyphs {
+            let width = glyph.x_advance.at(item.size).to_pt();
+            if let Some(range) = self.source_range(item, glyph) {
+                out.push(Glyph {
+                    x,
+                    y: origin.y.to_pt(),
+                    width,
+                    size: item.size.to_pt(),
+                    start: range.start,
+                    end: range.end,
+                });
+            }
+            x += width;
+        }
+    }
+
+    /// The source bytes a glyph was typed as, if it came from prose.
+    fn source_range(
+        &self,
+        item: &TextItem,
+        glyph: &typst::text::Glyph,
+    ) -> Option<std::ops::Range<usize>> {
+        let (span, offset) = glyph.span;
+        let node = self.main.find(span)?;
+        match node.kind() {
+            SyntaxKind::Text => {
+                let start = node.range().start + usize::from(offset);
+                let shown = item.text.get(glyph.range())?;
+                // Text changed by a rule (for example upper case) is not mapped.
+                (self.main.text().get(start..start + shown.len()) == Some(shown))
+                    .then(|| start..start + shown.len())
+            }
+            SyntaxKind::Space
+            | SyntaxKind::Escape
+            | SyntaxKind::Shorthand
+            | SyntaxKind::SmartQuote => Some(node.range()),
+            _ => None,
+        }
+    }
+}
+
+impl Default for Renderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl World for Renderer {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+
+    fn book(&self) -> &LazyHash<FontBook> {
+        self.fonts.book()
+    }
+
+    fn main(&self) -> FileId {
+        self.main.id()
+    }
+
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.main.id() {
+            return Ok(self.main.clone());
+        }
+        let bytes = self.file(id)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
+        Ok(Source::new(id, text.to_owned()))
+    }
+
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        let path = id.get();
+        // Packages are not supported yet.
+        if !matches!(path.root(), VirtualRoot::Project) {
+            return Err(FileError::Other(Some(
+                "packages are not supported yet".into(),
+            )));
+        }
+        let root = self.root.as_ref().ok_or(FileError::AccessDenied)?;
+        let file = path
+            .vpath()
+            .realize(root)
+            .map_err(|_| FileError::AccessDenied)?;
+        // Refuse links that lead outside the document's folder.
+        let real = file
+            .canonicalize()
+            .map_err(|e| FileError::from_io(e, &file))?;
+        let root = root
+            .canonicalize()
+            .map_err(|e| FileError::from_io(e, root))?;
+        if !real.starts_with(root) {
+            return Err(FileError::AccessDenied);
+        }
+        std::fs::read(&real)
+            .map(Bytes::new)
+            .map_err(|e| FileError::from_io(e, &real))
+    }
+
+    fn font(&self, index: usize) -> Option<Font> {
+        self.fonts.font(index)
+    }
+
+    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
+        // Output must not depend on when it is rendered.
+        None
+    }
+}
