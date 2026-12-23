@@ -6,6 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::format::{FormatOp, format};
 use crate::fragment::{Block, fragment, to_source};
+use crate::paragraph::{self, ParagraphOp};
 
 /// A visual editing operation. Offsets are UTF-8 byte offsets into the source.
 #[derive(Debug, Clone, Deserialize)]
@@ -183,7 +184,10 @@ impl Document {
                 self.patch(range.clone(), "", *at, false)
                     .or_else(|_| self.erase(range, *at))
             }
-            Edit::Paragraph { at } => self.patch(*at..*at, &eol.repeat(2), *at, false),
+            Edit::Paragraph { at } => match self.next_item(*at) {
+                Some(result) => result,
+                None => self.patch(*at..*at, &eol.repeat(2), *at, false),
+            },
             Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
         }
     }
@@ -206,26 +210,65 @@ impl Document {
             .iter()
             .map(|(range, with)| (range.clone(), with.as_str()))
             .collect();
-        let candidate = self.edited(&changes);
-        // Formatting must not change what the document says.
+        self.rewrite(&changes, to, done.selection.end)?;
+        Ok((done.selection.start, done.selection.end))
+    }
+
+    /// Changes paragraph settings or lists and returns where the selection ends up.
+    pub fn paragraph(
+        &mut self,
+        from: usize,
+        to: usize,
+        op: &ParagraphOp,
+    ) -> Result<(usize, usize), EditError> {
+        self.check(from)?;
+        self.check(to)?;
+        if from > to {
+            return Err(EditError::InvalidOffset);
+        }
+        let done = paragraph::apply(&self.source, from, to, op, self.line_ending())
+            .ok_or(EditError::Protected)?;
+        let changes: Vec<_> = done
+            .changes
+            .iter()
+            .map(|(range, with)| (range.clone(), with.as_str()))
+            .collect();
+        self.rewrite(&changes, to, done.selection.1)?;
+        Ok(done.selection)
+    }
+
+    /// Commits a change of formatting, which must not change what the document
+    /// says or lose a comment.
+    fn rewrite(
+        &mut self,
+        changes: &[(Range<usize>, &str)],
+        cursor_before: usize,
+        cursor_after: usize,
+    ) -> Result<(), EditError> {
+        let candidate = self.edited(changes);
         let said = |text: &str| -> String {
             let blocks = fragment(text, 0, text.len());
             let words = blocks.iter().flat_map(|b| &b.runs).map(|r| r.text.as_str());
-            words.collect::<String>().to_lowercase()
+            let joined = words.collect::<String>().to_lowercase();
+            joined.split_whitespace().collect()
         };
+        let kept = comments(&self.source)
+            .iter()
+            .all(|c| candidate.text().contains(c.as_str()));
         if (broken(&candidate) && !broken(&self.source))
             || said(candidate.text()) != said(self.text())
+            || !kept
         {
             return Err(EditError::Protected);
         }
-        let start = changes.iter().map(|c| c.0.start).min().unwrap_or(from);
-        let end = changes.iter().map(|c| c.0.end).max().unwrap_or(to);
+        let start = changes.iter().map(|c| c.0.start).min().unwrap_or(0);
+        let end = changes.iter().map(|c| c.0.end).max().unwrap_or(0);
         let after = self.text().len() - end;
         let inserted = candidate.text()[start..candidate.text().len() - after].to_owned();
         if inserted != self.text()[start..end] {
-            self.commit(start..end, inserted, to, done.selection.end, false);
+            self.commit(start..end, inserted, cursor_before, cursor_after, false);
         }
-        Ok((done.selection.start, done.selection.end))
+        Ok(())
     }
 
     pub fn undo(&mut self) -> Option<usize> {
@@ -406,6 +449,40 @@ impl Document {
             .map(|m| m.end)
     }
 
+    /// Enter in a list item starts the next item; in an empty one it ends the
+    /// list. `None` means the offset is not in a list.
+    fn next_item(&mut self, at: usize) -> Option<Result<usize, EditError>> {
+        self.check(at).ok()?;
+        let text = self.text();
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[at..].find(['\r', '\n']).map_or(text.len(), |i| at + i);
+        let line = &text[start..end];
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let root = LinkedNode::new(self.source.root());
+        let (marker, _) = markers(&root)
+            .into_iter()
+            .filter(|m| m.start == start + indent)
+            .map(|m| (text[m.clone()].trim_end().to_owned(), m))
+            .find(|(marker, _)| !marker.starts_with('='))?;
+        let content = start + indent + marker.len() + 1;
+        if at < content.min(end) {
+            return None;
+        }
+        let eol = self.line_ending();
+        if content >= end && at >= end {
+            // Leave a blank line so that typing starts a paragraph.
+            let lead = if start == 0 { "" } else { eol };
+            let cursor = start + lead.len();
+            self.commit(start..end, lead.to_owned(), at, cursor, false);
+            return Some(Ok(cursor));
+        }
+        let next = if marker == "-" { "-" } else { "+" };
+        let inserted = format!("{eol}{}{next} ", " ".repeat(indent));
+        let cursor = at + inserted.len();
+        self.commit(at..at, inserted, at, cursor, false);
+        Some(Ok(cursor))
+    }
+
     fn type_text(&mut self, range: Range<usize>, text: &str) -> Result<usize, EditError> {
         self.check(range.start)?;
         self.check(range.end)?;
@@ -561,7 +638,13 @@ fn last_unit(before: &str) -> usize {
 pub(crate) fn escape(before: &str, text: &str, after: &str) -> String {
     let mut out = String::new();
     let line = before.rsplit('\n').next().unwrap_or("");
-    let mut line = line.trim_start().to_owned();
+    // Markup inside `[` also starts a line.
+    let opens = line.ends_with('[') && !line.ends_with("\\[");
+    let mut line = if opens {
+        String::new()
+    } else {
+        line.trim_start().to_owned()
+    };
     let mut previous = before.chars().next_back();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -588,6 +671,23 @@ pub(crate) fn escape(before: &str, text: &str, after: &str) -> String {
             line.push(c);
         }
     }
+    out
+}
+
+fn comments(source: &Source) -> Vec<String> {
+    fn walk(node: &LinkedNode, out: &mut Vec<String>) {
+        if matches!(
+            node.kind(),
+            SyntaxKind::LineComment | SyntaxKind::BlockComment
+        ) {
+            out.push(node.get().full_text().to_string());
+        }
+        for child in node.children() {
+            walk(&child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&LinkedNode::new(source.root()), &mut out);
     out
 }
 
@@ -618,8 +718,9 @@ fn protected(source: &Source) -> Vec<(SyntaxKind, String, Range<usize>)> {
             if node.kind() == SyntaxKind::Semicolon {
                 return;
             }
+            // The space after a marker comes and goes with the text behind it.
             let spacing =
-                node.kind() == SyntaxKind::Space && node.parent_kind() == Some(SyntaxKind::Heading);
+                node.kind() == SyntaxKind::Space && node.parent_kind().is_some_and(is_block);
             // Empty markup and error nodes have no text of their own.
             let empty = node.kind() == SyntaxKind::Markup && node.leaf_text().is_empty();
             if !spacing && !is_prose(node) && !empty {

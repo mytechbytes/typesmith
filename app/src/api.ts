@@ -67,6 +67,12 @@ export type FormatOp =
   | { op: "clear" }
   | { op: "case"; to: "upper" | "lower" | "title" };
 
+export type ParagraphOp =
+  | { op: "set"; style: string; value: string | null }
+  | { op: "list"; kind: "bullet" | "number" }
+  | { op: "level"; by: 1 | -1 }
+  | { op: "number"; start: number | null };
+
 export type Edit =
   | { kind: "insert"; at: number; text: string }
   | { kind: "replace"; from: number; to: number; text: string }

@@ -33,3 +33,11 @@ describe("caret", () => {
     expect(hit([{ glyphs: [] }], 0, 1, 1)).toBeNull();
   });
 });
+
+describe("an empty list item", () => {
+  it("puts the caret on its own line", () => {
+    const pages = [{ glyphs: [{ x: 20, y: 30, width: 5, size: 10, start: 2, end: 3 }] }];
+    const caret = caretAt(pages, new TextEncoder().encode("- a\n- "), 6);
+    expect([caret.x, caret.y]).toEqual([20, 43]);
+  });
+});

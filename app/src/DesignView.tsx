@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type
 import type { Edit, Page } from "./api";
 import { caretAt, hit, move, type Direction } from "./caret";
 import { fromHtml, toHtml, toText, type Block } from "./clipboard";
-import { boxes, everything, paragraphAt, wordAt, wordMove, type Range } from "./selection";
+import { boxes, everything, marks, paragraphAt, wordAt, wordMove, type Range } from "./selection";
 
 /** Screen pixels per Typst point at 100% zoom. */
 const SCALE = 96 / 72;
@@ -29,9 +29,12 @@ interface Props {
   select: (anchor: number | null, cursor: number) => void;
   edit: (make: (at: number, selected: Range | null) => Edit) => void;
   fragment: (range: Range) => Promise<Block[]>;
+  /** Moves list items in or out. */
+  level: (by: 1 | -1) => void;
+  symbols: boolean;
 }
 
-export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment }: Props) {
+export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols }: Props) {
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const dragging = useRef(false);
@@ -128,6 +131,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
       remove("delete", (at) => (word ? wordMove(pages, source, at, "right") : null));
     } else if (metaKey || ctrlKey) {
       return;
+    } else if (key === "Tab") {
+      level(shiftKey ? -1 : 1);
     } else if (key === "Enter" && shiftKey) {
       if (selected) type("");
       edit((at) => ({ kind: "lineBreak", at }));
@@ -203,6 +208,17 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
                 className="selected"
                 style={{ left: box.x * scale, top: box.y * scale, width: box.width * scale, height: box.height * scale }}
               />
+            ))}
+          {!locked &&
+            symbols &&
+            marks(page, source).map((mark) => (
+              <span
+                key={`${mark.x}:${mark.y}`}
+                className="symbol"
+                style={{ left: mark.x * scale, top: (mark.y - mark.size * 0.85) * scale, fontSize: mark.size * scale }}
+              >
+                {mark.text}
+              </span>
             ))}
           {!locked && index === caret.page && (
             <textarea

@@ -2,11 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, Snapshot, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, ParagraphOp, Snapshot, Styles } from "./api";
 import { caretAt } from "./caret";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FontControls, stepSize } from "./FontControls";
+import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
 import { DesignView } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
 import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
@@ -30,6 +31,8 @@ export function App() {
   const [notice, setNotice] = useState("");
   const [fonts, setFonts] = useState<FontFamily[]>([]);
   const [styles, setStyles] = useState<Styles>({});
+  const [paragraph, setParagraph] = useState<Styles>({});
+  const [symbols, setSymbols] = useState(false);
   const [refresh, setRefresh] = useState<number | null>(null);
   const [zoom, setZoom] = useState(() => clamp(Number(stored("zoom", "100")) || 100, 25, 400));
   const [ribbonClosed, setRibbonClosed] = useState(() => stored("ribbon", "") === "closed");
@@ -263,6 +266,24 @@ export function App() {
     [onDocument],
   );
 
+  /** The selection, or the caret, for paragraph commands. */
+  const lines = useRef({ from: 0, to: 0 });
+  lines.current = { from: Math.min(anchor ?? cursor, cursor), to: Math.max(anchor ?? cursor, cursor) };
+  const arrange = useCallback(
+    (op: ParagraphOp) => {
+      if (current.current.view !== "design") return setNotice("Paragraph settings work in Design view.");
+      // Read when the command runs, so that earlier typing is included.
+      run(async () => {
+        const target = open.current;
+        if (!target) return;
+        const at = cursors.current.get(target.id)!;
+        const other = selection.current ?? at;
+        return invoke<Snapshot>("paragraph", { id: target.id, from: Math.min(at, other), to: Math.max(at, other), op });
+      });
+    },
+    [run],
+  );
+
   const command = useCallback(
     (name: string) => {
       // Undo in a form field belongs to that field.
@@ -273,6 +294,13 @@ export function App() {
       }
       const actions: Record<string, () => void> = {
         // The system commands act on whichever editor has the keyboard.
+        alignLeft: () => arrange({ op: "set", style: "align", value: "left" }),
+        alignCenter: () => arrange({ op: "set", style: "align", value: "center" }),
+        alignRight: () => arrange({ op: "set", style: "align", value: "right" }),
+        justify: () => arrange({ op: "set", style: "align", value: "justify" }),
+        bullets: () => arrange({ op: "list", kind: "bullet" }),
+        numbers: () => arrange({ op: "list", kind: "number" }),
+        symbols: () => setSymbols((on) => !on),
         growSize: () => resize(1),
         shrinkSize: () => resize(-1),
         clearFormat: () => format({ op: "clear" }),
@@ -319,7 +347,7 @@ export function App() {
       else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, run, render, panel, select, pasteFromClipboard, format],
+    [call, onDocument, run, render, panel, select, pasteFromClipboard, format, arrange],
   );
 
   useEffect(() => {
@@ -356,6 +384,15 @@ export function App() {
       latest = false;
     };
   }, [id, document?.text, anchor, cursor, rendered, view]);
+
+  useEffect(() => {
+    if (!document || view !== "design") return setParagraph({});
+    let latest = true;
+    void invoke<Styles>("paragraph_state", { id, ...lines.current }).then((found) => latest && setParagraph(found));
+    return () => {
+      latest = false;
+    };
+  }, [id, document?.text, anchor, cursor, view]);
 
   useEffect(() => localStorage.setItem("layout", JSON.stringify(layout)), [layout]);
   useEffect(() => localStorage.setItem("zoom", String(zoom)), [zoom]);
@@ -402,6 +439,18 @@ export function App() {
               format={format}
               command={command}
             />
+          ),
+          Paragraph: (
+            <ParagraphControls
+              styles={paragraph}
+              disabled={!document || view !== "design" || failed > 0}
+              apply={arrange}
+              symbols={symbols}
+              command={command}
+            />
+          ),
+          "Indent and spacing": (
+            <ParagraphLayout styles={paragraph} disabled={!document || view !== "design" || failed > 0} apply={arrange} />
           ),
         }}
       />
@@ -452,6 +501,8 @@ export function App() {
             select={select}
             edit={edit}
             fragment={fragment}
+            level={(by) => arrange({ op: "level", by })}
+            symbols={symbols}
           />
         ) : (
           <SourceView

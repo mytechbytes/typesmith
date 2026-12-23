@@ -89,7 +89,8 @@ export function caretAt(pages: PageGlyphs[], source: Uint8Array, offset: number)
   if (paragraphs > 0) {
     return { page: line.page, x: left, y: line.y + paragraphs * glyph.size * 1.85, size: glyph.size };
   }
-  if (/\\\s*$/.test(gap)) {
+  // A line break, or a new list item that has no text yet.
+  if (/\\\s*$/.test(gap) || /\n[ \t]*(-|\+|\d+\.)[ \t]*$/.test(gap)) {
     return { page: line.page, x: left, y: line.y + glyph.size * 1.3, size: glyph.size };
   }
   return { page: line.page, x: glyph.x + glyph.width + trailing * glyph.size * 0.25, y: line.y, size: glyph.size };

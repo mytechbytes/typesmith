@@ -78,3 +78,42 @@ formatting from the ribbon. After clearing, the file was back to its original by
   It does not set the style for text typed next.
 - Bold that comes from a heading or from a rule in the source cannot be switched off here.
 - Formatting works in Design view only.
+
+## Slice 3: paragraphs and lists
+
+- Align left, centre, right and justify; line spacing; space before and after.
+- Left, right, first-line and hanging indents.
+- Keep lines together, keep with next and page break before.
+- Bulleted, numbered and multilevel lists, with restart and continue numbering.
+- Enter starts the next list item and, on an empty item, ends the list. Tab and Shift+Tab
+  change the level.
+- Show formatting symbols: spaces, line breaks and paragraph ends.
+- Indents are in centimetres and spacing before and after in points.
+
+Settings are written as `block`, `pad`, `align` and `par` calls around the paragraph, and
+lists as `-` and `+` markup. A change is refused if it would alter the words, lose a comment
+or break the source.
+
+### Checked
+
+Automated tests cover every setting applying, reading back and coming off, handwritten
+arguments and wrappers being kept, list conversion, levels, numbering, page breaks and
+typing into new list items.
+
+In the running app: bulleted and numbered lists, Tab, Enter, centring, left indent, page
+break before and formatting symbols, with the saved source inspected.
+
+### Not yet checked in the running app
+
+- Justify, align right, line spacing and space before and after.
+- Right, first-line and hanging indents, keep lines together and keep with next.
+- Restart and continue numbering, Shift+Tab and the alignment shortcuts.
+
+### Limits
+
+- A change applies to whole paragraphs. A list takes alignment, spacing and indents as a whole.
+- A wrapper holding more than one paragraph, or a rule, is treated as opaque: settings are
+  added around it and the ones inside it are not shown.
+- Wrappers that are rewritten are written compactly, whatever their earlier layout.
+- Line spacing is shown as a multiple of Typst's default.
+- Paragraph settings work in Design view only.

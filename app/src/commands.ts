@@ -1,7 +1,6 @@
 import {
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
-  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, Heading, HelpCircle, Image, Link, List,
-  ListOrdered, MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
+  BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
+  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, Heading, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, SunMoon, Table, TableOfContents, Undo2, X,
   type LucideIcon,
 } from "lucide-react";
@@ -47,12 +46,6 @@ export const commands: Record<string, Command> = {
   copy: { label: "Copy", icon: Copy, keys: "Mod+C", help: "Copy the selection", needsDocument: doc },
   paste: { label: "Paste", icon: ClipboardPaste, keys: "Mod+V", help: "Paste with formatting", needsDocument: doc },
   pasteText: { label: "Paste Text", icon: ClipboardType, keys: "Mod+Shift+V", help: "Paste without formatting", needsDocument: doc },
-  alignLeft: { label: "Left", icon: AlignLeft, help: "Align left", later: 2 },
-  alignCenter: { label: "Centre", icon: AlignCenter, help: "Centre", later: 2 },
-  alignRight: { label: "Right", icon: AlignRight, help: "Align right", later: 2 },
-  justify: { label: "Justify", icon: AlignJustify, help: "Justify", later: 2 },
-  bullets: { label: "Bullets", icon: List, help: "Bulleted list", later: 2 },
-  numbers: { label: "Numbering", icon: ListOrdered, help: "Numbered list", later: 2 },
   heading: { label: "Styles", icon: Heading, help: "Apply a style", later: 2 },
   find: { label: "Find", icon: Search, help: "Find and replace in Design", later: 2 },
   table: { label: "Table", icon: Table, help: "Insert a table", later: 4 },
@@ -84,11 +77,14 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Clipboard", items: ["paste", "pasteText", "cut", "copy"] },
     // Filled with its own controls.
     { name: "Font", items: [] },
-    { name: "Paragraph", items: ["alignLeft", "alignCenter", "alignRight", "justify", "bullets", "numbers"] },
+    { name: "Paragraph", items: [] },
     { name: "Editing", items: ["heading", "find"] },
   ],
   Insert: [{ name: "Insert", items: ["table", "picture", "link", "equation"] }],
-  Layout: [{ name: "Page", items: ["pageSetup", "columns", "breaks"] }],
+  Layout: [
+    { name: "Indent and spacing", items: [] },
+    { name: "Page", items: ["pageSetup", "columns", "breaks"] },
+  ],
   References: [{ name: "References", items: ["contents", "footnote"] }],
   Review: [{ name: "Review", items: ["comment"] }],
   View: [

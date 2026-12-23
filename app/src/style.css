@@ -99,3 +99,9 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .colour { width: 24px; height: 22px; padding: 0; border: 0; background: none; }
 .overline { text-decoration: overline; min-width: 25px; justify-content: center; }
 .tools:empty { display: none; }
+
+.symbol { position: absolute; transform: translateX(-50%); color: var(--accent); opacity: 0.7; line-height: 1.15; pointer-events: none; color-scheme: light; }
+.paragraph-layout { display: grid; grid-template-rows: repeat(2, 26px); grid-auto-flow: column; gap: 2px 12px; align-items: center; white-space: nowrap; }
+.paragraph-layout label { display: flex; align-items: center; gap: 4px; }
+.paragraph-layout input[type="number"] { width: 58px; margin-left: auto; }
+.paragraph-layout input[type="checkbox"] { width: auto; }

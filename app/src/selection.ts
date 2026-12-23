@@ -31,6 +31,31 @@ export function boxes(page: PageGlyphs, { from, to }: Range): Box[] {
   return [...rows.values()];
 }
 
+export interface Mark {
+  x: number;
+  y: number;
+  size: number;
+  text: "·" | "¶" | "↵";
+}
+
+/** Spaces, line breaks and paragraph ends of a page, for Show formatting symbols. */
+export function marks(page: PageGlyphs, source: Uint8Array): Mark[] {
+  const found: Mark[] = [];
+  for (const g of page.glyphs) {
+    const own = decode(source.slice(g.start, g.end));
+    if (own === " ") found.push({ x: g.x + g.width / 2, y: g.y, size: g.size, text: "·" });
+    // What follows, past any closing marks of formatting.
+    const rest = decode(source.slice(g.end, g.end + 80)).replace(/^[\]*_]+/, "");
+    const text = /^[ \t]*\\(\s|$)/.test(rest)
+      ? "↵"
+      : /^[ \t\r]*(\n[ \t\r]*(\n|[-+=\]#]|\d+\.|$)|\]|$)/.test(rest)
+        ? "¶"
+        : null;
+    if (text) found.push({ x: g.x + g.width + g.size * 0.3, y: g.y, size: g.size, text });
+  }
+  return found;
+}
+
 /** From the first to the last editable character of the document. */
 export function everything(pages: PageGlyphs[]): Range | null {
   const glyphs = pages.flatMap((p) => p.glyphs);

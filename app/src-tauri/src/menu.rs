@@ -64,6 +64,15 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("shrinkSize", "Decrease Font Size", "CmdOrCtrl+Shift+,")?,
             &line()?,
             &item("clearFormat", "Clear Formatting", "CmdOrCtrl+\\")?,
+            &line()?,
+            &item("alignLeft", "Align Left", "CmdOrCtrl+Shift+L")?,
+            &item("alignCenter", "Centre", "CmdOrCtrl+Shift+E")?,
+            &item("alignRight", "Align Right", "CmdOrCtrl+Shift+R")?,
+            &item("justify", "Justify", "CmdOrCtrl+Shift+J")?,
+            &line()?,
+            &item("bullets", "Bulleted List", "CmdOrCtrl+Shift+8")?,
+            &item("numbers", "Numbered List", "CmdOrCtrl+Shift+7")?,
+            &item("symbols", "Show Formatting Symbols", "")?,
         ],
     )?;
     let view = Submenu::with_items(

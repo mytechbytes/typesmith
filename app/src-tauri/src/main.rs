@@ -12,8 +12,8 @@ use tauri_plugin_dialog::{
     DialogExt, FileDialogBuilder, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
 };
 use typesmith_engine::{
-    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, Heading, Page, Properties, Renderer,
-    Styles, outline, properties, styles_of,
+    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, Heading, Page, ParagraphOp, Properties,
+    Renderer, Styles, outline, paragraph_styles, properties, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, write_safely};
 
@@ -377,6 +377,35 @@ fn format_state(app: State<App>, id: u32, from: usize, to: usize) -> Result<Styl
     Ok(styles_of(tab.document.text(), from, to))
 }
 
+/// Changes paragraph settings or lists and keeps the selection.
+#[tauri::command]
+fn paragraph(
+    app: State<App>,
+    id: u32,
+    from: usize,
+    to: usize,
+    op: ParagraphOp,
+) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let (from, to) = tab
+        .document
+        .paragraph(from, to, &op)
+        .map_err(|_| "That cannot be applied here. Use Source view.".to_owned())?;
+    let mut next = snapshot(&workspace, Some(to));
+    if let Some(document) = &mut next.document {
+        document.anchor = Some(from);
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+fn paragraph_state(app: State<App>, id: u32, from: usize, to: usize) -> Result<Styles, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(paragraph_styles(tab.document.text(), from, to))
+}
+
 #[tauri::command]
 async fn fonts(app: State<'_, App>) -> Result<Vec<FontFamily>, String> {
     Ok(app.renderer.lock().unwrap().fonts())
@@ -594,6 +623,8 @@ fn main() {
             format,
             format_state,
             fonts,
+            paragraph,
+            paragraph_state,
             set_source,
             history,
             set_properties,
