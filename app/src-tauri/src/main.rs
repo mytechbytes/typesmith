@@ -12,9 +12,9 @@ use tauri_plugin_dialog::{
     DialogExt, FileDialogBuilder, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
 };
 use typesmith_engine::{
-    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, Heading, Page, ParagraphOp, Properties,
-    Query, Renderer, StyleInfo, StyleOp, Styles, find, outline, paragraph_styles, properties,
-    style_list, styles_of,
+    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, Heading, Page, PageSetup, ParagraphOp,
+    Properties, Query, Renderer, StyleInfo, StyleOp, Styles, find, outline, paragraph_styles,
+    properties, style_list, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, write_safely};
 
@@ -509,7 +509,13 @@ fn set_properties(
     document
         .set_properties(&properties)
         .map_err(|_| "That property is computed by code. Edit it in Source view.".to_owned())?;
-    let after = document.text();
+    let moved = moved(&before, document.text(), cursor);
+    Ok(snapshot(&workspace, Some(moved)))
+}
+
+/// Where the cursor belongs after a change elsewhere: text before the change
+/// keeps its offset, text after it shifts.
+fn moved(before: &str, after: &str, cursor: usize) -> usize {
     // Text before the change keeps its offset; text after it shifts.
     let unchanged = before
         .bytes()
@@ -526,6 +532,31 @@ fn set_properties(
     while !after.is_char_boundary(moved) {
         moved -= 1;
     }
+    moved
+}
+
+/// `None` when code computes the page setup.
+#[tauri::command]
+fn page_setup(app: State<App>, id: u32) -> Result<Option<PageSetup>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(typesmith_engine::page_setup(tab.document.text()))
+}
+
+#[tauri::command]
+fn set_page_setup(
+    app: State<App>,
+    id: u32,
+    setup: PageSetup,
+    cursor: usize,
+) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
+    let before = document.text().to_owned();
+    document
+        .set_page_setup(&setup)
+        .map_err(|_| "Those page settings cannot be applied. Check the values.".to_owned())?;
+    let moved = moved(&before, document.text(), cursor);
     Ok(snapshot(&workspace, Some(moved)))
 }
 
@@ -692,6 +723,8 @@ fn main() {
             set_source,
             history,
             set_properties,
+            page_setup,
+            set_page_setup,
             render,
             report_refresh
         ])

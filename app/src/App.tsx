@@ -2,15 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
 import { caretAt } from "./caret";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
 import { FontControls, stepSize } from "./FontControls";
 import { StyleControls } from "./StyleControls";
+import { PageSetupDialog } from "./PageSetupDialog";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
-import { DesignView } from "./DesignView";
+import { DesignView, SCALE } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
 import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
 import { DockColumn, FloatingPanels } from "./Panels";
@@ -37,6 +38,7 @@ export function App() {
   const [symbols, setSymbols] = useState(false);
   const [styleList, setStyleList] = useState<StyleInfo[]>([]);
   const [finding, setFinding] = useState(false);
+  const [setup, setSetup] = useState<PageSetup | null>(null);
   const [refresh, setRefresh] = useState<number | null>(null);
   const [zoom, setZoom] = useState(() => clamp(Number(stored("zoom", "100")) || 100, 25, 400));
   const [ribbonClosed, setRibbonClosed] = useState(() => stored("ribbon", "") === "closed");
@@ -330,6 +332,18 @@ export function App() {
       }
       const actions: Record<string, () => void> = {
         // The system commands act on whichever editor has the keyboard.
+        pageSetup: () => void showPageSetup(),
+        columns: () => void showPageSetup(),
+        breaks: () => {
+          if (current.current.view !== "design") setNotice("Page breaks can be inserted in Design view.");
+          else edit((at) => ({ kind: "pageBreak", at }));
+        },
+        fitWidth: () => {
+          const area = window.document.querySelector(".design");
+          const page = shown.current[0];
+          // The padding on both sides of the page.
+          if (area && page) setZoom(clamp(Math.floor(((area.clientWidth - 48) / (page.width * SCALE)) * 100), 25, 400));
+        },
         alignLeft: () => arrange({ op: "set", style: "align", value: "left" }),
         alignCenter: () => arrange({ op: "set", style: "align", value: "center" }),
         alignRight: () => arrange({ op: "set", style: "align", value: "right" }),
@@ -379,6 +393,14 @@ export function App() {
           }),
         resetLayout: () => setLayout(defaultLayout),
       };
+      async function showPageSetup() {
+        if (!open.current) return;
+        // After any typing that is still on its way.
+        await queue.current;
+        const found = await invoke<PageSetup | null>("page_setup", { id: open.current.id });
+        if (found) setSetup(found);
+        else setNotice("This page is set up by code. Edit it in Source view.");
+      }
       function resize(step: 1 | -1) {
         const size = Number(current.current.styles.size) || current.current.size;
         if (size !== null) format({ op: "set", style: "size", value: String(stepSize(size, step)) });
@@ -390,7 +412,7 @@ export function App() {
       } else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
+    [call, onDocument, edit, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
   );
 
   useEffect(() => {
@@ -533,6 +555,14 @@ export function App() {
         </button>
       </div>
 
+      {setup && document && (
+        <PageSetupDialog
+          setup={setup}
+          close={() => setSetup(null)}
+          apply={(next) => onDocument("set_page_setup", { setup: next, cursor: cursors.current.get(id) ?? 0 })}
+        />
+      )}
+
       {finding && document && view === "design" && (
         <FindBar
           id={id}
@@ -622,6 +652,9 @@ export function App() {
           </button>
           <button aria-pressed={view === "source"} onClick={() => command("source")}>
             Source
+          </button>
+          <button onClick={() => command("fitWidth")} disabled={view !== "design"}>
+            Fit width
           </button>
           <button aria-label="Zoom out" onClick={() => setZoom((z) => clamp(z - 25, 25, 400))}>
             <Minus size={13} />

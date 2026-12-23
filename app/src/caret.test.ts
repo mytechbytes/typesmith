@@ -41,3 +41,11 @@ describe("an empty list item", () => {
     expect([caret.x, caret.y]).toEqual([20, 43]);
   });
 });
+
+it("the caret on an empty page after a break is on that page", () => {
+  const source = new TextEncoder().encode("a\n\n#pagebreak()\n\n");
+  const glyph = { x: 70, y: 82, width: 6, size: 11, start: 0, end: 1 };
+  const caret = caretAt([{ glyphs: [glyph] }, { glyphs: [] }], source, source.length);
+  expect(caret).toMatchObject({ page: 1, x: 70, y: 82 });
+});
+

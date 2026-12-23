@@ -5,7 +5,7 @@ import { fromHtml, toHtml, toText, type Block } from "./clipboard";
 import { boxes, everything, marks, paragraphAt, wordAt, wordMove, type Range } from "./selection";
 
 /** Screen pixels per Typst point at 100% zoom. */
-const SCALE = 96 / 72;
+export const SCALE = 96 / 72;
 
 const arrows: Record<string, Direction> = {
   ArrowLeft: "left",
@@ -138,6 +138,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
       return;
     } else if (key === "Tab") {
       level(shiftKey ? -1 : 1);
+    } else if (key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      edit((at) => ({ kind: "pageBreak", at }));
     } else if (key === "Enter" && shiftKey) {
       if (selected) type("");
       edit((at) => ({ kind: "lineBreak", at }));

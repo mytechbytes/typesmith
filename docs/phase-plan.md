@@ -62,6 +62,9 @@ Each phase ends with a demonstration in the real application. Size is relative e
 Phase 2 is delivered in [slices](phase-2.md). Format Painter, paragraph borders and shading, right-to-left
 text, custom linked styles and editor suggestions are deferred and not yet assigned to a phase.
 
+Phase 3 is delivered in [slices](phase-3.md). Freehand drawing, polygons and curves, watermarks, page
+borders, line numbering and ruler dragging are deferred and not yet assigned to a phase.
+
 Release v0.1 (Studio only) can follow Phase 5, the MVP release follows Phase 8, and version 1 follows Phase 11.
 
 ## 5. Checks that apply to every phase

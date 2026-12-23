@@ -19,6 +19,21 @@ export interface Properties {
   author: string | null;
 }
 
+/** Lengths are in centimetres. `null` leaves Typst's own value. */
+export interface PageSetup {
+  paper: string;
+  width: number | null;
+  height: number | null;
+  landscape: boolean;
+  top: number | null;
+  bottom: number | null;
+  left: number | null;
+  right: number | null;
+  columns: number;
+  gutter: number | null;
+  fill: string | null;
+}
+
 export interface OpenDocument {
   id: number;
   text: string;
@@ -98,4 +113,4 @@ export type Edit =
   | { kind: "insert"; at: number; text: string }
   | { kind: "replace"; from: number; to: number; text: string }
   | { kind: "paste"; from: number; to: number; blocks: Block[] }
-  | { kind: "backspace" | "delete" | "paragraph" | "lineBreak"; at: number };
+  | { kind: "backspace" | "delete" | "paragraph" | "lineBreak" | "pageBreak"; at: number };

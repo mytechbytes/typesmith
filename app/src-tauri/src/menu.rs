@@ -91,6 +91,9 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("bullets", "Bulleted List", "CmdOrCtrl+Shift+8")?,
             &item("numbers", "Numbered List", "CmdOrCtrl+Shift+7")?,
             &item("symbols", "Show Formatting Symbols", "")?,
+            &line()?,
+            &item("breaks", "Page Break", "CmdOrCtrl+Enter")?,
+            &item("pageSetup", "Page Setup…", "")?,
         ],
     )?;
     let view = Submenu::with_items(
@@ -100,6 +103,7 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &item("design", "Design", "CmdOrCtrl+1")?,
             &item("source", "Source", "CmdOrCtrl+2")?,
+            &item("fitWidth", "Fit Width", "")?,
             &line()?,
             &item("theme", "Switch Light or Dark", "")?,
             &item("ribbon", "Collapse or Expand Ribbon", "")?,

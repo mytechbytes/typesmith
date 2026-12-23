@@ -35,6 +35,9 @@ pub enum Edit {
     LineBreak {
         at: usize,
     },
+    PageBreak {
+        at: usize,
+    },
     /// Replaces a selection with formatted content.
     Paste {
         from: usize,
@@ -176,6 +179,9 @@ impl Document {
             Edit::Paste { from, to, blocks } => self.paste(*from..*to, blocks),
             Edit::Backspace { at } => {
                 self.check(*at)?;
+                if let Some(result) = self.remove_page_break(*at) {
+                    return result;
+                }
                 if let Some(change) = paragraph::remove_empty(&self.source, *at) {
                     return self.reshape(change, *at);
                 }
@@ -207,6 +213,7 @@ impl Document {
                     self.patch(*at..*at, &eol.repeat(2), *at, false)
                 }
             }
+            Edit::PageBreak { at } => self.page_break(*at),
             Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
         }
     }
@@ -499,6 +506,81 @@ impl Document {
         let inserted = format!("{eol}{}{next} ", " ".repeat(indent));
         let cursor = at + inserted.len();
         self.commit(at..at, inserted, at, cursor, false);
+        Some(Ok(cursor))
+    }
+
+    /// Puts a page break at the caret. A break cannot sit inside a container,
+    /// so a wrapped paragraph is split first and a heading or item is followed.
+    fn page_break(&mut self, at: usize) -> Result<usize, EditError> {
+        self.check(at)?;
+        let eol = self.line_ending();
+        let gap = eol.repeat(2);
+        let root = LinkedNode::new(self.source.root());
+        let block = root
+            .children()
+            .find(|c| c.range().start < at && at <= c.range().end);
+        let plain = block.as_ref().is_none_or(|c| {
+            matches!(
+                c.kind(),
+                SyntaxKind::Text
+                    | SyntaxKind::Space
+                    | SyntaxKind::Parbreak
+                    | SyntaxKind::SmartQuote
+                    | SyntaxKind::Escape
+            )
+        });
+        let mut joined = false;
+        let mut place = at;
+        if !plain {
+            let range = block.expect("not plain").range();
+            let wrapped = paragraph::split(&self.source, at, eol);
+            // The middle of a wrapped paragraph: both halves keep its settings.
+            match wrapped {
+                Some(change) if change.range.start == at && at < range.end => {
+                    self.reshape(change, at)?;
+                    joined = true;
+                    place = at + self.text()[at..].find(&gap).map_or(0, |i| i + gap.len());
+                }
+                _ => place = range.end,
+            }
+        }
+        let before = self.text()[..place].trim_end().len();
+        let after = self.text().len() - self.text()[place..].trim_start().len();
+        let range = before..after.max(before);
+        let lead = if before == 0 { "" } else { &gap };
+        let written = format!("{lead}#pagebreak(){gap}");
+        let cursor = range.start + written.len();
+        let mut candidate = self.source.clone();
+        candidate.edit(range.clone(), &written);
+        let result = if broken(&candidate) && !broken(&self.source) {
+            Err(EditError::Protected)
+        } else {
+            self.commit(range, written, at, cursor, false);
+            Ok(cursor)
+        };
+        if joined {
+            self.join_last(result)
+        } else {
+            result
+        }
+    }
+
+    /// Backspace just after a page break takes the break away.
+    fn remove_page_break(&mut self, at: usize) -> Option<Result<usize, EditError>> {
+        const BREAK: &str = "#pagebreak()";
+        let before = self.text()[..at].trim_end();
+        let start = before.strip_suffix(BREAK)?.trim_end().len();
+        let between = &self.text()[before.len()..at];
+        if !between.contains('\n') {
+            return None;
+        }
+        let kept = if start == 0 {
+            String::new()
+        } else {
+            self.line_ending().repeat(2)
+        };
+        let cursor = start + kept.len();
+        self.commit(start..at, kept, at, cursor, false);
         Some(Ok(cursor))
     }
 
