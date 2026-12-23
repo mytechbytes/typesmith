@@ -84,3 +84,9 @@ main { flex: 1; min-width: 0; overflow: auto; }
 aside { display: flex; gap: 8px; align-items: center; padding: 4px 12px; color: light-dark(#a8231a, #ff8f85); border-top: 1px solid var(--line); }
 footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; border-top: 1px solid var(--line); }
 .end { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+
+.page .selected {
+  position: absolute;
+  background: rgb(50 110 220 / 0.28);
+  pointer-events: none;
+}

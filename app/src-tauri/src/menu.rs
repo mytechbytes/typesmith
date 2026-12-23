@@ -48,7 +48,7 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &PredefinedMenuItem::cut(handle, None)?,
             &PredefinedMenuItem::copy(handle, None)?,
             &PredefinedMenuItem::paste(handle, None)?,
-            &PredefinedMenuItem::select_all(handle, None)?,
+            &item("selectAll", "Select All", "CmdOrCtrl+A")?,
         ],
     )?;
     let view = Submenu::with_items(

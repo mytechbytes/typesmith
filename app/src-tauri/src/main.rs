@@ -12,7 +12,7 @@ use tauri_plugin_dialog::{
     DialogExt, FileDialogBuilder, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
 };
 use typesmith_engine::{
-    Diagnostic, Edit, Glyph, Heading, Page, Properties, Renderer, outline, properties,
+    Block, Diagnostic, Edit, Glyph, Heading, Page, Properties, Renderer, outline, properties,
 };
 use typesmith_workspace::{Error, Workspace, write_safely};
 
@@ -337,6 +337,14 @@ fn apply(app: State<App>, id: u32, edit: Edit) -> Result<Snapshot, String> {
     Ok(snapshot(&workspace, Some(cursor)))
 }
 
+/// The formatted content of a selection, for the clipboard.
+#[tauri::command]
+fn fragment(app: State<App>, id: u32, from: usize, to: usize) -> Result<Vec<Block>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(typesmith_engine::fragment(tab.document.text(), from, to))
+}
+
 /// Takes the Source view's text, which uses `\n` line endings.
 #[tauri::command]
 fn set_source(app: State<App>, id: u32, text: String) -> Result<Snapshot, String> {
@@ -545,6 +553,7 @@ fn main() {
             close,
             export_pdf,
             apply,
+            fragment,
             set_source,
             history,
             set_properties,

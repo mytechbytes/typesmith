@@ -1,4 +1,5 @@
 import type { Glyph } from "./caret";
+import type { Block } from "./clipboard";
 
 export interface Tab {
   id: number;
@@ -53,4 +54,6 @@ export interface Diagnostic {
 
 export type Edit =
   | { kind: "insert"; at: number; text: string }
+  | { kind: "replace"; from: number; to: number; text: string }
+  | { kind: "paste"; from: number; to: number; blocks: Block[] }
   | { kind: "backspace" | "delete" | "paragraph" | "lineBreak"; at: number };

@@ -4,6 +4,8 @@ import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Diagnostic, Edit, Page, Snapshot } from "./api";
 import { caretAt } from "./caret";
+import { fromHtml, type Block } from "./clipboard";
+import { everything, type Range } from "./selection";
 import { DesignView } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
 import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
@@ -19,6 +21,9 @@ export function App() {
   const [rendered, setRendered] = useState<{ id: number; pages: Page[] }>({ id: 0, pages: [] });
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [cursor, setCursor] = useState(0);
+  const [anchor, setAnchor] = useState<number | null>(null);
+  /** The selection, for callbacks that outlive a render. */
+  const selection = useRef<number | null>(null);
   const [revision, setRevision] = useState(0);
   const [view, setView] = useState<"design" | "source">("design");
   const [notice, setNotice] = useState("");
@@ -44,12 +49,22 @@ export function App() {
   const id = document?.id ?? 0;
   const source = useMemo(() => new TextEncoder().encode(document?.text), [document?.text]);
   const pages = rendered.id === id ? rendered.pages : [];
+  const shown = useRef<Page[]>([]);
+  shown.current = pages;
   const failed = diagnostics.filter((d) => d.error).length;
 
-  const place = useCallback((offset: number) => {
+  const select = useCallback((other: number | null, offset: number) => {
     if (open.current) cursors.current.set(open.current.id, offset);
+    selection.current = other;
+    setAnchor(other);
     setCursor(offset);
   }, []);
+  const place = useCallback((offset: number) => select(null, offset), [select]);
+
+  const fragment = useCallback(
+    (range: Range) => invoke<Block[]>("fragment", { id: open.current?.id ?? 0, ...range }),
+    [],
+  );
 
   /** Lays out the open document. Requests made meanwhile are merged. */
   const render = useCallback(
@@ -125,6 +140,11 @@ export function App() {
       }
       setCursor(cursors.current.get(now.id)!);
       const switched = before?.id !== now.id;
+      // Offsets of a selection do not outlive the text they were made in.
+      if (switched || before?.text !== now.text) {
+        selection.current = null;
+        setAnchor(null);
+      }
       if (switched) setDiagnostics([]);
       if (!fromEditorView && typing.current === 0) setRevision((r) => r + 1);
       if (switched || before?.text !== now.text) void render(since);
@@ -166,11 +186,14 @@ export function App() {
   );
 
   const edit = useCallback(
-    (make: (at: number) => Edit) =>
+    (make: (at: number, selected: Range | null) => Edit) =>
       run(async () => {
         const target = open.current;
         if (!target) return;
-        return invoke<Snapshot>("apply", { id: target.id, edit: make(cursors.current.get(target.id)!) });
+        const at = cursors.current.get(target.id)!;
+        const other = selection.current;
+        const selected = other === null || other === at ? null : { from: Math.min(at, other), to: Math.max(at, other) };
+        return invoke<Snapshot>("apply", { id: target.id, edit: make(at, selected) });
       }),
     [run],
   );
@@ -179,6 +202,30 @@ export function App() {
     (name: PanelId, visible?: boolean) =>
       setLayout((l) => change(l, name, { visible: visible ?? !l.panels[name].visible, minimized: false })),
     [],
+  );
+
+  const pasteFromClipboard = useCallback(
+    async (plain: boolean) => {
+      try {
+        let blocks: Block[] = [];
+        let text = "";
+        if (plain) text = await navigator.clipboard.readText();
+        else {
+          for (const item of await navigator.clipboard.read()) {
+            if (item.types.includes("text/html")) blocks = fromHtml(await (await item.getType("text/html")).text());
+            if (item.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
+          }
+        }
+        if (!blocks.length && !text) return;
+        edit((at, range) => {
+          const target = range ?? { from: at, to: at };
+          return blocks.length ? { kind: "paste", ...target, blocks } : { kind: "replace", ...target, text };
+        });
+      } catch {
+        setNotice("The clipboard could not be read. Use the keyboard shortcut instead.");
+      }
+    },
+    [edit],
   );
 
   const command = useCallback(
@@ -190,6 +237,16 @@ export function App() {
         return;
       }
       const actions: Record<string, () => void> = {
+        // The system commands act on whichever editor has the keyboard.
+        cut: () => window.document.execCommand("cut"),
+        copy: () => window.document.execCommand("copy"),
+        paste: () => void pasteFromClipboard(false),
+        pasteText: () => void pasteFromClipboard(true),
+        selectAll: () => {
+          const all = window.document.activeElement?.classList.contains("caret") && everything(shown.current);
+          if (all) select(all.from, all.to);
+          else window.document.execCommand("selectAll");
+        },
         new: () => call("new_tab"),
         open: () => call("open", { path: null }),
         save: () => onDocument("save", { choose: false }),
@@ -219,7 +276,7 @@ export function App() {
       if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, run, render, panel],
+    [call, onDocument, run, render, panel, select, pasteFromClipboard],
   );
 
   useEffect(() => {
@@ -316,10 +373,12 @@ export function App() {
             pictures={pictures.current}
             source={source}
             cursor={cursor}
+            anchor={anchor}
             zoom={zoom}
             locked={failed > 0}
-            place={place}
+            select={select}
             edit={edit}
+            fragment={fragment}
           />
         ) : (
           <SourceView

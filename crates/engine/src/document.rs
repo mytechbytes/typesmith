@@ -4,6 +4,8 @@ use serde::Deserialize;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::fragment::{Block, to_source};
+
 /// A visual editing operation. Offsets are UTF-8 byte offsets into the source.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -29,6 +31,12 @@ pub enum Edit {
     LineBreak {
         at: usize,
     },
+    /// Replaces a selection with formatted content.
+    Paste {
+        from: usize,
+        to: usize,
+        blocks: Vec<Block>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +54,8 @@ struct Change {
     cursor_before: usize,
     cursor_after: usize,
     typing: bool,
+    /// Undone and redone together with the change before it.
+    joined: bool,
 }
 
 /// Source text with undo history.
@@ -150,14 +160,27 @@ impl Document {
         let eol = self.line_ending();
         match edit {
             Edit::Insert { at, text } => self.type_text(*at..*at, &paragraphs(text, eol)),
-            Edit::Replace { from, to, text } => self.type_text(*from..*to, &paragraphs(text, eol)),
+            Edit::Replace { from, to, text } => self.replace(*from..*to, &paragraphs(text, eol)),
+            Edit::Paste { from, to, blocks } => self.paste(*from..*to, blocks),
             Edit::Backspace { at } => {
+                self.check(*at)?;
+                // At the start of a heading or list item, only the marker goes.
+                if let Some(start) = self.marker_before(*at) {
+                    return self.erase(start..*at, *at);
+                }
                 let range = self.backward(*at)?;
-                self.patch(range, "", *at, false)
+                self.patch(range.clone(), "", *at, false)
+                    .or_else(|_| self.erase(range, *at))
             }
             Edit::Delete { at } => {
-                let range = self.forward(*at)?;
-                self.patch(range, "", *at, false)
+                let mut range = self.forward(*at)?;
+                // Joining the next block takes its marker with it.
+                if let Some(end) = self.marker_after(range.end) {
+                    range.end = end;
+                    return self.erase(range, *at);
+                }
+                self.patch(range.clone(), "", *at, false)
+                    .or_else(|_| self.erase(range, *at))
             }
             Edit::Paragraph { at } => self.patch(*at..*at, &eol.repeat(2), *at, false),
             Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
@@ -165,21 +188,29 @@ impl Document {
     }
 
     pub fn undo(&mut self) -> Option<usize> {
-        let change = self.undo.pop()?;
-        let end = change.at + change.inserted.len();
-        self.source.edit(change.at..end, &change.removed);
-        let cursor = change.cursor_before;
-        self.redo.push(change);
-        Some(cursor)
+        loop {
+            let change = self.undo.pop()?;
+            let end = change.at + change.inserted.len();
+            self.source.edit(change.at..end, &change.removed);
+            let (cursor, joined) = (change.cursor_before, change.joined);
+            self.redo.push(change);
+            if !joined {
+                return Some(cursor);
+            }
+        }
     }
 
     pub fn redo(&mut self) -> Option<usize> {
-        let change = self.redo.pop()?;
-        let end = change.at + change.removed.len();
-        self.source.edit(change.at..end, &change.inserted);
-        let cursor = change.cursor_after;
-        self.undo.push(change);
-        Some(cursor)
+        loop {
+            let change = self.redo.pop()?;
+            let end = change.at + change.removed.len();
+            self.source.edit(change.at..end, &change.inserted);
+            let cursor = change.cursor_after;
+            self.undo.push(change);
+            if !self.redo.last().is_some_and(|next| next.joined) {
+                return Some(cursor);
+            }
+        }
     }
 
     fn check(&self, at: usize) -> Result<(), EditError> {
@@ -187,6 +218,151 @@ impl Document {
             .is_char_boundary(at)
             .then_some(())
             .ok_or(EditError::InvalidOffset)
+    }
+
+    /// Replaces a selection with typed text.
+    fn replace(&mut self, range: Range<usize>, text: &str) -> Result<usize, EditError> {
+        // Within one run of text, the replacement keeps its formatting.
+        if !text.is_empty()
+            && let Ok(cursor) = self.type_text(range.clone(), text)
+        {
+            return Ok(cursor);
+        }
+        let cursor = self.erase(range.clone(), range.end)?;
+        if text.is_empty() {
+            return Ok(cursor);
+        }
+        let inserted = self.type_text(cursor..cursor, text);
+        self.join_last(inserted)
+    }
+
+    fn paste(&mut self, range: Range<usize>, blocks: &[Block]) -> Result<usize, EditError> {
+        self.check(range.start)?;
+        self.check(range.end)?;
+        let selected = range.start < range.end;
+        let at = if selected {
+            self.erase(range.clone(), range.end)?
+        } else {
+            range.start
+        };
+        let text = self.text();
+        let written = to_source(blocks, &text[..at], &text[at..], self.line_ending());
+        let mut candidate = self.source.clone();
+        candidate.edit(at..at, &written);
+        // Pasting may add formatting but must not disturb what was there.
+        let kept = protected(&candidate);
+        let mut found = kept.iter();
+        let intact = protected(&self.source)
+            .iter()
+            .all(|leaf| found.any(|other| (other.0, &other.1) == (leaf.0, &leaf.1)));
+        let damaged = broken(&candidate) && !broken(&self.source);
+        let inserted = if !intact || damaged {
+            Err(EditError::Protected)
+        } else {
+            let cursor = at + written.len();
+            self.commit(at..at, written, at, cursor, false);
+            Ok(cursor)
+        };
+        if selected {
+            self.join_last(inserted)
+        } else {
+            inserted
+        }
+    }
+
+    /// Makes the change after an erase part of the same undo step. If it failed,
+    /// the erase is taken back.
+    fn join_last(&mut self, result: Result<usize, EditError>) -> Result<usize, EditError> {
+        match result {
+            Ok(cursor) => {
+                if let Some(last) = self.undo.last_mut() {
+                    last.joined = true;
+                }
+                Ok(cursor)
+            }
+            Err(error) => {
+                self.undo();
+                self.redo.pop();
+                Err(error)
+            }
+        }
+    }
+
+    /// Removes the content of a selection. Code inside it stays, and formatting
+    /// that is only partly selected stays around what is left.
+    fn erase(&mut self, range: Range<usize>, cursor_before: usize) -> Result<usize, EditError> {
+        self.check(range.start)?;
+        self.check(range.end)?;
+        let root = LinkedNode::new(self.source.root());
+        let mut removed = Vec::new();
+        let mut wrappers = Vec::new();
+        collect(&root, &range, &mut removed, &mut wrappers);
+        let Some(first) = removed.iter().map(|r: &Range<usize>| r.start).min() else {
+            return Err(EditError::Protected);
+        };
+        let expected: Vec<_> = protected(&self.source)
+            .into_iter()
+            .filter(|leaf| {
+                !removed
+                    .iter()
+                    .any(|r| r.start <= leaf.2.start && leaf.2.end <= r.end)
+            })
+            .map(|leaf| (leaf.0, leaf.1))
+            .collect();
+        let mut changes: Vec<(Range<usize>, &str)> =
+            removed.iter().map(|r| (r.clone(), "")).collect();
+        let (mut candidate, mut at) = (self.edited(&changes), first);
+        let found: Vec<_> = protected(&candidate)
+            .into_iter()
+            .map(|leaf| (leaf.0, leaf.1))
+            .collect();
+        if found != expected {
+            // `*` left inside a word would print, so use the function form.
+            for (delimiter, replacement) in &wrappers {
+                changes.push((delimiter.clone(), replacement));
+                if delimiter.start < first {
+                    at = at + replacement.len() - delimiter.len();
+                }
+            }
+            candidate = self.edited(&changes);
+            if wrappers.is_empty() || broken(&candidate) {
+                return Err(EditError::Protected);
+            }
+        }
+        let start = changes.iter().map(|c| c.0.start).min().unwrap_or(first);
+        let end = changes.iter().map(|c| c.0.end).max().unwrap_or(first);
+        let after = self.text().len() - end;
+        let inserted = candidate.text()[start..candidate.text().len() - after].to_owned();
+        self.commit(start..end, inserted, cursor_before, at, false);
+        Ok(at)
+    }
+
+    fn edited(&self, changes: &[(Range<usize>, &str)]) -> Source {
+        let mut changes = changes.to_vec();
+        changes.sort_by_key(|c| std::cmp::Reverse(c.0.start));
+        let mut text = self.text().to_owned();
+        for (range, with) in changes {
+            text.replace_range(range, with);
+        }
+        Source::detached(text)
+    }
+
+    /// The start of the heading or list marker that ends just before `at`.
+    fn marker_before(&self, at: usize) -> Option<usize> {
+        let root = LinkedNode::new(self.source.root());
+        markers(&root)
+            .into_iter()
+            .find(|m| m.end == at)
+            .map(|m| m.start)
+    }
+
+    /// The end of the heading or list marker that starts at `at`.
+    fn marker_after(&self, at: usize) -> Option<usize> {
+        let root = LinkedNode::new(self.source.root());
+        markers(&root)
+            .into_iter()
+            .find(|m| m.start == at)
+            .map(|m| m.end)
     }
 
     fn type_text(&mut self, range: Range<usize>, text: &str) -> Result<usize, EditError> {
@@ -227,7 +403,10 @@ impl Document {
         self.check(range.end)?;
         let mut candidate = self.source.clone();
         candidate.edit(range.clone(), with);
-        if protected(&self.source) != protected(&candidate) {
+        let kinds = |source: &Source| -> Vec<_> {
+            protected(source).into_iter().map(|l| (l.0, l.1)).collect()
+        };
+        if kinds(&self.source) != kinds(&candidate) {
             return Err(EditError::Protected);
         }
         let cursor = range.start + with.len();
@@ -266,6 +445,7 @@ impl Document {
             cursor_before,
             cursor_after,
             typing,
+            joined: false,
         });
     }
 
@@ -337,7 +517,7 @@ fn last_unit(before: &str) -> usize {
 }
 
 /// Escapes typed text so that Typst shows it literally.
-fn escape(before: &str, text: &str, after: &str) -> String {
+pub(crate) fn escape(before: &str, text: &str, after: &str) -> String {
     let mut out = String::new();
     let line = before.rsplit('\n').next().unwrap_or("");
     let mut line = line.trim_start().to_owned();
@@ -370,30 +550,39 @@ fn escape(before: &str, text: &str, after: &str) -> String {
     out
 }
 
+/// Whether the source has syntax errors.
+fn broken(source: &Source) -> bool {
+    !source.root().errors_and_warnings().0.is_empty()
+}
+
+/// Text and spacing that sit directly in markup.
+pub(crate) fn is_prose(node: &LinkedNode) -> bool {
+    matches!(
+        node.kind(),
+        SyntaxKind::Text
+            | SyntaxKind::Space
+            | SyntaxKind::Parbreak
+            | SyntaxKind::Linebreak
+            | SyntaxKind::Escape
+            | SyntaxKind::Shorthand
+            | SyntaxKind::SmartQuote
+            | SyntaxKind::Link
+    ) && node.parent_kind().is_none_or(|k| k == SyntaxKind::Markup)
+}
+
 /// Every leaf that is not prose. A visual edit must leave this list unchanged.
-fn protected(source: &Source) -> Vec<(SyntaxKind, String)> {
-    fn walk(node: &LinkedNode, out: &mut Vec<(SyntaxKind, String)>) {
+fn protected(source: &Source) -> Vec<(SyntaxKind, String, Range<usize>)> {
+    fn walk(node: &LinkedNode, out: &mut Vec<(SyntaxKind, String, Range<usize>)>) {
         if node.children().len() == 0 {
             if node.kind() == SyntaxKind::Semicolon {
                 return;
             }
             let spacing =
                 node.kind() == SyntaxKind::Space && node.parent_kind() == Some(SyntaxKind::Heading);
-            let prose = spacing
-                || matches!(
-                    node.kind(),
-                    SyntaxKind::Text
-                        | SyntaxKind::Space
-                        | SyntaxKind::Parbreak
-                        | SyntaxKind::Linebreak
-                        | SyntaxKind::Escape
-                        | SyntaxKind::Shorthand
-                        | SyntaxKind::SmartQuote
-                        | SyntaxKind::Link
-                ) && node.parent_kind().is_none_or(|k| k == SyntaxKind::Markup);
             // Empty markup and error nodes have no text of their own.
-            if !prose && !(node.kind() == SyntaxKind::Markup && node.leaf_text().is_empty()) {
-                out.push((node.kind(), node.leaf_text().to_string()));
+            let empty = node.kind() == SyntaxKind::Markup && node.leaf_text().is_empty();
+            if !spacing && !is_prose(node) && !empty {
+                out.push((node.kind(), node.leaf_text().to_string(), node.range()));
             }
             return;
         }
@@ -404,6 +593,97 @@ fn protected(source: &Source) -> Vec<(SyntaxKind, String)> {
     let mut out = Vec::new();
     walk(&LinkedNode::new(source.root()), &mut out);
     out
+}
+
+fn is_block(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::Heading | SyntaxKind::ListItem | SyntaxKind::EnumItem
+    )
+}
+
+/// Marker and following space of every heading and list item.
+fn markers(root: &LinkedNode) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    if is_block(root.kind())
+        && let Some(marker) = root.children().next()
+    {
+        let space = root
+            .children()
+            .nth(1)
+            .filter(|n| n.kind() == SyntaxKind::Space);
+        out.push(marker.range().start..space.map_or(marker.range().end, |s| s.range().end));
+    }
+    for child in root.children() {
+        out.extend(markers(&child));
+    }
+    out
+}
+
+fn has_code(node: &LinkedNode) -> bool {
+    node.kind() == SyntaxKind::Hash || node.children().any(|child| has_code(&child))
+}
+
+/// Finds what an erase removes, and the delimiters of formatting that survives
+/// it with the function form that could replace each.
+fn collect(
+    node: &LinkedNode,
+    range: &Range<usize>,
+    removed: &mut Vec<Range<usize>>,
+    wrappers: &mut Vec<(Range<usize>, &'static str)>,
+) {
+    let own = node.range();
+    if own.end <= range.start || own.start >= range.end {
+        return;
+    }
+    let covers = |r: &Range<usize>| range.start <= r.start && r.end <= range.end;
+    let kind = node.kind();
+    let format = matches!(kind, SyntaxKind::Strong | SyntaxKind::Emph);
+    let element = format
+        || is_block(kind)
+        || matches!(
+            kind,
+            SyntaxKind::Raw | SyntaxKind::Equation | SyntaxKind::Ref
+        );
+    // Formatting with all of its content selected goes with it.
+    let emptied = format
+        && node
+            .children()
+            .any(|c| c.kind() == SyntaxKind::Markup && covers(&c.range()));
+    if element && (covers(&own) || emptied) && !has_code(node) {
+        removed.push(own);
+        return;
+    }
+    if format {
+        let open = if kind == SyntaxKind::Strong {
+            "#strong["
+        } else {
+            "#emph["
+        };
+        wrappers.push((own.start..own.start + 1, open));
+        wrappers.push((own.end - 1..own.end, "]"));
+    }
+    if is_block(kind) && range.start <= own.start {
+        removed.extend(markers(node).into_iter().take(1));
+    }
+    if node.children().len() == 0 {
+        // The line break that ends a comment has to stay.
+        let ends_comment = kind == SyntaxKind::Space
+            && node
+                .prev_sibling_with_trivia()
+                .is_some_and(|p| p.kind() == SyntaxKind::LineComment);
+        if is_prose(node) && !ends_comment {
+            removed.push(if kind == SyntaxKind::Text {
+                own.start.max(range.start)..own.end.min(range.end)
+            } else {
+                own
+            });
+        }
+        return;
+    }
+    for child in node.children() {
+        collect(&child, range, removed, wrappers);
+    }
 }
 
 fn common_prefix(a: &str, b: &str) -> usize {
