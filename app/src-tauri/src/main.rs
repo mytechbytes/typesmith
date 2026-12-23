@@ -1,203 +1,398 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::Write;
+mod menu;
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, State, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use typesmith_engine::{Diagnostic, Document, Edit, Page, Renderer};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_dialog::{
+    DialogExt, FileDialogBuilder, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
+};
+use typesmith_engine::{
+    Diagnostic, Edit, Glyph, Heading, Page, Properties, Renderer, outline, properties,
+};
+use typesmith_workspace::{Error, Workspace, write_safely};
 
-struct Session {
-    document: Document,
-    path: Option<PathBuf>,
-}
-
-/// The document and renderer are locked separately so that typing is not
+/// The workspace and renderer are locked separately so that typing is not
 /// blocked while a page is being laid out.
 struct App {
-    session: Mutex<Session>,
+    workspace: Mutex<Workspace>,
     renderer: Mutex<Renderer>,
 }
 
 #[derive(Serialize)]
-struct Snapshot {
+struct TabInfo {
+    id: u32,
     name: String,
-    text: String,
+    path: Option<String>,
     dirty: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Open {
+    id: u32,
+    text: String,
     cursor: Option<usize>,
+    line_ending: &'static str,
+    outline: Vec<Heading>,
+    properties: Properties,
 }
 
-fn snapshot(session: &Session, cursor: Option<usize>) -> Snapshot {
-    let name = session
-        .path
-        .as_deref()
-        .and_then(Path::file_name)
-        .map_or_else(
-            || "untitle-01.typ".into(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+#[derive(Serialize)]
+struct Snapshot {
+    tabs: Vec<TabInfo>,
+    document: Option<Open>,
+    recent: Vec<String>,
+}
+
+fn snapshot(workspace: &Workspace, cursor: Option<usize>) -> Snapshot {
+    let shown = |path: &Path| path.to_string_lossy().into_owned();
+    let tabs = workspace
+        .tabs()
+        .iter()
+        .map(|tab| TabInfo {
+            id: tab.id,
+            name: tab.name(),
+            path: tab.path().map(shown),
+            dirty: tab.document.is_dirty(),
+        })
+        .collect();
+    let document = workspace.active().and_then(|id| {
+        let document = &workspace.tab(id).ok()?.document;
+        Some(Open {
+            id,
+            text: document.text().to_owned(),
+            cursor,
+            line_ending: document.line_ending(),
+            outline: outline(document.text()),
+            properties: properties(document.text()),
+        })
+    });
     Snapshot {
-        name,
-        text: session.document.text().to_owned(),
-        dirty: session.document.is_dirty(),
-        cursor,
+        tabs,
+        document,
+        recent: workspace.recent().iter().map(|p| shown(p)).collect(),
     }
 }
 
-/// Writes through a temporary file so a failed save keeps the old content.
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".saving");
-    let temporary = PathBuf::from(temporary);
-    let result = std::fs::File::create_new(&temporary)
-        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&temporary, path));
-    result.map_err(|error| {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        format!("Could not save {}: {error}", path.display())
-    })
+/// Dialogs are attached to the main window so they cannot be lost behind it.
+fn files(handle: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
+    let dialog = handle.dialog().file();
+    match handle.get_webview_window("main") {
+        Some(window) => dialog.set_parent(&window),
+        None => dialog,
+    }
 }
 
-fn load(app: &App, path: PathBuf) -> Result<Snapshot, String> {
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
-    app.renderer
+fn ask(handle: &AppHandle, title: &str, text: String) -> MessageDialogBuilder<tauri::Wry> {
+    let dialog = handle.dialog().message(text).title(title);
+    match handle.get_webview_window("main") {
+        Some(window) => dialog.parent(&window),
+        None => dialog,
+    }
+}
+
+fn current(app: &App, cursor: Option<usize>) -> Snapshot {
+    snapshot(&app.workspace.lock().unwrap(), cursor)
+}
+
+/// Where the file dialogs start: `Documents/TypeSmith Studio`.
+fn home(handle: &AppHandle) -> Option<PathBuf> {
+    let folder = handle.path().document_dir().ok()?.join("TypeSmith Studio");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
+}
+
+/// Saves a tab, asking for a location if needed. `false` means cancelled.
+fn save_tab(handle: &AppHandle, id: u32, choose: bool) -> Result<bool, String> {
+    let app = handle.state::<App>();
+    let (name, existing) = {
+        let workspace = app.workspace.lock().unwrap();
+        let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+        (tab.name(), tab.path().map(Path::to_owned))
+    };
+    let chosen = if choose || existing.is_none() {
+        let mut dialog = files(handle)
+            .add_filter("Typst", &["typ"])
+            .set_file_name(&name);
+        if let Some(folder) = existing
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned)
+            .or_else(|| home(handle))
+        {
+            dialog = dialog.set_directory(folder);
+        }
+        let Some(file) = dialog.blocking_save_file() else {
+            return Ok(false);
+        };
+        Some(file.into_path().map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let save = |overwrite| {
+        app.workspace
+            .lock()
+            .unwrap()
+            .save(id, chosen.as_deref(), overwrite)
+    };
+    match save(false) {
+        Ok(()) => Ok(true),
+        Err(Error::ChangedOnDisk) => {
+            let text =
+                format!("“{name}” was changed by another program. Replace it with this version?");
+            let overwrite = ask(handle, "File changed", text)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Replace".into(),
+                    "Cancel".into(),
+                ))
+                .blocking_show();
+            if overwrite {
+                save(true).map_err(|e| e.to_string())?;
+            }
+            Ok(overwrite)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Closes a tab after offering to save it. `false` means cancelled.
+fn close_tab(handle: &AppHandle, id: u32) -> Result<bool, String> {
+    let app = handle.state::<App>();
+    let (name, dirty) = {
+        let workspace = app.workspace.lock().unwrap();
+        let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+        (tab.name(), tab.document.is_dirty())
+    };
+    if dirty {
+        let answer = ask(
+            handle,
+            "Unsaved changes",
+            format!("Save the changes to “{name}”?"),
+        )
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            "Save".into(),
+            "Discard".into(),
+            "Cancel".into(),
+        ))
+        .blocking_show_with_result();
+        let save = match answer {
+            MessageDialogResult::Yes => true,
+            MessageDialogResult::No => false,
+            MessageDialogResult::Custom(label) if label == "Save" => true,
+            MessageDialogResult::Custom(label) if label == "Discard" => false,
+            _ => return Ok(false),
+        };
+        if save && !save_tab(handle, id, false)? {
+            return Ok(false);
+        }
+    }
+    app.workspace
         .lock()
         .unwrap()
-        .set_root(path.parent().map(Path::to_owned));
-    let mut session = app.session.lock().unwrap();
-    *session = Session {
-        document: Document::new(text),
-        path: Some(path),
-    };
-    Ok(snapshot(&session, Some(0)))
+        .close(id)
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
-fn may_discard(handle: &AppHandle, app: &App) -> bool {
-    !app.session.lock().unwrap().document.is_dirty()
-        || handle
-            .dialog()
-            .message("This document has unsaved changes.")
-            .title("Discard changes?")
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Discard".into(),
-                "Cancel".into(),
-            ))
-            .blocking_show()
+fn tab_ids(app: &App, keep: impl Fn(u32, bool) -> bool) -> Vec<u32> {
+    let workspace = app.workspace.lock().unwrap();
+    workspace
+        .tabs()
+        .iter()
+        .filter(|t| keep(t.id, t.document.is_dirty()))
+        .map(|t| t.id)
+        .collect()
 }
 
 #[tauri::command]
-fn current(app: State<App>) -> Snapshot {
-    snapshot(&app.session.lock().unwrap(), None)
+fn state(app: State<App>) -> Snapshot {
+    current(&app, None)
 }
 
 #[tauri::command]
-async fn new_document(handle: AppHandle, app: State<'_, App>) -> Result<Option<Snapshot>, String> {
-    if !may_discard(&handle, &app) {
-        return Ok(None);
-    }
-    app.renderer.lock().unwrap().set_root(None);
-    let mut session = app.session.lock().unwrap();
-    *session = Session {
-        document: Document::new(String::new()),
-        path: None,
-    };
-    Ok(Some(snapshot(&session, Some(0))))
+fn new_tab(app: State<App>) -> Snapshot {
+    app.workspace.lock().unwrap().new_tab();
+    current(&app, Some(0))
 }
 
 #[tauri::command]
-async fn open_document(handle: AppHandle, app: State<'_, App>) -> Result<Option<Snapshot>, String> {
-    if !may_discard(&handle, &app) {
-        return Ok(None);
-    }
-    let Some(file) = handle
-        .dialog()
-        .file()
-        .add_filter("Typst", &["typ"])
-        .blocking_pick_file()
-    else {
-        return Ok(None);
-    };
-    let path = file.into_path().map_err(|e| e.to_string())?;
-    load(&app, path).map(Some)
+fn activate(app: State<App>, id: u32) -> Result<Snapshot, String> {
+    app.workspace
+        .lock()
+        .unwrap()
+        .activate(id)
+        .map_err(|e| e.to_string())?;
+    Ok(current(&app, None))
 }
 
+/// Opens the given file, or the files chosen in a dialog.
 #[tauri::command]
-async fn save_document(handle: AppHandle, app: State<'_, App>) -> Result<Option<Snapshot>, String> {
-    let existing = app.session.lock().unwrap().path.clone();
-    let path = match existing {
-        Some(path) => path,
+async fn open(handle: AppHandle, path: Option<String>) -> Result<Snapshot, String> {
+    let paths = match path {
+        Some(path) => vec![PathBuf::from(path)],
         None => {
-            let dialog = handle.dialog().file().add_filter("Typst", &["typ"]);
-            let Some(file) = dialog.set_file_name("untitle-01.typ").blocking_save_file() else {
-                return Ok(None);
-            };
-            file.into_path().map_err(|e| e.to_string())?
+            let mut dialog = files(&handle).add_filter("Typst", &["typ"]);
+            if let Some(folder) = home(&handle) {
+                dialog = dialog.set_directory(folder);
+            }
+            let chosen = dialog.blocking_pick_files().unwrap_or_default();
+            chosen
+                .into_iter()
+                .filter_map(|f| f.into_path().ok())
+                .collect()
         }
     };
-    app.renderer
-        .lock()
-        .unwrap()
-        .set_root(path.parent().map(Path::to_owned));
-    let mut session = app.session.lock().unwrap();
-    write(&path, session.document.text().as_bytes())?;
-    session.document.mark_saved();
-    session.path = Some(path);
-    Ok(Some(snapshot(&session, None)))
+    let app = handle.state::<App>();
+    for path in paths {
+        app.workspace
+            .lock()
+            .unwrap()
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(current(&app, None))
 }
 
 #[tauri::command]
-async fn export_pdf(handle: AppHandle, app: State<'_, App>) -> Result<Option<Snapshot>, String> {
-    let dialog = handle.dialog().file().add_filter("PDF", &["pdf"]);
-    let Some(file) = dialog.set_file_name("document.pdf").blocking_save_file() else {
-        return Ok(None);
+async fn save(handle: AppHandle, id: u32, choose: bool) -> Result<Snapshot, String> {
+    save_tab(&handle, id, choose)?;
+    Ok(current(&handle.state::<App>(), None))
+}
+
+#[tauri::command]
+async fn save_all(handle: AppHandle) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    for id in tab_ids(&app, |_, dirty| dirty) {
+        if !save_tab(&handle, id, false)? {
+            break;
+        }
+    }
+    Ok(current(&app, None))
+}
+
+/// Closes one tab, every tab but one, or all tabs.
+#[tauri::command]
+async fn close(handle: AppHandle, id: u32, which: String) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    let ids = match which.as_str() {
+        "one" => vec![id],
+        "others" => tab_ids(&app, |other, _| other != id),
+        _ => tab_ids(&app, |_, _| true),
+    };
+    for id in ids {
+        if !close_tab(&handle, id)? {
+            break;
+        }
+    }
+    Ok(current(&app, None))
+}
+
+#[tauri::command]
+async fn export_pdf(handle: AppHandle, id: u32) -> Result<(), String> {
+    let app = handle.state::<App>();
+    let (text, name, root) = {
+        let workspace = app.workspace.lock().unwrap();
+        let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+        let root = tab.path().and_then(Path::parent).map(Path::to_owned);
+        (tab.document.text().to_owned(), tab.name(), root)
+    };
+    let name = Path::new(&name).with_extension("pdf");
+    let mut dialog = files(&handle)
+        .add_filter("PDF", &["pdf"])
+        .set_file_name(name.to_string_lossy());
+    if let Some(folder) = root.clone().or_else(|| home(&handle)) {
+        dialog = dialog.set_directory(folder);
+    }
+    let Some(file) = dialog.blocking_save_file() else {
+        return Ok(());
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
-    let text = app.session.lock().unwrap().document.text().to_owned();
-    let pdf = app.renderer.lock().unwrap().pdf(&text).map_err(|errors| {
+    let pdf = {
+        let mut renderer = app.renderer.lock().unwrap();
+        renderer.set_root(root);
+        renderer.pdf(&text)
+    };
+    let pdf = pdf.map_err(|errors| {
         let first = errors
             .first()
             .map_or("unknown error", |e| e.message.as_str());
         format!("Could not export: {first}")
     })?;
-    write(&path, &pdf)?;
-    Ok(None)
+    write_safely(&path, &pdf).map_err(|e| format!("Could not export to {}: {e}", path.display()))
 }
 
 #[tauri::command]
-fn apply(app: State<App>, edit: Edit) -> Result<Snapshot, String> {
-    let mut session = app.session.lock().unwrap();
-    let cursor = session
+fn apply(app: State<App>, id: u32, edit: Edit) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let cursor = tab
         .document
         .apply(&edit)
         .map_err(|_| "That part of the document is code. Edit it in Source view.".to_owned())?;
-    Ok(snapshot(&session, Some(cursor)))
+    Ok(snapshot(&workspace, Some(cursor)))
+}
+
+/// Takes the Source view's text, which uses `\n` line endings.
+#[tauri::command]
+fn set_source(app: State<App>, id: u32, text: String) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    workspace
+        .tab_mut(id)
+        .map_err(|e| e.to_string())?
+        .document
+        .set_normalized(&text);
+    Ok(snapshot(&workspace, None))
 }
 
 #[tauri::command]
-fn set_text(app: State<App>, text: String) -> Snapshot {
-    let mut session = app.session.lock().unwrap();
-    session.document.set_text(&text);
-    snapshot(&session, None)
+fn history(app: State<App>, id: u32, redo: bool) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
+    let cursor = if redo {
+        document.redo()
+    } else {
+        document.undo()
+    };
+    Ok(snapshot(&workspace, cursor))
 }
 
+/// Changes title and author, moving the cursor with the text around it.
 #[tauri::command]
-fn undo(app: State<App>) -> Snapshot {
-    let mut session = app.session.lock().unwrap();
-    let cursor = session.document.undo();
-    snapshot(&session, cursor)
-}
-
-#[tauri::command]
-fn redo(app: State<App>) -> Snapshot {
-    let mut session = app.session.lock().unwrap();
-    let cursor = session.document.redo();
-    snapshot(&session, cursor)
+fn set_properties(
+    app: State<App>,
+    id: u32,
+    properties: Properties,
+    cursor: usize,
+) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
+    let before = document.text().to_owned();
+    document
+        .set_properties(&properties)
+        .map_err(|_| "That property is computed by code. Edit it in Source view.".to_owned())?;
+    let after = document.text();
+    // Text before the change keeps its offset; text after it shifts.
+    let unchanged = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut moved = if cursor <= unchanged {
+        cursor
+    } else {
+        (cursor + after.len())
+            .saturating_sub(before.len())
+            .min(after.len())
+    };
+    while !after.is_char_boundary(moved) {
+        moved -= 1;
+    }
+    Ok(snapshot(&workspace, Some(moved)))
 }
 
 #[derive(Serialize)]
@@ -213,13 +408,22 @@ struct PageUpdate {
     hash: String,
     /// Omitted when the interface already holds this picture.
     svg: Option<String>,
-    glyphs: Vec<typesmith_engine::Glyph>,
+    glyphs: Vec<Glyph>,
 }
 
 #[tauri::command]
-async fn render(app: State<'_, App>, known: Vec<String>) -> Result<Rendered, String> {
-    let text = app.session.lock().unwrap().document.text().to_owned();
-    let (pages, diagnostics) = app.renderer.lock().unwrap().render(&text);
+async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rendered, String> {
+    let (text, root) = {
+        let workspace = app.workspace.lock().unwrap();
+        let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+        let root = tab.path().and_then(Path::parent).map(Path::to_owned);
+        (tab.document.text().to_owned(), root)
+    };
+    let (pages, diagnostics) = {
+        let mut renderer = app.renderer.lock().unwrap();
+        renderer.set_root(root);
+        renderer.render(&text)
+    };
     let update = |page: Page| PageUpdate {
         width: page.width,
         height: page.height,
@@ -233,7 +437,7 @@ async fn render(app: State<'_, App>, known: Vec<String>) -> Result<Rendered, Str
     })
 }
 
-/// Logs edit-to-screen time for the Phase 0 performance target.
+/// Logs edit-to-screen time against the performance target.
 #[tauri::command]
 fn report_refresh(ms: u32, pages: u32) {
     if cfg!(debug_assertions) {
@@ -241,101 +445,112 @@ fn report_refresh(ms: u32, pages: u32) {
     }
 }
 
-fn menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    // Quit closes the window so unsaved changes are checked. Undo and redo are
-    // left out of the menu so the document handles those keys.
-    let quit = MenuItem::with_id(
-        handle,
-        "quit",
-        "Quit TypeSmith Studio",
-        true,
-        Some("CmdOrCtrl+Q"),
-    )?;
-    let app = Submenu::with_items(handle, "TypeSmith Studio", true, &[&quit])?;
-    let edit = Submenu::with_items(
-        handle,
-        "Edit",
-        true,
-        &[
-            &PredefinedMenuItem::cut(handle, None)?,
-            &PredefinedMenuItem::copy(handle, None)?,
-            &PredefinedMenuItem::paste(handle, None)?,
-            &PredefinedMenuItem::select_all(handle, None)?,
-        ],
-    )?;
-    Menu::with_items(handle, &[&app, &edit])
+/// Offers to save each unsaved document, then closes the window.
+fn quit(handle: AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        for id in tab_ids(&handle.state::<App>(), |_, dirty| dirty) {
+            let closed = close_tab(&handle, id);
+            let _ = handle.emit("changed", ());
+            if !matches!(closed, Ok(true)) {
+                return;
+            }
+        }
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.destroy();
+        }
+    });
+}
+
+/// Opens files named on the command line.
+fn open_arguments(handle: &AppHandle, arguments: impl Iterator<Item = String>, folder: &Path) {
+    let app = handle.state::<App>();
+    let mut workspace = app.workspace.lock().unwrap();
+    for argument in arguments.filter(|a| !a.starts_with('-')) {
+        if let Err(error) = workspace.open(&folder.join(argument)) {
+            eprintln!("{error}");
+        }
+    }
 }
 
 fn main() {
     tauri::Builder::default()
+        // Two instances would fight over the same recovery files.
+        .plugin(tauri_plugin_single_instance::init(
+            |handle, arguments, folder| {
+                open_arguments(handle, arguments.into_iter().skip(1), Path::new(&folder));
+                let _ = handle.emit("changed", ());
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.set_focus();
+                }
+            },
+        ))
         .plugin(tauri_plugin_dialog::init())
-        .manage(App {
-            session: Mutex::new(Session {
-                document: Document::new(String::new()),
-                path: None,
-            }),
-            renderer: Mutex::new(Renderer::new()),
-        })
-        .invoke_handler(tauri::generate_handler![
-            current,
-            new_document,
-            open_document,
-            save_document,
-            export_pdf,
-            apply,
-            set_text,
-            undo,
-            redo,
-            render,
-            report_refresh
-        ])
-        .menu(menu)
+        .menu(menu::build)
         .on_menu_event(|handle, event| {
-            if event.id() == "quit"
-                && let Some(window) = handle.get_webview_window("main")
-            {
-                let _ = window.close();
+            if event.id() == "quit" {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.close();
+                }
+            } else {
+                let _ = handle.emit("command", &event.id().0);
             }
         })
         .setup(|app| {
-            if let Some(path) = std::env::args_os().nth(1) {
-                load(app.state::<App>().inner(), PathBuf::from(path))?;
+            let data = std::env::var_os("TYPESMITH_DATA_DIR")
+                .map(PathBuf::from)
+                .or_else(|| app.path().app_data_dir().ok());
+            app.manage(App {
+                workspace: Mutex::new(Workspace::new(data)),
+                renderer: Mutex::new(Renderer::new()),
+            });
+            let folder = std::env::current_dir().unwrap_or_default();
+            open_arguments(app.handle(), std::env::args().skip(1), &folder);
+            {
+                let state = app.state::<App>();
+                let mut workspace = state.workspace.lock().unwrap();
+                if workspace.tabs().is_empty() {
+                    workspace.new_tab();
+                }
             }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    handle
+                        .state::<App>()
+                        .workspace
+                        .lock()
+                        .unwrap()
+                        .persist_recovery();
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
             let WindowEvent::CloseRequested { api, .. } = event else {
                 return;
             };
-            if !window
-                .state::<App>()
-                .session
-                .lock()
-                .unwrap()
-                .document
-                .is_dirty()
-            {
-                return;
+            if !tab_ids(&window.state::<App>(), |_, dirty| dirty).is_empty() {
+                api.prevent_close();
+                quit(window.app_handle().clone());
             }
-            api.prevent_close();
-            let window = window.clone();
-            window
-                .dialog()
-                .message("This document has unsaved changes.")
-                .title("Discard changes?")
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Discard".into(),
-                    "Cancel".into(),
-                ))
-                .show({
-                    let window = window.clone();
-                    move |discard| {
-                        if discard {
-                            let _ = window.destroy();
-                        }
-                    }
-                });
         })
+        .invoke_handler(tauri::generate_handler![
+            state,
+            new_tab,
+            activate,
+            open,
+            save,
+            save_all,
+            close,
+            export_pdf,
+            apply,
+            set_source,
+            history,
+            set_properties,
+            render,
+            report_refresh
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start TypeSmith Studio");
 }

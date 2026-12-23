@@ -78,6 +78,58 @@ impl Document {
         self.saved = self.source.text().to_owned();
     }
 
+    /// Text that differs from what is on disk, as restored after a crash.
+    pub fn restored(text: String, saved: String) -> Self {
+        let mut document = Self::new(text);
+        document.saved = saved;
+        document
+    }
+
+    /// The line ending new lines should use.
+    pub fn line_ending(&self) -> &'static str {
+        if self.text().contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    }
+
+    /// Applies text from an editor that only knows `\n`. Lines outside the
+    /// changed region keep their original endings.
+    pub fn set_normalized(&mut self, new: &str) {
+        let eol = self.line_ending();
+        if eol == "\n" {
+            return self.set_text(new);
+        }
+        let old = self.text().replace("\r\n", "\n");
+        if old == new {
+            return;
+        }
+        let prefix = common_prefix(&old, new);
+        let suffix = common_suffix(&old[prefix..], &new[prefix..]);
+        let from = self.original_offset(prefix);
+        let to = self.original_offset(old.len() - suffix);
+        let inserted = new[prefix..new.len() - suffix].replace('\n', eol);
+        let cursor = from + inserted.len();
+        let typing = inserted.chars().count() == 1;
+        self.commit(from..to, inserted, from, cursor, typing);
+    }
+
+    /// Maps an offset in the `\n`-only text to the stored text.
+    fn original_offset(&self, normalized: usize) -> usize {
+        let mut seen = 0;
+        let mut chars = self.text().char_indices().peekable();
+        while let Some((index, c)) = chars.next() {
+            if seen >= normalized {
+                return index;
+            }
+            if !(c == '\r' && chars.peek().is_some_and(|(_, next)| *next == '\n')) {
+                seen += c.len_utf8();
+            }
+        }
+        self.text().len()
+    }
+
     /// Replaces the whole text, as typed in Source view.
     pub fn set_text(&mut self, text: &str) {
         let old = self.text();
@@ -89,14 +141,16 @@ impl Document {
         let range = prefix..old.len() - suffix;
         let inserted = text[prefix..text.len() - suffix].to_owned();
         let cursor = prefix + inserted.len();
-        self.commit(range, inserted, prefix, cursor, false);
+        let typing = inserted.chars().count() == 1;
+        self.commit(range, inserted, prefix, cursor, typing);
     }
 
     /// Applies a visual edit and returns the new cursor offset.
     pub fn apply(&mut self, edit: &Edit) -> Result<usize, EditError> {
+        let eol = self.line_ending();
         match edit {
-            Edit::Insert { at, text } => self.type_text(*at..*at, &paragraphs(text)),
-            Edit::Replace { from, to, text } => self.type_text(*from..*to, &paragraphs(text)),
+            Edit::Insert { at, text } => self.type_text(*at..*at, &paragraphs(text, eol)),
+            Edit::Replace { from, to, text } => self.type_text(*from..*to, &paragraphs(text, eol)),
             Edit::Backspace { at } => {
                 let range = self.backward(*at)?;
                 self.patch(range, "", *at, false)
@@ -105,8 +159,8 @@ impl Document {
                 let range = self.forward(*at)?;
                 self.patch(range, "", *at, false)
             }
-            Edit::Paragraph { at } => self.patch(*at..*at, "\n\n", *at, false),
-            Edit::LineBreak { at } => self.patch(*at..*at, " \\\n", *at, false),
+            Edit::Paragraph { at } => self.patch(*at..*at, &eol.repeat(2), *at, false),
+            Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
         }
     }
 
@@ -264,8 +318,8 @@ impl Document {
 }
 
 /// Each pasted line becomes its own paragraph.
-fn paragraphs(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\n', "\n\n")
+fn paragraphs(text: &str, eol: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', &eol.repeat(2))
 }
 
 /// Bytes removed by one Backspace. Emoji sequences go as a whole, while

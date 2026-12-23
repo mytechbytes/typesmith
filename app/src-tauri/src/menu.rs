@@ -1,0 +1,79 @@
+//! The native menu. Each item sends its id to the interface as a command, so
+//! menu, ribbon and keyboard shortcuts share one implementation.
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Wry};
+
+pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let item = |id: &str, label: &str, key: &str| {
+        let key = (!key.is_empty()).then_some(key);
+        MenuItem::with_id(handle, id, label, true, key)
+    };
+    let line = || PredefinedMenuItem::separator(handle);
+
+    let app = Submenu::with_items(
+        handle,
+        "TypeSmith Studio",
+        true,
+        &[&item("quit", "Quit TypeSmith Studio", "CmdOrCtrl+Q")?],
+    )?;
+    let file = Submenu::with_items(
+        handle,
+        "File",
+        true,
+        &[
+            &item("new", "New", "CmdOrCtrl+N")?,
+            &item("open", "Open…", "CmdOrCtrl+O")?,
+            &line()?,
+            &item("save", "Save", "CmdOrCtrl+S")?,
+            &item("saveAs", "Save As…", "CmdOrCtrl+Shift+S")?,
+            &item("saveAll", "Save All", "CmdOrCtrl+Alt+S")?,
+            &line()?,
+            &item("exportPdf", "Export PDF…", "CmdOrCtrl+E")?,
+            &item("properties", "Document Properties", "")?,
+            &line()?,
+            &item("close", "Close", "CmdOrCtrl+W")?,
+            &item("closeOthers", "Close Others", "")?,
+            &item("closeAll", "Close All", "")?,
+        ],
+    )?;
+    let edit = Submenu::with_items(
+        handle,
+        "Edit",
+        true,
+        &[
+            &item("undo", "Undo", "CmdOrCtrl+Z")?,
+            &item("redo", "Redo", "CmdOrCtrl+Shift+Z")?,
+            &line()?,
+            &PredefinedMenuItem::cut(handle, None)?,
+            &PredefinedMenuItem::copy(handle, None)?,
+            &PredefinedMenuItem::paste(handle, None)?,
+            &PredefinedMenuItem::select_all(handle, None)?,
+        ],
+    )?;
+    let view = Submenu::with_items(
+        handle,
+        "View",
+        true,
+        &[
+            &item("design", "Design", "CmdOrCtrl+1")?,
+            &item("source", "Source", "CmdOrCtrl+2")?,
+            &line()?,
+            &item("theme", "Switch Light or Dark", "")?,
+            &item("ribbon", "Collapse or Expand Ribbon", "")?,
+        ],
+    )?;
+    let window = Submenu::with_items(
+        handle,
+        "Window",
+        true,
+        &[
+            &item("panel:structure", "Document Structure", "")?,
+            &item("panel:diagnostics", "Diagnostics", "")?,
+            &item("panel:properties", "Properties", "")?,
+            &line()?,
+            &item("resetLayout", "Reset Layout", "")?,
+        ],
+    )?;
+    Menu::with_items(handle, &[&app, &file, &edit, &view, &window])
+}

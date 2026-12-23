@@ -1,0 +1,78 @@
+/** Where the panels are. Kept apart from the components so it can be tested. */
+export type PanelId = "structure" | "diagnostics" | "properties";
+export type Dock = "left" | "right" | "float";
+
+export interface Panel {
+  visible: boolean;
+  minimized: boolean;
+  dock: Dock;
+  /** Position and size while floating. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Layout {
+  panels: Record<PanelId, Panel>;
+  left: number;
+  right: number;
+}
+
+export const titles: Record<PanelId, string> = {
+  structure: "Document Structure",
+  diagnostics: "Diagnostics",
+  properties: "Properties",
+};
+
+const floating = { minimized: false, x: 160, y: 180, width: 280, height: 260 };
+
+export const defaultLayout: Layout = {
+  left: 240,
+  right: 250,
+  panels: {
+    structure: { ...floating, visible: true, dock: "left" },
+    diagnostics: { ...floating, visible: false, dock: "left" },
+    properties: { ...floating, visible: true, dock: "right" },
+  },
+};
+
+export function change(layout: Layout, id: PanelId, patch: Partial<Panel>): Layout {
+  return { ...layout, panels: { ...layout.panels, [id]: { ...layout.panels[id], ...patch } } };
+}
+
+export const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+/** Reads a stored layout, keeping the default for anything missing or invalid. */
+export function parseLayout(stored: string | null): Layout {
+  let saved: Partial<Layout> | null = null;
+  try {
+    saved = stored ? JSON.parse(stored) : null;
+  } catch {
+    saved = null;
+  }
+  const number = (value: unknown, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  const panel = (id: PanelId): Panel => {
+    const base = defaultLayout.panels[id];
+    const found: Partial<Panel> = saved?.panels?.[id] ?? {};
+    return {
+      visible: typeof found.visible === "boolean" ? found.visible : base.visible,
+      minimized: typeof found.minimized === "boolean" ? found.minimized : base.minimized,
+      dock: ["left", "right", "float"].includes(found.dock!) ? found.dock! : base.dock,
+      x: Math.max(0, number(found.x, base.x)),
+      y: Math.max(0, number(found.y, base.y)),
+      width: clamp(number(found.width, base.width), 180, 800),
+      height: clamp(number(found.height, base.height), 120, 800),
+    };
+  };
+  return {
+    left: clamp(number(saved?.left, defaultLayout.left), 160, 480),
+    right: clamp(number(saved?.right, defaultLayout.right), 160, 480),
+    panels: {
+      structure: panel("structure"),
+      diagnostics: panel("diagnostics"),
+      properties: panel("properties"),
+    },
+  };
+}

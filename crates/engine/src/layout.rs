@@ -5,7 +5,10 @@ use serde::Serialize;
 use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::layout::{Frame, FrameItem, Point, Transform};
-use typst::syntax::{FileId, RootedPath, Source, SyntaxKind, VirtualPath, VirtualRoot};
+use typst::syntax::ast::{self, AstNode};
+use typst::syntax::{
+    FileId, LinkedNode, RootedPath, Side, Source, SyntaxKind, VirtualPath, VirtualRoot,
+};
 use typst::text::{Font, FontBook, TextItem};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World, WorldExt};
@@ -40,6 +43,10 @@ pub struct Diagnostic {
     pub error: bool,
     pub message: String,
     pub hints: Vec<String>,
+    /// The file the message is about. `None` means the open document.
+    pub file: Option<String>,
+    /// The function call containing the location, such as `table`.
+    pub context: Option<String>,
     /// 1-based, absent when the message has no source location.
     pub line: Option<usize>,
     pub column: Option<usize>,
@@ -124,10 +131,16 @@ impl Renderer {
     }
 
     fn diagnostic(&self, source: &SourceDiagnostic) -> Diagnostic {
-        let position = self.range(source.span).and_then(|range| {
-            let in_main = source.span.id() == Some(self.main.id());
-            let lines = self.main.lines();
-            in_main.then_some(())?;
+        let file = source.span.id().filter(|id| *id != self.main.id());
+        // Imported files are read again to place the message in them.
+        let other = file.and_then(|id| World::source(self, id).ok());
+        let target = match file {
+            Some(_) => other.as_ref(),
+            None => Some(&self.main),
+        };
+        let range = self.range(source.span);
+        let position = target.zip(range.as_ref()).and_then(|(target, range)| {
+            let lines = target.lines();
             Some((
                 lines.byte_to_line(range.start)? + 1,
                 lines.byte_to_column(range.start)? + 1,
@@ -137,6 +150,10 @@ impl Renderer {
             error: source.severity == Severity::Error,
             message: source.message.to_string(),
             hints: source.hints.iter().map(|h| h.v.to_string()).collect(),
+            file: file.map(|id| id.get().vpath().get_without_slash().to_owned()),
+            context: target
+                .zip(range)
+                .and_then(|(target, range)| enclosing_call(target, range.start)),
             line: position.map(|p| p.0),
             column: position.map(|p| p.1),
         }
@@ -197,6 +214,18 @@ impl Renderer {
             _ => None,
         }
     }
+}
+
+fn enclosing_call(source: &Source, offset: usize) -> Option<String> {
+    let root = LinkedNode::new(source.root());
+    let mut node = root.leaf_at(offset, Side::After);
+    while let Some(current) = node {
+        if let Some(call) = current.get().cast::<ast::FuncCall>() {
+            return Some(call.callee().to_untyped().full_text().to_string());
+        }
+        node = current.parent().cloned();
+    }
+    None
 }
 
 impl Default for Renderer {

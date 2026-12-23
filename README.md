@@ -1,7 +1,8 @@
 # TypeSmith
 
 A Typst-based document designer and report service. The `.typ` file is the document.
-See the [delivery plan](docs/phase-plan.md) and the [Phase 0 record](docs/phase-0.md).
+See the [delivery plan](docs/phase-plan.md) and the records for
+[Phase 0](docs/phase-0.md) and [Phase 1](docs/phase-1.md).
 
 ## Build and run
 
@@ -23,6 +24,7 @@ To open a file at start, pass its full path to the built application.
 | Path | Content |
 | --- | --- |
 | `crates/engine` | Typst compilation, page and PDF output, source editing |
+| `crates/workspace` | Open documents, saving and recovery |
 | `app/src` | Studio interface |
 | `app/src-tauri` | Desktop shell |
 | `fixtures` | Sample documents |

@@ -1,313 +1,376 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { caretAt, hit, move, type Direction, type Glyph } from "./caret";
+import { listen } from "@tauri-apps/api/event";
+import { Minus, Plus, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Diagnostic, Edit, Page, Snapshot } from "./api";
+import { caretAt } from "./caret";
+import { DesignView } from "./DesignView";
+import { atLine, fromEditor } from "./offsets";
+import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
+import { DockColumn, FloatingPanels } from "./Panels";
+import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } from "./layout";
+import { Ribbon } from "./Ribbon";
+import { SourceView } from "./SourceView";
 
-/** Screen pixels per Typst point at 100% zoom. */
-const SCALE = 96 / 72;
-
-interface Page {
-  width: number;
-  height: number;
-  hash: string;
-  svg: string | null;
-  glyphs: Glyph[];
-}
-
-interface Diagnostic {
-  error: boolean;
-  message: string;
-  hints: string[];
-  line: number | null;
-  column: number | null;
-}
-
-interface State {
-  name: string;
-  text: string;
-  dirty: boolean;
-  cursor: number | null;
-}
-
-type Edit =
-  | { kind: "insert"; at: number; text: string }
-  | { kind: "backspace" | "delete" | "paragraph" | "lineBreak"; at: number };
-
-const arrows: Record<string, Direction> = {
-  ArrowLeft: "left",
-  ArrowRight: "right",
-  ArrowUp: "up",
-  ArrowDown: "down",
-  Home: "home",
-  End: "end",
-};
+const stored = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
 
 export function App() {
-  const [doc, setDoc] = useState<State>({ name: "", text: "", dirty: false, cursor: null });
-  const [pages, setPages] = useState<Page[]>([]);
+  const [snapshot, setSnapshot] = useState<Snapshot>({ tabs: [], document: null, recent: [] });
+  const [rendered, setRendered] = useState<{ id: number; pages: Page[] }>({ id: 0, pages: [] });
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [cursor, setCursor] = useState(0);
+  const [revision, setRevision] = useState(0);
   const [view, setView] = useState<"design" | "source">("design");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState<number | null>(null);
-  const [composing, setComposing] = useState(false);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const cursorRef = useRef(0);
-  /** Set when the cursor must move onto editable text after the next layout. */
-  const snap = useRef(true);
-  const length = useRef(0);
+  const [zoom, setZoom] = useState(() => clamp(Number(stored("zoom", "100")) || 100, 25, 400));
+  const [ribbonClosed, setRibbonClosed] = useState(() => stored("ribbon", "") === "closed");
+  const [theme, setTheme] = useState(() => stored("theme", ""));
+  const [layout, setLayout] = useState<Layout>(() => parseLayout(localStorage.getItem("layout")));
+
+  const document = snapshot.document;
+  /** The latest state, for callbacks that outlive a render. */
+  const open = useRef(document);
+  const cursors = useRef(new Map<number, number>());
+  /** Documents whose cursor must move onto editable text after the next layout. */
+  const snap = useRef(new Set<number>());
   const pictures = useRef(new Map<string, string>());
   const queue = useRef(Promise.resolve());
   const rendering = useRef(false);
-  const stale = useRef<number | null>(null);
-  const source = useMemo(() => new TextEncoder().encode(doc.text), [doc.text]);
-  const caret = caretAt(pages, source, cursor);
+  const wanted = useRef<number | null>(null);
+  /** Source edits not yet sent. The editor is ahead of the document until then. */
+  const typing = useRef(0);
+
+  const id = document?.id ?? 0;
+  const source = useMemo(() => new TextEncoder().encode(document?.text), [document?.text]);
+  const pages = rendered.id === id ? rendered.pages : [];
+  const failed = diagnostics.filter((d) => d.error).length;
 
   const place = useCallback((offset: number) => {
-    cursorRef.current = offset;
+    if (open.current) cursors.current.set(open.current.id, offset);
     setCursor(offset);
   }, []);
 
-  /** Renders the latest text. Requests made during a render are merged. */
-  const render = useCallback(async (since: number) => {
-    stale.current ??= since;
-    if (rendering.current) return;
-    rendering.current = true;
-    while (stale.current !== null) {
-      const started = stale.current;
-      stale.current = null;
-      const output = await invoke<{ pages: Page[] | null; diagnostics: Diagnostic[] }>("render", {
-        known: [...pictures.current.keys()],
-      });
-      setDiagnostics(output.diagnostics);
-      if (!output.pages) continue;
-      const next = new Map<string, string>();
-      const decoded: Promise<unknown>[] = [];
-      for (const page of output.pages) {
-        let url = pictures.current.get(page.hash) ?? next.get(page.hash);
-        if (!url) {
-          url = URL.createObjectURL(new Blob([page.svg!], { type: "image/svg+xml" }));
-          const image = new Image();
-          image.src = url;
-          decoded.push(image.decode());
+  /** Lays out the open document. Requests made meanwhile are merged. */
+  const render = useCallback(
+    async (since: number) => {
+      wanted.current ??= since;
+      if (rendering.current) return;
+      rendering.current = true;
+      while (wanted.current !== null) {
+        const started = wanted.current;
+        wanted.current = null;
+        const target = open.current?.id;
+        if (!target) break;
+        const output = await invoke<{ pages: Page[] | null; diagnostics: Diagnostic[] }>("render", {
+          id: target,
+          known: [...pictures.current.keys()],
+        }).catch(() => null);
+        // The user may have switched documents while this one was laid out.
+        if (!output || open.current?.id !== target) continue;
+        setDiagnostics(output.diagnostics);
+        if (!output.pages) continue;
+        const next = new Map<string, string>();
+        const decoded: Promise<unknown>[] = [];
+        for (const page of output.pages) {
+          let url = pictures.current.get(page.hash) ?? next.get(page.hash);
+          if (!url) {
+            url = URL.createObjectURL(new Blob([page.svg!], { type: "image/svg+xml" }));
+            const image = new Image();
+            image.src = url;
+            decoded.push(image.decode());
+          }
+          next.set(page.hash, url);
         }
-        next.set(page.hash, url);
+        await Promise.allSettled(decoded);
+        for (const [hash, url] of pictures.current) if (!next.has(hash)) URL.revokeObjectURL(url);
+        pictures.current = next;
+        setRendered({ id: target, pages: output.pages });
+        if (snap.current.delete(target)) {
+          const offsets = output.pages.flatMap((p) => p.glyphs.flatMap((g) => [g.start, g.end]));
+          const from = cursors.current.get(target) ?? 0;
+          // A document without editable text takes new typing at its end.
+          place(
+            offsets.length
+              ? offsets.reduce((a, b) => (Math.abs(b - from) < Math.abs(a - from) ? b : a))
+              : new TextEncoder().encode(open.current!.text).length,
+          );
+        }
+        requestAnimationFrame(() => {
+          const ms = Math.round(performance.now() - started);
+          setRefresh(ms);
+          void invoke("report_refresh", { ms, pages: output.pages!.length });
+        });
       }
-      await Promise.allSettled(decoded);
-      for (const [hash, url] of pictures.current) if (!next.has(hash)) URL.revokeObjectURL(url);
-      pictures.current = next;
-      setPages(output.pages);
-      if (snap.current) {
-        snap.current = false;
-        const offsets = output.pages.flatMap((p) => p.glyphs.flatMap((g) => [g.start, g.end]));
-        const from = cursorRef.current;
-        // A document without editable text takes new typing at its end.
-        place(
-          offsets.length
-            ? offsets.reduce((a, b) => (Math.abs(b - from) < Math.abs(a - from) ? b : a))
-            : length.current,
-        );
-      }
-      requestAnimationFrame(() => {
-        const ms = Math.round(performance.now() - started);
-        setRefresh(ms);
-        void invoke("report_refresh", { ms, pages: output.pages!.length });
-      });
-    }
-    rendering.current = false;
-  }, [place]);
+      rendering.current = false;
+    },
+    [place],
+  );
 
-  /** Runs document commands one at a time, so each sees the latest cursor. */
+  const accept = useCallback(
+    (next: Snapshot, fromEditorView: boolean, since: number) => {
+      const before = open.current;
+      const now = next.document;
+      open.current = now;
+      setSnapshot(next);
+      setNotice("");
+      if (!now) {
+        setDiagnostics([]);
+        return;
+      }
+      if (now.cursor !== null) cursors.current.set(now.id, now.cursor);
+      if (!cursors.current.has(now.id)) {
+        cursors.current.set(now.id, 0);
+        snap.current.add(now.id);
+      }
+      setCursor(cursors.current.get(now.id)!);
+      const switched = before?.id !== now.id;
+      if (switched) setDiagnostics([]);
+      if (!fromEditorView && typing.current === 0) setRevision((r) => r + 1);
+      if (switched || before?.text !== now.text) void render(since);
+    },
+    [render],
+  );
+
+  /** Runs document commands one at a time, so each sees the latest state. */
   const run = useCallback(
-    (command: () => Promise<State | null>) => {
+    (command: () => Promise<Snapshot | void>, fromEditorView = false) => {
       const since = performance.now();
       queue.current = queue.current.then(async () => {
         try {
-          const state = await command();
-          if (!state) return;
-          setDoc(state);
-          length.current = new TextEncoder().encode(state.text).length;
-          setNotice("");
-          if (state.cursor !== null) place(state.cursor);
-          void render(since);
+          const next = await command();
+          if (fromEditorView) typing.current -= 1;
+          if (next) accept(next, fromEditorView, since);
         } catch (error) {
+          if (fromEditorView) typing.current -= 1;
           setNotice(String(error));
+          // A failed command may still have opened or closed something.
+          accept(await invoke<Snapshot>("state"), false, since);
         }
-      });
+      })
+      // A failure here must not stop later commands from running.
+      .catch((error) => setNotice(String(error)));
     },
-    [place, render],
+    [accept],
   );
 
-  const edit = useCallback(
-    (make: (at: number) => Edit) => run(() => invoke<State>("apply", { edit: make(cursorRef.current) })),
+  const call = useCallback(
+    (command: string, args: Record<string, unknown> = {}) => run(() => invoke<Snapshot>(command, args)),
     [run],
   );
 
-  const file = useCallback(
-    (command: "new_document" | "open_document" | "save_document" | "export_pdf" | "current") =>
+  const onDocument = useCallback(
+    (command: string, args: Record<string, unknown> = {}) =>
+      run(async () => (open.current ? invoke<Snapshot>(command, { id: open.current.id, ...args }) : undefined)),
+    [run],
+  );
+
+  const edit = useCallback(
+    (make: (at: number) => Edit) =>
       run(async () => {
-        const state = await invoke<State | null>(command);
-        if (state && command !== "save_document") snap.current = true;
-        return state;
+        const target = open.current;
+        if (!target) return;
+        return invoke<Snapshot>("apply", { id: target.id, edit: make(cursors.current.get(target.id)!) });
       }),
     [run],
   );
 
-  useEffect(() => file("current"), [file]);
+  const panel = useCallback(
+    (name: PanelId, visible?: boolean) =>
+      setLayout((l) => change(l, name, { visible: visible ?? !l.panels[name].visible, minimized: false })),
+    [],
+  );
+
+  const command = useCallback(
+    (name: string) => {
+      // Undo in a form field belongs to that field.
+      const field = window.document.activeElement?.tagName === "INPUT";
+      if (field && (name === "undo" || name === "redo")) {
+        window.document.execCommand(name);
+        return;
+      }
+      const actions: Record<string, () => void> = {
+        new: () => call("new_tab"),
+        open: () => call("open", { path: null }),
+        save: () => onDocument("save", { choose: false }),
+        saveAs: () => onDocument("save", { choose: true }),
+        saveAll: () => call("save_all"),
+        exportPdf: () => run(async () => (open.current ? invoke("export_pdf", { id: open.current.id }) : undefined)),
+        close: () => onDocument("close", { which: "one" }),
+        closeOthers: () => onDocument("close", { which: "others" }),
+        closeAll: () => onDocument("close", { which: "all" }),
+        undo: () => onDocument("history", { redo: false }),
+        redo: () => onDocument("history", { redo: true }),
+        design: () => {
+          setView("design");
+          if (open.current) snap.current.add(open.current.id);
+          void render(performance.now());
+        },
+        source: () => setView("source"),
+        properties: () => panel("properties", true),
+        ribbon: () => setRibbonClosed((closed) => !closed),
+        theme: () =>
+          setTheme((t) => {
+            const dark = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+            return dark ? "light" : "dark";
+          }),
+        resetLayout: () => setLayout(defaultLayout),
+      };
+      if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
+      else actions[name]?.();
+    },
+    [call, onDocument, run, render, panel],
+  );
+
+  useEffect(() => {
+    call("state");
+    const menu = listen<string>("command", (event) => command(event.payload));
+    const changed = listen("changed", () => call("state"));
+    return () => {
+      void menu.then((stop) => stop());
+      void changed.then((stop) => stop());
+    };
+  }, [call, command]);
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey)) return;
-      const key = event.key.toLowerCase();
-      const command =
-        key === "s" ? () => file("save_document")
-        : key === "o" ? () => file("open_document")
-        : key === "n" ? () => file("new_document")
-        : key === "z" && view === "design" ? () => run(() => invoke<State>(event.shiftKey ? "redo" : "undo"))
-        : null;
-      if (!command) return;
+      if (!event.ctrlKey || event.key !== "Tab" || snapshot.tabs.length < 2) return;
       event.preventDefault();
-      command();
+      const index = snapshot.tabs.findIndex((t) => t.id === id);
+      const next = (index + (event.shiftKey ? -1 : 1) + snapshot.tabs.length) % snapshot.tabs.length;
+      call("activate", { id: snapshot.tabs[next].id });
     };
-    window.addEventListener("keydown", keys);
-    return () => window.removeEventListener("keydown", keys);
-  }, [file, run, view]);
+    window.addEventListener("keydown", keys, true);
+    return () => window.removeEventListener("keydown", keys, true);
+  }, [snapshot.tabs, id, call]);
 
-  useLayoutEffect(() => {
-    if (view !== "design") return;
-    input.current?.focus({ preventScroll: true });
-    input.current?.scrollIntoView({ block: "nearest" });
-  }, [view, caret.page, caret.x, caret.y]);
+  useEffect(() => localStorage.setItem("layout", JSON.stringify(layout)), [layout]);
+  useEffect(() => localStorage.setItem("zoom", String(zoom)), [zoom]);
+  useEffect(() => localStorage.setItem("ribbon", ribbonClosed ? "closed" : ""), [ribbonClosed]);
+  useEffect(() => {
+    localStorage.setItem("theme", theme);
+    if (theme) window.document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
-  const commit = () => {
-    const text = input.current!.value;
-    input.current!.value = "";
-    if (text) edit((at) => ({ kind: "insert", at, text }));
+  const goTo = (offset: number) => {
+    place(offset);
+    setRevision((r) => r + 1);
   };
 
-  const keyDown = (event: React.KeyboardEvent) => {
-    // Keys belong to the input method while it is composing.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.metaKey || event.ctrlKey) return;
-    if (event.key in arrows) place(move(pages, source, cursorRef.current, arrows[event.key]));
-    else if (event.key === "Enter") edit((at) => ({ kind: event.shiftKey ? "lineBreak" : "paragraph", at }));
-    else if (event.key === "Backspace") edit((at) => ({ kind: "backspace", at }));
-    else if (event.key === "Delete") edit((at) => ({ kind: "delete", at }));
-    else return;
-    event.preventDefault();
+  const goToProblem = (problem: Diagnostic) => {
+    if (!document || problem.file !== null || problem.line === null) return;
+    const lines = document.text.replaceAll("\r\n", "\n").split("\n");
+    setView("source");
+    goTo(fromEditor(document.text, atLine(lines, problem.line, problem.column!)));
   };
 
-  const click = (event: React.MouseEvent<HTMLDivElement>, index: number) => {
-    event.preventDefault();
-    const box = event.currentTarget.getBoundingClientRect();
-    const offset = hit(pages, index, (event.clientX - box.left) / SCALE, (event.clientY - box.top) / SCALE);
-    if (offset !== null) place(offset);
-    input.current?.focus({ preventScroll: true });
+  const content = {
+    structure: <Structure document={document} go={goTo} />,
+    diagnostics: <Diagnostics found={diagnostics} go={goToProblem} />,
+    properties: <PropertyForm document={document} apply={(properties) => onDocument("set_properties", { properties, cursor })} />,
   };
-
-  const failed = diagnostics.filter((d) => d.error);
+  const panels = { layout, setLayout, content };
+  const active = [view, ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
 
   return (
     <div className="shell">
-      <header>
-        <button onClick={() => file("new_document")}>New</button>
-        <button onClick={() => file("open_document")}>Open</button>
-        <button onClick={() => file("save_document")}>Save</button>
-        <button onClick={() => file("export_pdf")}>Export PDF</button>
-        <button onClick={() => run(() => invoke<State>("undo"))}>Undo</button>
-        <button onClick={() => run(() => invoke<State>("redo"))}>Redo</button>
-        <span className="name">
-          {doc.name}
-          {doc.dirty ? " *" : ""}
-        </span>
-      </header>
+      <Ribbon collapsed={ribbonClosed} hasDocument={!!document} active={active} run={command} />
 
-      {view === "design" ? (
-        <main className="design">
-          {pages.map((page, index) => (
-            <div
-              key={index}
-              className="page"
-              style={{ width: page.width * SCALE, height: page.height * SCALE }}
-              onMouseDown={(event) => click(event, index)}
-            >
-              <img src={pictures.current.get(page.hash)} alt={`Page ${index + 1}`} draggable={false} />
-              {index === caret.page && (
-                <textarea
-                  ref={input}
-                  aria-label="Document text"
-                  className={composing ? "caret composing" : "caret"}
-                  spellCheck={false}
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  style={{
-                    left: caret.x * SCALE,
-                    top: (caret.y - caret.size * 0.85) * SCALE,
-                    height: caret.size * 1.15 * SCALE,
-                    fontSize: caret.size * SCALE,
-                  }}
-                  onKeyDown={keyDown}
-                  onInput={(event) => {
-                    if (!(event.nativeEvent as InputEvent).isComposing && !composing) commit();
-                  }}
-                  onCompositionStart={() => setComposing(true)}
-                  onCompositionEnd={() => {
-                    setComposing(false);
-                    commit();
-                  }}
-                />
-              )}
-            </div>
-          ))}
-        </main>
-      ) : (
-        <main className="source">
-          <textarea
-            aria-label="Typst source"
-            value={doc.text}
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            onChange={(event) => {
-              const text = event.target.value;
-              setDoc((current) => ({ ...current, text }));
-              run(async () => {
-                const state = await invoke<State>("set_text", { text });
-                // The box already holds this text; replacing it would move the caret.
-                setDoc((current) => ({ ...current, dirty: state.dirty }));
-                length.current = new TextEncoder().encode(text).length;
-                snap.current = true;
-                void render(performance.now());
-                return null;
-              });
+      <div className="tabs" role="tablist" aria-label="Documents">
+        {snapshot.tabs.map((tab) => (
+          <div key={tab.id} className={tab.id === id ? "tab current" : "tab"}>
+            <button role="tab" aria-selected={tab.id === id} title={tab.path ?? "Not saved yet"} onClick={() => call("activate", { id: tab.id })}>
+              {tab.name}
+              {tab.dirty ? " *" : ""}
+            </button>
+            <button aria-label={`Close ${tab.name}`} title="Close" onClick={() => call("close", { id: tab.id, which: "one" })}>
+              <X size={13} />
+            </button>
+          </div>
+        ))}
+        <button aria-label="New document" title="New document" onClick={() => command("new")}>
+          <Plus size={14} />
+        </button>
+      </div>
+
+      <div className="work">
+        <DockColumn side="left" {...panels} />
+        {!document ? (
+          <main className="welcome">
+            <h1>No document is open</h1>
+            <p>
+              <button onClick={() => command("new")}>New document</button>{" "}
+              <button onClick={() => command("open")}>Open…</button>
+            </p>
+            {snapshot.recent.length > 0 && <h2>Recent</h2>}
+            {snapshot.recent.map((path) => (
+              <button key={path} className="recent" onClick={() => call("open", { path })}>
+                {path}
+              </button>
+            ))}
+          </main>
+        ) : view === "design" ? (
+          <DesignView
+            key={id}
+            pages={pages}
+            pictures={pictures.current}
+            source={source}
+            cursor={cursor}
+            zoom={zoom}
+            locked={failed > 0}
+            place={place}
+            edit={edit}
+          />
+        ) : (
+          <SourceView
+            key={id}
+            id={id}
+            text={document.text}
+            revision={revision}
+            cursor={cursor}
+            diagnostics={diagnostics}
+            onCursor={place}
+            onChange={(text) => {
+              typing.current += 1;
+              const target = document.id;
+              run(() => invoke<Snapshot>("set_source", { id: target, text }), true);
             }}
           />
-        </main>
-      )}
+        )}
+        <DockColumn side="right" {...panels} />
+      </div>
+      <FloatingPanels {...panels} />
 
-      {(failed.length > 0 || notice) && (
+      {notice && (
         <aside role="alert">
-          {notice && <p>{notice}</p>}
-          {failed.map((d, i) => (
-            <p key={i}>
-              {d.line !== null && `Line ${d.line}, column ${d.column}: `}
-              {d.message}
-              {d.hints.map((hint) => ` (${hint})`)}
-            </p>
-          ))}
+          {notice}
+          <button aria-label="Dismiss" onClick={() => setNotice("")}>
+            <X size={13} />
+          </button>
         </aside>
       )}
 
       <footer>
-        <span>
-          Page {pages.length ? caret.page + 1 : 0} of {pages.length}
-        </span>
+        <span>Page {pages.length ? (view === "design" ? caretAt(pages, source, cursor).page + 1 : 1) : 0} of {pages.length}</span>
+        <button className="status" onClick={() => panel("diagnostics", true)}>
+          {failed ? `${failed} ${failed === 1 ? "error" : "errors"}` : "Ready"}
+        </button>
         <span>{refresh === null ? "" : `Refresh ${refresh} ms`}</span>
-        <span className="views">
-          <button aria-pressed={view === "design"} onClick={() => setView("design")}>
+        <span className="end">
+          <button aria-pressed={view === "design"} onClick={() => command("design")}>
             Design
           </button>
-          <button aria-pressed={view === "source"} onClick={() => setView("source")}>
+          <button aria-pressed={view === "source"} onClick={() => command("source")}>
             Source
+          </button>
+          <button aria-label="Zoom out" onClick={() => setZoom((z) => clamp(z - 25, 25, 400))}>
+            <Minus size={13} />
+          </button>
+          <button title="Reset zoom" onClick={() => setZoom(100)}>
+            {zoom}%
+          </button>
+          <button aria-label="Zoom in" onClick={() => setZoom((z) => clamp(z + 25, 25, 400))}>
+            <Plus size={13} />
           </button>
         </span>
       </footer>
