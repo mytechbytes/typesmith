@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Page } from "./api";
-import { centimetres, dragged, pictureAt, withPictures } from "./pictures";
+import {
+  centimetres, dragged, escapeMarkup, inUnit, isPlain, pictureAt, plainText, resized, splitLength, withPictures,
+} from "./pictures";
 
-const picture = { path: "a.png", width: null, alt: null, caption: null, align: null, inline: false };
+const picture = {
+  height: null, border: null, borderColor: null, borderStyle: null, radius: null, fill: null, padding: null,
+  above: null, below: null, path: "a.png", width: null, alt: null, caption: null, align: null, inline: false,
+};
 const page: Page = {
   width: 595,
   height: 842,
@@ -27,5 +32,28 @@ describe("pictures", () => {
     expect(dragged(100, 1000, 450)).toBe(450);
     expect(dragged(100, -1000, 450)).toBeCloseTo(14.17, 1);
     expect(centimetres(85.04)).toBe("3cm");
+  });
+});
+
+describe("picture settings", () => {
+  it("splits and converts lengths", () => {
+    expect(splitLength("2.5cm")).toEqual(["2.5", "cm"]);
+    expect(splitLength(null)).toEqual(["", ""]);
+    expect(inUnit(72, "in")).toBe("1in");
+    expect(inUnit(72, "mm")).toBe("25.4mm");
+    expect(inUnit(72, "%")).toBe("100%");
+  });
+
+  it("keeps the proportions when both sizes are set", () => {
+    const sized = { ...picture, width: "4cm", height: "2cm" };
+    expect(resized(sized, 100, 50, 200)).toMatchObject({ width: "7.06cm", height: "3.53cm" });
+    expect(resized(picture, 100, 50, 200).height).toBeNull();
+  });
+
+  it("writes a plain caption as text, not as code", () => {
+    const typed = "Plan #1 [a/b] *x*";
+    expect(isPlain(escapeMarkup(typed))).toBe(true);
+    expect(plainText(escapeMarkup(typed))).toBe(typed);
+    expect(isPlain("A *bold* one")).toBe(false);
   });
 });

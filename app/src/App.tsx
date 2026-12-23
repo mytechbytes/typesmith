@@ -10,8 +10,9 @@ import { FontControls, stepSize } from "./FontControls";
 import { StyleControls } from "./StyleControls";
 import { PageSetupDialog } from "./PageSetupDialog";
 import { HeaderBar } from "./HeaderBar";
+import { Inspector } from "./Inspector";
 import { PictureBar } from "./PictureBar";
-import { withPictures } from "./pictures";
+import { resized, withPictures } from "./pictures";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
 import { caretAt, hit } from "./caret";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
@@ -619,7 +620,21 @@ export function App() {
   const content = {
     structure: <Structure document={document} go={goTo} />,
     diagnostics: <Diagnostics found={diagnostics} go={goToProblem} />,
-    properties: <PropertyForm document={document} apply={(properties) => onDocument("set_properties", { properties, cursor })} />,
+    properties: (
+      <Inspector
+        picture={picture}
+        change={(next) => picture && changePicture({ op: "change", at: picture.from, picture: next })}
+        paragraph={paragraph}
+        arrange={arrange}
+        character={styles}
+        format={format}
+        styles={styleList}
+        restyle={restyle}
+        fonts={fonts}
+        disabled={!document || view !== "design" || failed > 0}
+        document={<PropertyForm document={document} apply={(properties) => onDocument("set_properties", { properties, cursor })} />}
+      />
+    ),
   };
   const panels = { layout, setLayout, content };
   const active = [view, ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
@@ -767,7 +782,12 @@ export function App() {
             leave={region ? () => leave() : null}
             picture={picture}
             resize={(width) =>
-              picture && changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, width } })
+              picture &&
+              changePicture({
+                op: "change",
+                at: picture.from,
+                picture: resized(picture.picture, picture.width, picture.height, width),
+              })
             }
           />
         ) : (

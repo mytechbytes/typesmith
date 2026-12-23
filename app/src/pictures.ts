@@ -1,4 +1,4 @@
-import type { Page, PlacedPicture } from "./api";
+import type { Page, Picture, PlacedPicture } from "./api";
 
 /** Points in a centimetre. */
 export const CM = 72 / 2.54;
@@ -34,3 +34,36 @@ export function dragged(width: number, dx: number, max: number): number {
 }
 
 export const centimetres = (points: number) => `${Math.round((points / CM) * 100) / 100}cm`;
+
+/** Points in each unit the Studio writes. */
+const POINTS: Record<string, number> = { cm: CM, mm: CM / 10, in: 72, pt: 1 };
+
+export function splitLength(value: string | null): [string, string] {
+  const found = value?.match(/^([\d.]+)(cm|mm|in|pt|%)$/);
+  return found ? [found[1], found[2]] : ["", ""];
+}
+
+/** A size on the page in `unit`. A share of the width starts at all of it. */
+export function inUnit(points: number, unit: string): string {
+  if (unit === "%") return "100%";
+  return `${Math.round((points / POINTS[unit]) * 100) / 100}${unit}`;
+}
+
+/** The picture after a corner drag from `width` by `height` points to `to` wide. */
+export function resized(picture: Picture, width: number, height: number, to: number): Picture {
+  return {
+    ...picture,
+    width: centimetres(to),
+    height: picture.height === null ? null : centimetres((height * to) / width),
+  };
+}
+
+const SPECIAL = /[\\#$*_`<>@[\]=+\-/~]/g;
+
+/** Markup that prints exactly `text`. */
+export const escapeMarkup = (text: string) => text.replace(SPECIAL, "\\$&");
+
+/** Whether markup is only text, so that it can be edited as text. */
+export const isPlain = (markup: string) => !markup.replace(/\\./g, "").match(SPECIAL);
+
+export const plainText = (markup: string) => markup.replace(/\\(.)/g, "$1");

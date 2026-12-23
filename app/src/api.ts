@@ -81,6 +81,15 @@ export interface Snapshot {
 export interface Picture {
   path: string;
   width: string | null;
+  height: string | null;
+  border: string | null;
+  borderColor: string | null;
+  borderStyle: string | null;
+  radius: string | null;
+  fill: string | null;
+  padding: string | null;
+  above: string | null;
+  below: string | null;
   alt: string | null;
   caption: string | null;
   align: string | null;

@@ -25,7 +25,7 @@ export function PictureBar({ picture, change, remove }: Props) {
           </button>
         ))}
       <span>{picture.width ?? "Natural size"}</span>
-      <button disabled={picture.width === null} onClick={() => change({ ...picture, width: null })}>
+      <button disabled={picture.width === null && picture.height === null} onClick={() => change({ ...picture, width: null, height: null })}>
         Reset size
       </button>
       <button onClick={remove}>Remove</button>

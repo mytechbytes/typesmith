@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type
 import type { Edit, Page, PlacedPicture } from "./api";
 import { caretAt, hit, move, type Direction } from "./caret";
 import { fromHtml, toHtml, toText, type Block } from "./clipboard";
-import { centimetres, dragged, pictureAt, selectable } from "./pictures";
+import { dragged, pictureAt, selectable } from "./pictures";
 import { boxes, everything, marks, paragraphAt, wordAt, wordMove, type Range } from "./selection";
 
 /** Screen pixels per Typst point at 100% zoom. */
@@ -41,7 +41,8 @@ interface Props {
   leave: (() => void) | null;
   /** The source of the selected picture. */
   picture: PlacedPicture | undefined;
-  resize: (width: string) => void;
+  /** The width it was dragged to, in points. */
+  resize: (width: number) => void;
 }
 
 export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize }: Props) {
@@ -247,7 +248,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
       window.removeEventListener("mousemove", follow);
       window.removeEventListener("mouseup", finish);
       setSizing(null);
-      if (e.clientX !== start) resize(centimetres(width(e)));
+      if (e.clientX !== start) resize(width(e));
     };
     window.addEventListener("mousemove", follow);
     window.addEventListener("mouseup", finish);

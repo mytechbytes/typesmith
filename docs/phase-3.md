@@ -145,6 +145,36 @@ left to Source view.
 ### Limits
 
 - No floating or placed pictures, so text does not wrap beside one.
-- Captions and alternative text can only be set in Source view until the inspector exists.
 - Pictures cannot be pasted or dropped onto the page.
 - Removing a picture leaves its file in `assets`.
+
+## Slice 3b: property inspector
+
+Decisions: the inspector describes pictures and text, and pictures get frame styles now.
+
+- The Properties panel has Design and Styles tabs.
+- Picture, Design: width and height in cm, mm, inches, points or percent, in a line or not,
+  alignment, space before and after, caption and alternative text.
+- Picture, Styles: border width, colour and line style, corner radius, padding and background.
+- Text, Design: alignment, indents, spacing and pagination, with the document's title and author
+  below. Text, Styles: paragraph style, font, size, weight, colour, character spacing, italic,
+  underline and strikethrough.
+- A caption typed here prints as typed. One that already has formatting is edited as Typst markup.
+
+### Checked
+
+- Engine tests that every picture setting is written, read back and rendered, and that a setting
+  which would break the source is refused. Tests for lengths, proportions and caption escaping.
+- In the app: a caption, a border, the saved source, reading it back and the Text tabs shown.
+
+### Not yet checked in the app
+
+- Height, changing units, corner radius, padding, background, spacing, alternative text and the
+  Text tab controls.
+
+### Limits
+
+- No rotation, minimum or maximum size, or vertical alignment.
+- Typst has no picture opacity.
+- Width and height set together crop the picture to fill them.
+- Line spacing is still set from the ribbon. The Data tab arrives with data in Phase 5.
