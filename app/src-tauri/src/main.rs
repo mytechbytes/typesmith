@@ -12,7 +12,8 @@ use tauri_plugin_dialog::{
     DialogExt, FileDialogBuilder, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
 };
 use typesmith_engine::{
-    Block, Diagnostic, Edit, Glyph, Heading, Page, Properties, Renderer, outline, properties,
+    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, Heading, Page, Properties, Renderer,
+    Styles, outline, properties, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, write_safely};
 
@@ -37,6 +38,7 @@ struct Open {
     id: u32,
     text: String,
     cursor: Option<usize>,
+    anchor: Option<usize>,
     line_ending: &'static str,
     outline: Vec<Heading>,
     properties: Properties,
@@ -67,6 +69,7 @@ fn snapshot(workspace: &Workspace, cursor: Option<usize>) -> Snapshot {
             id,
             text: document.text().to_owned(),
             cursor,
+            anchor: None,
             line_ending: document.line_ending(),
             outline: outline(document.text()),
             properties: properties(document.text()),
@@ -345,6 +348,40 @@ fn fragment(app: State<App>, id: u32, from: usize, to: usize) -> Result<Vec<Bloc
     Ok(typesmith_engine::fragment(tab.document.text(), from, to))
 }
 
+/// Changes character formatting and keeps the text selected.
+#[tauri::command]
+fn format(
+    app: State<App>,
+    id: u32,
+    from: usize,
+    to: usize,
+    op: FormatOp,
+) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let (from, to) = tab
+        .document
+        .format(from, to, &op)
+        .map_err(|_| "That formatting cannot be applied here. Use Source view.".to_owned())?;
+    let mut next = snapshot(&workspace, Some(to));
+    if let Some(document) = &mut next.document {
+        document.anchor = Some(from);
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+fn format_state(app: State<App>, id: u32, from: usize, to: usize) -> Result<Styles, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(styles_of(tab.document.text(), from, to))
+}
+
+#[tauri::command]
+async fn fonts(app: State<'_, App>) -> Result<Vec<FontFamily>, String> {
+    Ok(app.renderer.lock().unwrap().fonts())
+}
+
 /// Takes the Source view's text, which uses `\n` line endings.
 #[tauri::command]
 fn set_source(app: State<App>, id: u32, text: String) -> Result<Snapshot, String> {
@@ -554,6 +591,9 @@ fn main() {
             export_pdf,
             apply,
             fragment,
+            format,
+            format_state,
+            fonts,
             set_source,
             history,
             set_properties,

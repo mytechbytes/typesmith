@@ -9,7 +9,7 @@ use typst::syntax::ast::{self, AstNode};
 use typst::syntax::{
     FileId, LinkedNode, RootedPath, Side, Source, SyntaxKind, VirtualPath, VirtualRoot,
 };
-use typst::text::{Font, FontBook, TextItem};
+use typst::text::{Font, FontBook, FontInfo, TextItem};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World, WorldExt};
 use typst_kit::fonts::FontStore;
@@ -52,6 +52,37 @@ pub struct Diagnostic {
     pub column: Option<usize>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct FontFamily {
+    pub name: String,
+    pub bundled: bool,
+}
+
+/// The fonts that ship with TypeSmith, besides those built into Typst.
+fn bundled() -> impl Iterator<Item = (Font, FontInfo)> {
+    macro_rules! font {
+        ($name:literal) => {
+            include_bytes!(concat!("../fonts/", $name, ".ttf")) as &[u8]
+        };
+    }
+    [
+        font!("NotoSans-Regular"),
+        font!("NotoSans-Bold"),
+        font!("NotoSans-Italic"),
+        font!("NotoSans-BoldItalic"),
+        font!("NotoSansDevanagari-Regular"),
+        font!("NotoSansDevanagari-Bold"),
+        font!("NotoSerifDevanagari-Regular"),
+        font!("NotoSerifDevanagari-Bold"),
+    ]
+    .into_iter()
+    .flat_map(|data| Font::iter(Bytes::new(data)))
+    .map(|font| {
+        let info = font.info().clone();
+        (font, info)
+    })
+}
+
 /// Compiles one document. Files are read from `root`, the document's folder.
 pub struct Renderer {
     library: LazyHash<Library>,
@@ -64,6 +95,7 @@ impl Renderer {
     pub fn new() -> Self {
         let mut fonts = FontStore::new();
         fonts.extend(typst_kit::fonts::embedded());
+        fonts.extend(bundled());
         fonts.extend(typst_kit::fonts::system());
         let path = VirtualPath::new("main.typ").expect("static path is valid");
         let id = RootedPath::new(VirtualRoot::Project, path).intern();
@@ -73,6 +105,22 @@ impl Renderer {
             main: Source::new(id, String::new()),
             root: None,
         }
+    }
+
+    /// Font families by name. Bundled fonts give the same output everywhere.
+    pub fn fonts(&self) -> Vec<FontFamily> {
+        let carried: Vec<String> = typst_kit::fonts::embedded()
+            .chain(bundled())
+            .map(|(_, info)| info.family)
+            .collect();
+        self.fonts
+            .book()
+            .families()
+            .map(|(name, _)| FontFamily {
+                bundled: carried.iter().any(|c| c == name),
+                name: name.to_owned(),
+            })
+            .collect()
     }
 
     pub fn set_root(&mut self, root: Option<PathBuf>) {

@@ -23,6 +23,8 @@ export interface OpenDocument {
   id: number;
   text: string;
   cursor: number | null;
+  /** The other end of a selection that the last command made. */
+  anchor: number | null;
   lineEnding: "\n" | "\r\n";
   outline: Heading[];
   properties: Properties;
@@ -51,6 +53,19 @@ export interface Diagnostic {
   line: number | null;
   column: number | null;
 }
+
+export type Styles = Record<string, string>;
+
+export interface FontFamily {
+  name: string;
+  bundled: boolean;
+}
+
+export type FormatOp =
+  | { op: "toggle"; style: string }
+  | { op: "set"; style: string; value: string | null }
+  | { op: "clear" }
+  | { op: "case"; to: "upper" | "lower" | "title" };
 
 export type Edit =
   | { kind: "insert"; at: number; text: string }

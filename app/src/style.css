@@ -90,3 +90,12 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
   background: rgb(50 110 220 / 0.28);
   pointer-events: none;
 }
+
+.font-controls { display: grid; grid-template-rows: repeat(2, 26px); gap: 2px; }
+.font-controls > div { display: flex; align-items: center; gap: 2px; }
+.font-controls button { display: flex; align-items: center; padding: 3px 5px; }
+.font-controls select { font: inherit; height: 22px; max-width: 92px; }
+.font-controls select.family { width: 170px; max-width: none; }
+.colour { width: 24px; height: 22px; padding: 0; border: 0; background: none; }
+.overline { text-decoration: overline; min-width: 25px; justify-content: center; }
+.tools:empty { display: none; }

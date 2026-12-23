@@ -8,6 +8,7 @@ use typst_syntax::ast::{self, AstNode};
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
 use crate::document::{escape, is_prose};
+use crate::format::{Layer, Styles, layer};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +41,9 @@ pub struct Run {
     pub underline: bool,
     #[serde(default)]
     pub link: Option<String>,
+    /// Other properties, such as `strike` or `size`.
+    #[serde(default)]
+    pub styles: Styles,
 }
 
 impl Run {
@@ -48,6 +52,7 @@ impl Run {
             && self.italic == other.italic
             && self.underline == other.underline
             && self.link == other.link
+            && self.styles == other.styles
     }
 }
 
@@ -143,7 +148,11 @@ impl Reader {
                                 _ => None,
                             });
                         }
-                        _ => {}
+                        _ => {
+                            if let Some(layer) = Layer::from_call(call) {
+                                style.styles.extend(layer.styles());
+                            }
+                        }
                     }
                 }
             }
@@ -255,7 +264,8 @@ fn run_source(run: &Run, before: &str, next: Option<char>, eol: &str) -> String 
     let trail = &run.text[lead.len() + core.len()..];
     let lines = |text: &str| text.replace('\n', &format!(" \\{eol}"));
     let mut out = lines(lead);
-    let styled = run.bold || run.italic || run.underline || run.link.is_some();
+    let styled =
+        run.bold || run.italic || run.underline || run.link.is_some() || !run.styles.is_empty();
     let start = format!("{before}{out}");
     let follows = trail.chars().next().or(next);
     let mut body = core
@@ -293,6 +303,11 @@ fn run_source(run: &Run, before: &str, next: Option<char>, eol: &str) -> String 
         } else {
             (format!("#{name}[{body}]"), true)
         };
+    }
+    for (style, value) in &run.styles {
+        if let Some(wrapper) = layer(style, value) {
+            (body, call) = (wrapper.around(&body), true);
+        }
     }
     if run.underline {
         (body, call) = (format!("#underline[{body}]"), true);

@@ -1,8 +1,8 @@
 import {
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
-  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, Heading, HelpCircle, Image, Italic, Link, List,
+  AlignCenter, AlignJustify, AlignLeft, AlignRight, BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
+  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, Heading, HelpCircle, Image, Link, List,
   ListOrdered, MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
-  Settings2, Sigma, SpellCheck, SquareSplitVertical, SunMoon, Table, TableOfContents, Underline, Undo2, X,
+  Settings2, Sigma, SpellCheck, SquareSplitVertical, SunMoon, Table, TableOfContents, Undo2, X,
   type LucideIcon,
 } from "lucide-react";
 
@@ -47,9 +47,6 @@ export const commands: Record<string, Command> = {
   copy: { label: "Copy", icon: Copy, keys: "Mod+C", help: "Copy the selection", needsDocument: doc },
   paste: { label: "Paste", icon: ClipboardPaste, keys: "Mod+V", help: "Paste with formatting", needsDocument: doc },
   pasteText: { label: "Paste Text", icon: ClipboardType, keys: "Mod+Shift+V", help: "Paste without formatting", needsDocument: doc },
-  bold: { label: "Bold", icon: Bold, help: "Bold text", later: 2 },
-  italic: { label: "Italic", icon: Italic, help: "Italic text", later: 2 },
-  underline: { label: "Underline", icon: Underline, help: "Underline text", later: 2 },
   alignLeft: { label: "Left", icon: AlignLeft, help: "Align left", later: 2 },
   alignCenter: { label: "Centre", icon: AlignCenter, help: "Centre", later: 2 },
   alignRight: { label: "Right", icon: AlignRight, help: "Align right", later: 2 },
@@ -85,7 +82,8 @@ export const ribbon: Record<string, Group[]> = {
   Home: [
     { name: "Undo", items: ["undo", "redo"] },
     { name: "Clipboard", items: ["paste", "pasteText", "cut", "copy"] },
-    { name: "Font", items: ["bold", "italic", "underline"] },
+    // Filled with its own controls.
+    { name: "Font", items: [] },
     { name: "Paragraph", items: ["alignLeft", "alignCenter", "alignRight", "justify", "bullets", "numbers"] },
     { name: "Editing", items: ["heading", "find"] },
   ],

@@ -15,6 +15,13 @@ describe("clipboard", () => {
     expect(fromHtml(toHtml(blocks))).toEqual(blocks);
   });
 
+  it("keeps other formatting inside TypeSmith", () => {
+    const styled: Block[] = [
+      { kind: "paragraph", runs: [{ text: "big", styles: { size: "20", fill: "#ff0000", font: "Noto Sans", strike: "" } }] },
+    ];
+    expect(fromHtml(toHtml(styled))).toEqual(styled);
+  });
+
   it("writes readable plain text", () => {
     expect(toText(blocks)).toBe("Terms & <conditions>\n\nSee this\nnow\n\n• one\n• site\n- two");
   });

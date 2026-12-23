@@ -2,11 +2,13 @@
 //! compiled for display and export, and visual edits are small patches to it.
 
 mod document;
+mod format;
 mod fragment;
 mod layout;
 mod structure;
 
 pub use document::{Document, Edit, EditError};
+pub use format::{Case, FormatOp, Styles, styles_of};
 pub use fragment::{Block, BlockKind, Run, fragment};
-pub use layout::{Diagnostic, Glyph, Page, Renderer};
+pub use layout::{Diagnostic, FontFamily, Glyph, Page, Renderer};
 pub use structure::{Heading, Properties, outline, properties};

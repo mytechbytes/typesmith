@@ -2,10 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, Page, Snapshot } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, Snapshot, Styles } from "./api";
 import { caretAt } from "./caret";
 import { fromHtml, type Block } from "./clipboard";
-import { everything, type Range } from "./selection";
+import { everything, wordAt, type Range } from "./selection";
+import { FontControls, stepSize } from "./FontControls";
 import { DesignView } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
 import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
@@ -27,6 +28,8 @@ export function App() {
   const [revision, setRevision] = useState(0);
   const [view, setView] = useState<"design" | "source">("design");
   const [notice, setNotice] = useState("");
+  const [fonts, setFonts] = useState<FontFamily[]>([]);
+  const [styles, setStyles] = useState<Styles>({});
   const [refresh, setRefresh] = useState<number | null>(null);
   const [zoom, setZoom] = useState(() => clamp(Number(stored("zoom", "100")) || 100, 25, 400));
   const [ribbonClosed, setRibbonClosed] = useState(() => stored("ribbon", "") === "closed");
@@ -145,6 +148,11 @@ export function App() {
         selection.current = null;
         setAnchor(null);
       }
+      // A command that reshapes the selection says where it went.
+      if (now.anchor !== null) {
+        selection.current = now.anchor;
+        setAnchor(now.anchor);
+      }
       if (switched) setDiagnostics([]);
       if (!fromEditorView && typing.current === 0) setRevision((r) => r + 1);
       if (switched || before?.text !== now.text) void render(since);
@@ -228,6 +236,33 @@ export function App() {
     [edit],
   );
 
+  /** What formatting applies to: the selection, or else the word at the caret. */
+  const formatted = useRef<() => Range | null>(() => null);
+  formatted.current = () => {
+    if (anchor !== null && anchor !== cursor) return { from: Math.min(anchor, cursor), to: Math.max(anchor, cursor) };
+    const word = wordAt(pages, source, cursor);
+    return word.from < word.to ? word : null;
+  };
+  /** The size of the text on the page where formatting applies. */
+  const pageSize = () => {
+    const at = formatted.current()?.from ?? cursor;
+    const glyphs = pages.flatMap((p) => p.glyphs);
+    // At the end of a line the text before the caret gives the size.
+    return (glyphs.find((g) => g.start <= at && at < g.end) ?? glyphs.find((g) => g.end === at))?.size ?? null;
+  };
+  const current = useRef({ styles, size: null as number | null, view });
+  current.current = { styles, size: pageSize(), view };
+
+  const format = useCallback(
+    (op: FormatOp) => {
+      const range = formatted.current();
+      if (current.current.view !== "design") return setNotice("Formatting works in Design view.");
+      if (!range) return setNotice("Select some text first.");
+      onDocument("format", { ...range, op });
+    },
+    [onDocument],
+  );
+
   const command = useCallback(
     (name: string) => {
       // Undo in a form field belongs to that field.
@@ -238,6 +273,9 @@ export function App() {
       }
       const actions: Record<string, () => void> = {
         // The system commands act on whichever editor has the keyboard.
+        growSize: () => resize(1),
+        shrinkSize: () => resize(-1),
+        clearFormat: () => format({ op: "clear" }),
         cut: () => window.document.execCommand("cut"),
         copy: () => window.document.execCommand("copy"),
         paste: () => void pasteFromClipboard(false),
@@ -273,10 +311,15 @@ export function App() {
           }),
         resetLayout: () => setLayout(defaultLayout),
       };
-      if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
+      function resize(step: 1 | -1) {
+        const size = Number(current.current.styles.size) || current.current.size;
+        if (size !== null) format({ op: "set", style: "size", value: String(stepSize(size, step)) });
+      }
+      if (name.startsWith("format:")) format({ op: "toggle", style: name.slice(7) });
+      else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, run, render, panel, select, pasteFromClipboard],
+    [call, onDocument, run, render, panel, select, pasteFromClipboard, format],
   );
 
   useEffect(() => {
@@ -300,6 +343,19 @@ export function App() {
     window.addEventListener("keydown", keys, true);
     return () => window.removeEventListener("keydown", keys, true);
   }, [snapshot.tabs, id, call]);
+
+  useEffect(() => void invoke<FontFamily[]>("fonts").then(setFonts), []);
+
+  // Shows the formatting of whatever the ribbon would change.
+  useEffect(() => {
+    const range = document && view === "design" ? formatted.current() : null;
+    if (!range) return setStyles({});
+    let latest = true;
+    void invoke<Styles>("format_state", { id, ...range }).then((found) => latest && setStyles(found));
+    return () => {
+      latest = false;
+    };
+  }, [id, document?.text, anchor, cursor, rendered, view]);
 
   useEffect(() => localStorage.setItem("layout", JSON.stringify(layout)), [layout]);
   useEffect(() => localStorage.setItem("zoom", String(zoom)), [zoom]);
@@ -331,7 +387,24 @@ export function App() {
 
   return (
     <div className="shell">
-      <Ribbon collapsed={ribbonClosed} hasDocument={!!document} active={active} run={command} />
+      <Ribbon
+        collapsed={ribbonClosed}
+        hasDocument={!!document}
+        active={active}
+        run={command}
+        custom={{
+          Font: (
+            <FontControls
+              fonts={fonts}
+              styles={styles}
+              size={pageSize()}
+              disabled={!document || view !== "design" || failed > 0}
+              format={format}
+              command={command}
+            />
+          ),
+        }}
+      />
 
       <div className="tabs" role="tablist" aria-label="Documents">
         {snapshot.tabs.map((tab) => (

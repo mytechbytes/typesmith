@@ -6,6 +6,8 @@ export interface Run {
   italic?: boolean;
   underline?: boolean;
   link?: string | null;
+  /** Properties beyond the basic ones, kept when copying inside TypeSmith. */
+  styles?: Record<string, string>;
 }
 
 export interface Block {
@@ -33,6 +35,19 @@ function runHtml(run: Run): string {
   if (run.italic) html = `<i>${html}</i>`;
   if (run.bold) html = `<b>${html}</b>`;
   if (run.underline) html = `<u>${html}</u>`;
+  const styles = run.styles ?? {};
+  if (Object.keys(styles).length) {
+    if ("strike" in styles) html = `<s>${html}</s>`;
+    if ("super" in styles) html = `<sup>${html}</sup>`;
+    if ("sub" in styles) html = `<sub>${html}</sub>`;
+    const css = [
+      styles.fill && `color:${styles.fill}`,
+      "highlight" in styles && `background-color:${styles.highlight || "#ffff00"}`,
+      styles.size && `font-size:${styles.size}pt`,
+      styles.font && `font-family:'${styles.font}'`,
+    ].filter(Boolean);
+    html = `<span style="${escape(css.join(";"))}" data-typesmith="${escape(JSON.stringify(styles))}">${html}</span>`;
+  }
   return run.link ? `<a href="${escape(run.link)}">${html}</a>` : html;
 }
 
@@ -67,6 +82,15 @@ const blockTags = new Set([
 
 type Style = Omit<Run, "text">;
 
+function readStyles(json: string): Record<string, string> | undefined {
+  try {
+    const found = Object.entries(JSON.parse(json) as Record<string, unknown>);
+    return Object.fromEntries(found.filter((e): e is [string, string] => typeof e[1] === "string"));
+  } catch {
+    return undefined;
+  }
+}
+
 /** Keeps headings, lists, bold, italic, underline and links. */
 export function fromHtml(html: string): Block[] {
   const parsed = new DOMParser().parseFromString(html, "text/html");
@@ -86,7 +110,8 @@ export function fromHtml(html: string): Block[] {
       !!last.bold === !!style.bold &&
       !!last.italic === !!style.italic &&
       !!last.underline === !!style.underline &&
-      (last.link ?? null) === (style.link ?? null);
+      (last.link ?? null) === (style.link ?? null) &&
+      JSON.stringify(last.styles ?? {}) === JSON.stringify(style.styles ?? {});
     if (same) last.text += text;
     else current.runs.push({ text, ...style });
   };
@@ -108,6 +133,9 @@ export function fromHtml(html: string): Block[] {
       return;
     }
     const style = { ...inherited };
+    const own = element.getAttribute("data-typesmith");
+    // The engine checks every value before writing it into the document.
+    if (own) style.styles = readStyles(own);
     const weight = /font-weight:\s*([a-z0-9]+)/i.exec(css)?.[1];
     if (tag === "B" || tag === "STRONG") style.bold = true;
     if (weight) style.bold = weight === "bold" || weight === "bolder" || Number(weight) >= 600;

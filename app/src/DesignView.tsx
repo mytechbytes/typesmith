@@ -51,7 +51,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     // The system only offers Copy and Cut when the field has a selection.
     field.value = selected ? " " : "";
     if (selected) field.select();
-  }, [locked, caret.page, caret.x, caret.y, zoom, selected?.from, selected?.to]);
+    // `source` returns the keyboard here after a ribbon control has changed the text.
+  }, [locked, caret.page, caret.x, caret.y, zoom, selected?.from, selected?.to, source]);
 
   useEffect(() => {
     copied.current = null;

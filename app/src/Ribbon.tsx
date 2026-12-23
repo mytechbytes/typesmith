@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { commands, ribbon } from "./commands";
 
 const modifier = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl";
@@ -9,9 +9,11 @@ interface Props {
   hasDocument: boolean;
   active: string[];
   run: (command: string) => void;
+  /** Groups that hold more than buttons, by name. */
+  custom: Record<string, ReactNode>;
 }
 
-export function Ribbon({ collapsed, hasDocument, active, run }: Props) {
+export function Ribbon({ collapsed, hasDocument, active, run, custom }: Props) {
   const [tab, setTab] = useState("Home");
   return (
     <div className="ribbon">
@@ -37,6 +39,7 @@ export function Ribbon({ collapsed, hasDocument, active, run }: Props) {
         <div className="groups" role="tabpanel" aria-label={tab}>
           {ribbon[tab].map((group) => (
             <div className="group" key={group.name}>
+              {custom[group.name]}
               <div className="tools">
                 {group.items.map((id) => {
                   const command = commands[id];

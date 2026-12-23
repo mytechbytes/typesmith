@@ -27,14 +27,15 @@ interface Line {
 
 function lines(pages: PageGlyphs[]): Line[] {
   return pages.flatMap((page, index) => {
-    const rows = new Map<number, Glyph[]>();
-    for (const glyph of page.glyphs) {
-      const key = Math.round(glyph.y * 10);
-      rows.set(key, [...(rows.get(key) ?? []), glyph]);
+    const rows: Line[] = [];
+    // Larger glyphs first, so that they set the baseline of their line.
+    for (const glyph of [...page.glyphs].sort((a, b) => b.size - a.size)) {
+      // Raised and lowered text belongs to the line it sits on.
+      const row = rows.find((r) => Math.abs(r.y - glyph.y) < r.glyphs[0].size * 0.5);
+      if (row) row.glyphs.push(glyph);
+      else rows.push({ page: index, y: glyph.y, glyphs: [glyph] });
     }
-    return [...rows.entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([, glyphs]) => ({ page: index, y: glyphs[0].y, glyphs }));
+    return rows.sort((a, b) => a.y - b.y);
   });
 }
 

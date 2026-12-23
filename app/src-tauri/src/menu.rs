@@ -51,6 +51,21 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("selectAll", "Select All", "CmdOrCtrl+A")?,
         ],
     )?;
+    let format = Submenu::with_items(
+        handle,
+        "Format",
+        true,
+        &[
+            &item("format:bold", "Bold", "CmdOrCtrl+B")?,
+            &item("format:italic", "Italic", "CmdOrCtrl+I")?,
+            &item("format:underline", "Underline", "CmdOrCtrl+U")?,
+            &line()?,
+            &item("growSize", "Increase Font Size", "CmdOrCtrl+Shift+.")?,
+            &item("shrinkSize", "Decrease Font Size", "CmdOrCtrl+Shift+,")?,
+            &line()?,
+            &item("clearFormat", "Clear Formatting", "CmdOrCtrl+\\")?,
+        ],
+    )?;
     let view = Submenu::with_items(
         handle,
         "View",
@@ -75,5 +90,5 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("resetLayout", "Reset Layout", "")?,
         ],
     )?;
-    Menu::with_items(handle, &[&app, &file, &edit, &view, &window])
+    Menu::with_items(handle, &[&app, &file, &edit, &format, &view, &window])
 }

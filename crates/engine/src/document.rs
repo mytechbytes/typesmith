@@ -4,7 +4,8 @@ use serde::Deserialize;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::fragment::{Block, to_source};
+use crate::format::{FormatOp, format};
+use crate::fragment::{Block, fragment, to_source};
 
 /// A visual editing operation. Offsets are UTF-8 byte offsets into the source.
 #[derive(Debug, Clone, Deserialize)]
@@ -185,6 +186,46 @@ impl Document {
             Edit::Paragraph { at } => self.patch(*at..*at, &eol.repeat(2), *at, false),
             Edit::LineBreak { at } => self.patch(*at..*at, &format!(" \\{eol}"), *at, false),
         }
+    }
+
+    /// Formats a selection and returns where it ends up.
+    pub fn format(
+        &mut self,
+        from: usize,
+        to: usize,
+        op: &FormatOp,
+    ) -> Result<(usize, usize), EditError> {
+        self.check(from)?;
+        self.check(to)?;
+        if from >= to {
+            return Err(EditError::InvalidOffset);
+        }
+        let done = format(&self.source, from..to, op).ok_or(EditError::Protected)?;
+        let changes: Vec<_> = done
+            .changes
+            .iter()
+            .map(|(range, with)| (range.clone(), with.as_str()))
+            .collect();
+        let candidate = self.edited(&changes);
+        // Formatting must not change what the document says.
+        let said = |text: &str| -> String {
+            let blocks = fragment(text, 0, text.len());
+            let words = blocks.iter().flat_map(|b| &b.runs).map(|r| r.text.as_str());
+            words.collect::<String>().to_lowercase()
+        };
+        if (broken(&candidate) && !broken(&self.source))
+            || said(candidate.text()) != said(self.text())
+        {
+            return Err(EditError::Protected);
+        }
+        let start = changes.iter().map(|c| c.0.start).min().unwrap_or(from);
+        let end = changes.iter().map(|c| c.0.end).max().unwrap_or(to);
+        let after = self.text().len() - end;
+        let inserted = candidate.text()[start..candidate.text().len() - after].to_owned();
+        if inserted != self.text()[start..end] {
+            self.commit(start..end, inserted, to, done.selection.end, false);
+        }
+        Ok((done.selection.start, done.selection.end))
     }
 
     pub fn undo(&mut self) -> Option<usize> {

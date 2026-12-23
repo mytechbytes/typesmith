@@ -29,4 +29,5 @@ To open a file at start, pass its full path to the built application.
 | `app/src-tauri` | Desktop shell |
 | `fixtures` | Sample documents |
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE). The bundled Noto fonts are under the SIL Open Font License;
+see [their licence](crates/engine/fonts/LICENSE).
