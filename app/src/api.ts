@@ -73,6 +73,27 @@ export type ParagraphOp =
   | { op: "level"; by: 1 | -1 }
   | { op: "number"; start: number | null };
 
+export interface StyleInfo {
+  id: string;
+  name: string;
+  level: number | null;
+  basedOn: string | null;
+  look: Styles;
+  editable: boolean;
+}
+
+export type StyleOp =
+  | { op: "apply"; id: string }
+  | { op: "modify"; id: string; basedOn: string | null; look: Styles }
+  | { op: "create"; name: string };
+
+export interface Query {
+  text: string;
+  matchCase: boolean;
+  wholeWord: boolean;
+  regex: boolean;
+}
+
 export type Edit =
   | { kind: "insert"; at: number; text: string }
   | { kind: "replace"; from: number; to: number; text: string }

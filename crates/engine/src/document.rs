@@ -1,12 +1,15 @@
 use std::ops::Range;
 
 use serde::Deserialize;
-use typst_syntax::{LinkedNode, Source, SyntaxKind};
+use typst_syntax::ast::{self, AstNode};
+use typst_syntax::{LinkedNode, Side, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::format::{FormatOp, format};
+use crate::find::{Query, search};
+use crate::format::{FormatOp, Styles, format, styles_of};
 use crate::fragment::{Block, fragment, to_source};
-use crate::paragraph::{self, ParagraphOp};
+use crate::paragraph::{self, ParagraphOp, paragraph_styles};
+use crate::styles::{self, Definition, StyleOp};
 
 /// A visual editing operation. Offsets are UTF-8 byte offsets into the source.
 #[derive(Debug, Clone, Deserialize)]
@@ -58,6 +61,14 @@ struct Change {
     typing: bool,
     /// Undone and redone together with the change before it.
     joined: bool,
+}
+
+/// What a find and replace did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Replaced {
+    pub count: usize,
+    pub skipped: usize,
+    pub cursor: Option<usize>,
 }
 
 /// Source text with undo history.
@@ -184,7 +195,7 @@ impl Document {
                 self.patch(range.clone(), "", *at, false)
                     .or_else(|_| self.erase(range, *at))
             }
-            Edit::Paragraph { at } => match self.next_item(*at) {
+            Edit::Paragraph { at } => match self.next_item(*at).or_else(|| self.after_style(*at)) {
                 Some(result) => result,
                 None => self.patch(*at..*at, &eol.repeat(2), *at, false),
             },
@@ -483,6 +494,244 @@ impl Document {
         Some(Ok(cursor))
     }
 
+    /// Enter inside a styled paragraph: at its end the next one is Normal, in
+    /// the middle both keep the style. `None` means there is no style here.
+    fn after_style(&mut self, at: usize) -> Option<Result<usize, EditError>> {
+        self.check(at).ok()?;
+        let mut node = LinkedNode::new(self.source.root()).leaf_at(at, Side::Before)?;
+        let (name, content, call) = loop {
+            if let Some(call) = node.get().cast::<ast::FuncCall>() {
+                let name = call.callee().to_untyped().full_text().to_string();
+                let block = node
+                    .children()
+                    .find(|c| c.kind() == SyntaxKind::Args)
+                    .and_then(|args| {
+                        args.children()
+                            .find(|c| c.kind() == SyntaxKind::ContentBlock)
+                    });
+                if let Some(block) = block
+                    && name.starts_with("style-")
+                    && block.range().start < at
+                    && at < block.range().end
+                {
+                    break (name, block.range(), node.range());
+                }
+            }
+            node = node.parent()?.clone();
+        };
+        let inner = content.start + 1..content.end - 1;
+        let text = self.text();
+        let eol = self.line_ending();
+        let gap = eol.repeat(2);
+        let trimmed = text[inner.clone()].trim_end().len() + inner.start;
+        let (place, inserted) = if at >= trimmed {
+            (call.end, gap)
+        } else if text[inner.start..at].trim().is_empty() {
+            // The call starts with the `#` before it.
+            (call.start - 1, gap)
+        } else {
+            (at, format!("]{gap}#{name}["))
+        };
+        let cursor = place.max(at) + inserted.len();
+        self.commit(place..place, inserted, at, cursor, false);
+        Some(Ok(cursor))
+    }
+
+    /// Applies, changes or creates a named style, as one undo step.
+    pub fn style(
+        &mut self,
+        from: usize,
+        to: usize,
+        op: &StyleOp,
+    ) -> Result<(usize, usize), EditError> {
+        self.check(from)?;
+        self.check(to)?;
+        if from > to {
+            return Err(EditError::InvalidOffset);
+        }
+        let steps = self.undo.len();
+        let result = self.style_steps(from, to, op);
+        match result {
+            Ok(_) => {
+                for change in self.undo.iter_mut().skip(steps + 1) {
+                    change.joined = true;
+                }
+            }
+            Err(_) => {
+                while self.undo.len() > steps {
+                    self.undo();
+                    self.redo.pop();
+                }
+            }
+        }
+        result
+    }
+
+    fn style_steps(
+        &mut self,
+        mut from: usize,
+        mut to: usize,
+        op: &StyleOp,
+    ) -> Result<(usize, usize), EditError> {
+        match op {
+            StyleOp::Modify { id, based_on, look } => {
+                let mut definitions = styles::managed(self.text()).ok_or(EditError::Protected)?;
+                let base = based_on
+                    .as_ref()
+                    .filter(|_| id != "normal" && styles::heading_level(id).is_none());
+                if !styles::usable(look) {
+                    return Err(EditError::Protected);
+                }
+                if let Some(base) = base {
+                    if styles::heading_level(base).is_some() || base == id {
+                        return Err(EditError::Protected);
+                    }
+                    styles::require(&mut definitions, base).ok_or(EditError::Protected)?;
+                }
+                if !definitions.contains_key(id) {
+                    styles::require(&mut definitions, id).ok_or(EditError::Protected)?;
+                }
+                definitions.insert(
+                    id.clone(),
+                    Definition {
+                        based_on: base.cloned(),
+                        look: look.clone(),
+                    },
+                );
+                let shift = self.define(&definitions, to)?;
+                let moved = |at: usize| at.saturating_add_signed(shift);
+                Ok((moved(from), moved(to)))
+            }
+            StyleOp::Apply { id } => {
+                let heading = styles::heading_level(id).is_some();
+                let defined = styles::functions(&self.source).contains(id);
+                (from, to) = self.paragraph(from, to, &ParagraphOp::Style { id: id.clone() })?;
+                if !heading && id != "normal" && !defined {
+                    let mut definitions =
+                        styles::managed(self.text()).ok_or(EditError::Protected)?;
+                    styles::require(&mut definitions, id).ok_or(EditError::Protected)?;
+                    let shift = self.define(&definitions, to)?;
+                    from = from.saturating_add_signed(shift);
+                    to = to.saturating_add_signed(shift);
+                }
+                Ok((from, to))
+            }
+            StyleOp::Create { name } => {
+                let id = styles::slug(name).ok_or(EditError::Protected)?;
+                let taken = styles::style_list(self.text()).iter().any(|s| s.id == id);
+                let mut definitions = styles::managed(self.text()).ok_or(EditError::Protected)?;
+                if taken {
+                    return Err(EditError::Protected);
+                }
+                let character = styles_of(self.text(), from, to);
+                let paragraph = paragraph_styles(self.text(), from, to);
+                let mut look = Styles::new();
+                for key in ["font", "size", "weight", "fill", "italic"] {
+                    if let Some(value) = character.get(key) {
+                        look.insert(key.into(), value.clone());
+                    }
+                }
+                if character.contains_key("bold") {
+                    look.insert("weight".into(), "bold".into());
+                }
+                for key in ["align", "above", "below"] {
+                    if let Some(value) = paragraph.get(key).filter(|v| *v != "justify") {
+                        look.insert(key.into(), value.clone());
+                    }
+                }
+                // The style now says it, so the direct formatting goes.
+                if from < to {
+                    for style in ["bold", "italic"] {
+                        if character.contains_key(style) {
+                            let op = FormatOp::Toggle {
+                                style: style.into(),
+                            };
+                            (from, to) = self.format(from, to, &op)?;
+                        }
+                    }
+                    for style in ["font", "size", "weight", "fill"] {
+                        if character.contains_key(style) {
+                            let op = FormatOp::Set {
+                                style: style.into(),
+                                value: None,
+                            };
+                            (from, to) = self.format(from, to, &op)?;
+                        }
+                    }
+                }
+                let based_on = paragraph
+                    .get("style")
+                    .filter(|s| definitions.contains_key(*s) && *s != "normal")
+                    .filter(|s| styles::heading_level(s).is_none())
+                    .cloned();
+                definitions.insert(id.clone(), Definition { based_on, look });
+                (from, to) = self.paragraph(from, to, &ParagraphOp::Style { id: id.clone() })?;
+                let shift = self.define(&definitions, to)?;
+                let moved = |at: usize| at.saturating_add_signed(shift);
+                Ok((moved(from), moved(to)))
+            }
+        }
+    }
+
+    /// Writes the style definitions and returns how far text after them moved.
+    fn define(
+        &mut self,
+        definitions: &styles::Definitions,
+        cursor: usize,
+    ) -> Result<isize, EditError> {
+        let eol = self.line_ending();
+        let block = styles::block(definitions, eol).ok_or(EditError::Protected)?;
+        let (range, inserted) = match styles::region(self.text()) {
+            Some(range) => (range, block),
+            None => (0..0, format!("{block}{}", eol.repeat(2))),
+        };
+        let shift = inserted.len() as isize - range.len() as isize;
+        let mut candidate = self.source.clone();
+        candidate.edit(range.clone(), &inserted);
+        if broken(&candidate) && !broken(&self.source) {
+            return Err(EditError::Protected);
+        }
+        if inserted != self.text()[range.clone()] {
+            let after = cursor.saturating_add_signed(shift);
+            self.commit(range, inserted, cursor, after, false);
+        }
+        Ok(shift)
+    }
+
+    /// Replaces the match that starts at `only`, or every match.
+    pub fn replace_matches(
+        &mut self,
+        query: &Query,
+        with: &str,
+        only: Option<usize>,
+    ) -> Result<Replaced, String> {
+        let found = search(self.text(), query, with)?;
+        let steps = self.undo.len();
+        let mut done = Replaced::default();
+        // Back to front, so that earlier matches keep their offsets.
+        for hit in found.iter().rev() {
+            if only.is_some_and(|at| at != hit.from) {
+                continue;
+            }
+            let edit = Edit::Replace {
+                from: hit.from,
+                to: hit.to,
+                text: hit.with.clone(),
+            };
+            match self.apply(&edit) {
+                Ok(cursor) => {
+                    done.count += 1;
+                    done.cursor = Some(cursor);
+                }
+                Err(_) => done.skipped += 1,
+            }
+        }
+        for change in self.undo.iter_mut().skip(steps + 1) {
+            change.joined = true;
+        }
+        Ok(done)
+    }
+
     fn type_text(&mut self, range: Range<usize>, text: &str) -> Result<usize, EditError> {
         self.check(range.start)?;
         self.check(range.end)?;
@@ -499,7 +748,7 @@ impl Document {
                 let mut candidate = self.source.clone();
                 candidate.edit(range.clone(), &with);
                 let terminator = LinkedNode::new(candidate.root())
-                    .leaf_at(range.start, typst_syntax::Side::After)
+                    .leaf_at(range.start, Side::After)
                     .is_some_and(|leaf| leaf.kind() == SyntaxKind::Semicolon);
                 if terminator {
                     self.patch(range, &with, cursor, true)
@@ -596,9 +845,7 @@ impl Document {
             return Err(EditError::Protected);
         }
         let root = LinkedNode::new(self.source.root());
-        let leaf = root
-            .leaf_at(at, typst_syntax::Side::After)
-            .ok_or(EditError::Protected)?;
+        let leaf = root.leaf_at(at, Side::After).ok_or(EditError::Protected)?;
         let whole = match leaf.kind() {
             SyntaxKind::Escape | SyntaxKind::Shorthand | SyntaxKind::Linebreak => {
                 leaf.range().start == at

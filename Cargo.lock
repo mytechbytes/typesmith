@@ -5131,6 +5131,7 @@ name = "typesmith-engine"
 version = "0.1.0"
 dependencies = [
  "comemo",
+ "regex",
  "serde",
  "tempfile",
  "typst",

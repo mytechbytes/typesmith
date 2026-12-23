@@ -38,7 +38,7 @@ export function Ribbon({ collapsed, hasDocument, active, run, custom }: Props) {
       {!collapsed && (
         <div className="groups" role="tabpanel" aria-label={tab}>
           {ribbon[tab].map((group) => (
-            <div className="group" key={group.name}>
+            <div className="group" key={group.name} data-group={group.name}>
               {custom[group.name]}
               <div className="tools">
                 {group.items.map((id) => {

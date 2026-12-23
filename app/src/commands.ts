@@ -1,6 +1,6 @@
 import {
   BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
-  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, Heading, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
+  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, SunMoon, Table, TableOfContents, Undo2, X,
   type LucideIcon,
 } from "lucide-react";
@@ -46,8 +46,7 @@ export const commands: Record<string, Command> = {
   copy: { label: "Copy", icon: Copy, keys: "Mod+C", help: "Copy the selection", needsDocument: doc },
   paste: { label: "Paste", icon: ClipboardPaste, keys: "Mod+V", help: "Paste with formatting", needsDocument: doc },
   pasteText: { label: "Paste Text", icon: ClipboardType, keys: "Mod+Shift+V", help: "Paste without formatting", needsDocument: doc },
-  heading: { label: "Styles", icon: Heading, help: "Apply a style", later: 2 },
-  find: { label: "Find", icon: Search, help: "Find and replace in Design", later: 2 },
+  find: { label: "Find", icon: Search, keys: "Mod+F", help: "Find and replace", needsDocument: doc },
   table: { label: "Table", icon: Table, help: "Insert a table", later: 4 },
   picture: { label: "Picture", icon: Image, help: "Insert a picture", later: 3 },
   link: { label: "Link", icon: Link, help: "Insert a link", later: 3 },
@@ -78,7 +77,8 @@ export const ribbon: Record<string, Group[]> = {
     // Filled with its own controls.
     { name: "Font", items: [] },
     { name: "Paragraph", items: [] },
-    { name: "Editing", items: ["heading", "find"] },
+    { name: "Styles", items: [] },
+    { name: "Editing", items: ["find"] },
   ],
   Insert: [{ name: "Insert", items: ["table", "picture", "link", "equation"] }],
   Layout: [

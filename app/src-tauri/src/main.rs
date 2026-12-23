@@ -13,7 +13,8 @@ use tauri_plugin_dialog::{
 };
 use typesmith_engine::{
     Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, Heading, Page, ParagraphOp, Properties,
-    Renderer, Styles, outline, paragraph_styles, properties, styles_of,
+    Query, Renderer, StyleInfo, StyleOp, Styles, find, outline, paragraph_styles, properties,
+    style_list, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, write_safely};
 
@@ -407,6 +408,65 @@ fn paragraph_state(app: State<App>, id: u32, from: usize, to: usize) -> Result<S
 }
 
 #[tauri::command]
+fn style(
+    app: State<App>,
+    id: u32,
+    from: usize,
+    to: usize,
+    op: StyleOp,
+) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let (from, to) = tab.document.style(from, to, &op).map_err(|_| {
+        "That style cannot be applied here. Use another name, or Source view.".to_owned()
+    })?;
+    let mut next = snapshot(&workspace, Some(to));
+    if let Some(document) = &mut next.document {
+        document.anchor = Some(from);
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+fn styles(app: State<App>, id: u32) -> Result<Vec<StyleInfo>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(style_list(tab.document.text()))
+}
+
+#[tauri::command]
+fn find_text(app: State<App>, id: u32, query: Query) -> Result<Vec<(usize, usize)>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    find(tab.document.text(), &query)
+}
+
+#[derive(Serialize)]
+struct ReplaceResult {
+    snapshot: Snapshot,
+    count: usize,
+    skipped: usize,
+}
+
+#[tauri::command]
+fn replace_text(
+    app: State<App>,
+    id: u32,
+    query: Query,
+    with: String,
+    only: Option<usize>,
+) -> Result<ReplaceResult, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let done = tab.document.replace_matches(&query, &with, only)?;
+    Ok(ReplaceResult {
+        snapshot: snapshot(&workspace, done.cursor),
+        count: done.count,
+        skipped: done.skipped,
+    })
+}
+
+#[tauri::command]
 async fn fonts(app: State<'_, App>) -> Result<Vec<FontFamily>, String> {
     Ok(app.renderer.lock().unwrap().fonts())
 }
@@ -625,6 +685,10 @@ fn main() {
             fonts,
             paragraph,
             paragraph_state,
+            style,
+            styles,
+            find_text,
+            replace_text,
             set_source,
             history,
             set_properties,

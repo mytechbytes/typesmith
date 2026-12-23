@@ -2,11 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, ParagraphOp, Snapshot, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
 import { caretAt } from "./caret";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
+import { FindBar } from "./FindBar";
 import { FontControls, stepSize } from "./FontControls";
+import { StyleControls } from "./StyleControls";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
 import { DesignView } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
@@ -33,6 +35,8 @@ export function App() {
   const [styles, setStyles] = useState<Styles>({});
   const [paragraph, setParagraph] = useState<Styles>({});
   const [symbols, setSymbols] = useState(false);
+  const [styleList, setStyleList] = useState<StyleInfo[]>([]);
+  const [finding, setFinding] = useState(false);
   const [refresh, setRefresh] = useState<number | null>(null);
   const [zoom, setZoom] = useState(() => clamp(Number(stored("zoom", "100")) || 100, 25, 400));
   const [ribbonClosed, setRibbonClosed] = useState(() => stored("ribbon", "") === "closed");
@@ -284,6 +288,38 @@ export function App() {
     [run],
   );
 
+  const restyle = useCallback(
+    (op: StyleOp) =>
+      run(async () => {
+        const target = open.current;
+        if (!target) return;
+        const at = cursors.current.get(target.id)!;
+        const other = selection.current ?? at;
+        return invoke<Snapshot>("style", { id: target.id, from: Math.min(at, other), to: Math.max(at, other), op });
+      }),
+    [run],
+  );
+
+  /** Replaces in turn with other commands, and reports what was done. */
+  const replaceText = useCallback(
+    (query: Query, withText: string, only: number | null) =>
+      new Promise<{ count: number; skipped: number }>((resolve) => {
+        run(async () => {
+          const target = open.current;
+          if (!target) return;
+          const done = await invoke<{ snapshot: Snapshot; count: number; skipped: number }>("replace_text", {
+            id: target.id,
+            query,
+            with: withText,
+            only,
+          });
+          resolve(done);
+          return done.snapshot;
+        });
+      }),
+    [run],
+  );
+
   const command = useCallback(
     (name: string) => {
       // Undo in a form field belongs to that field.
@@ -301,6 +337,10 @@ export function App() {
         bullets: () => arrange({ op: "list", kind: "bullet" }),
         numbers: () => arrange({ op: "list", kind: "number" }),
         symbols: () => setSymbols((on) => !on),
+        find: () => {
+          if (current.current.view === "design") setFinding(true);
+          else window.dispatchEvent(new Event("typesmith:find"));
+        },
         growSize: () => resize(1),
         shrinkSize: () => resize(-1),
         clearFormat: () => format({ op: "clear" }),
@@ -344,10 +384,13 @@ export function App() {
         if (size !== null) format({ op: "set", style: "size", value: String(stepSize(size, step)) });
       }
       if (name.startsWith("format:")) format({ op: "toggle", style: name.slice(7) });
-      else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
+      else if (name.startsWith("style:")) {
+        if (current.current.view !== "design") setNotice("Styles work in Design view.");
+        else restyle({ op: "apply", id: name.slice(6) });
+      } else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, run, render, panel, select, pasteFromClipboard, format, arrange],
+    [call, onDocument, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
   );
 
   useEffect(() => {
@@ -393,6 +436,15 @@ export function App() {
       latest = false;
     };
   }, [id, document?.text, anchor, cursor, view]);
+
+  useEffect(() => {
+    if (!document) return setStyleList([]);
+    let latest = true;
+    void invoke<StyleInfo[]>("styles", { id }).then((found) => latest && setStyleList(found));
+    return () => {
+      latest = false;
+    };
+  }, [id, document?.text]);
 
   useEffect(() => localStorage.setItem("layout", JSON.stringify(layout)), [layout]);
   useEffect(() => localStorage.setItem("zoom", String(zoom)), [zoom]);
@@ -449,6 +501,15 @@ export function App() {
               command={command}
             />
           ),
+          Styles: (
+            <StyleControls
+              styles={styleList}
+              current={paragraph.style}
+              fonts={fonts}
+              disabled={!document || view !== "design" || failed > 0}
+              apply={restyle}
+            />
+          ),
           "Indent and spacing": (
             <ParagraphLayout styles={paragraph} disabled={!document || view !== "design" || failed > 0} apply={arrange} />
           ),
@@ -471,6 +532,22 @@ export function App() {
           <Plus size={14} />
         </button>
       </div>
+
+      {finding && document && view === "design" && (
+        <FindBar
+          id={id}
+          text={document.text}
+          selection={lines.current}
+          pages={pages.length}
+          show={(match) => select(match.from, match.to)}
+          replace={replaceText}
+          goToPage={(number) => {
+            const first = pages[number - 1]?.glyphs[0];
+            if (first) place(first.start);
+          }}
+          close={() => setFinding(false)}
+        />
+      )}
 
       <div className="work">
         <DockColumn side="left" {...panels} />

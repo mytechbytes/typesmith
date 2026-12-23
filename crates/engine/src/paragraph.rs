@@ -32,6 +32,8 @@ pub enum ParagraphOp {
     List { kind: ListKind },
     /// Moves list items in or out by one level.
     Level { by: i8 },
+    /// Applies a named style, replacing the one the paragraph has.
+    Style { id: String },
     /// Numbers the list from `start`, or on from the list before it.
     Number { start: Option<u64> },
 }
@@ -79,6 +81,14 @@ struct Outer {
 
 fn is_item(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::ListItem | SyntaxKind::EnumItem)
+}
+
+/// Style calls go outside the others, so that direct formatting wins.
+fn rank(name: &str) -> Option<usize> {
+    match name.starts_with("style-") {
+        true => Some(0),
+        false => WRAPPERS.iter().position(|w| *w == name).map(|p| p + 1),
+    }
 }
 
 /// A node with the `#` that starts it, if it is code.
@@ -169,9 +179,7 @@ fn wrapper<'a>(parts: &[Part<'a>]) -> Option<(Wrapper, LinkedNode<'a>)> {
     let [part] = parts else { return None };
     let call = part.node.get().cast::<ast::FuncCall>()?;
     let name = call_name(&part.node)?;
-    if !WRAPPERS.contains(&name.as_str()) {
-        return None;
-    }
+    rank(&name)?;
     let source = |node: &typst_syntax::SyntaxNode| node.full_text().to_string();
     let mut args = Vec::new();
     let mut blocks = 0;
@@ -211,7 +219,9 @@ fn wrapper<'a>(parts: &[Part<'a>]) -> Option<(Wrapper, LinkedNode<'a>)> {
                     | SyntaxKind::BlockComment
             ) && call_name(&c).as_deref() != Some("pagebreak")
         });
-    (blocks == 1 && simple).then_some((Wrapper { name, args }, markup))
+    // A style with arguments is not one of ours to move.
+    let plain = !name.starts_with("style-") || args.is_empty();
+    (blocks == 1 && simple && plain).then_some((Wrapper { name, args }, markup))
 }
 
 /// The list items of a group in order, with nesting as indentation.
@@ -379,6 +389,15 @@ impl Unit {
         put("first", measure(first, "cm"));
         put("keep", flag(self.arg("block", "breakable"), "false"));
         put("next", flag(self.arg("block", "sticky"), "true"));
+        let marker = self.lines.first().and_then(|l| l.marker.as_deref());
+        let style = match self.wrappers.iter().find(|w| w.name.starts_with("style-")) {
+            Some(wrapper) => wrapper.name["style-".len()..].to_owned(),
+            None => match marker.filter(|m| m.starts_with('=')) {
+                Some(marker) => format!("heading-{}", marker.len()),
+                None => "normal".into(),
+            },
+        };
+        put("style", Some(style));
         if let Some(kind) = self.lines.first().and_then(Line::list) {
             let name = match kind {
                 ListKind::Bullet => "bullet",
@@ -389,9 +408,18 @@ impl Unit {
         styles
     }
 
+    fn put_style(&mut self, id: &str) {
+        self.wrappers.insert(
+            0,
+            Wrapper {
+                name: format!("style-{id}"),
+                args: Vec::new(),
+            },
+        );
+    }
+
     /// Changes one argument of a wrapper, adding or dropping the wrapper.
     fn put(&mut self, function: &str, name: &str, value: Option<String>) {
-        let rank = |n: &str| WRAPPERS.iter().position(|w| *w == n);
         let found = self.wrappers.iter().rposition(|w| w.name == function);
         let Some(value) = value else {
             if let Some(index) = found {
@@ -628,6 +656,26 @@ pub(crate) fn apply(
                     unit.set(style, value.as_deref())?;
                 }
                 ParagraphOp::Set { .. } => {}
+                ParagraphOp::Style { id } => {
+                    unit.wrappers.retain(|w| !w.name.starts_with("style-"));
+                    let level = crate::styles::heading_level(id);
+                    // A list item cannot be a heading.
+                    if level.is_some() && unit.lines.iter().any(|l| l.list().is_some()) {
+                        return None;
+                    }
+                    for line in &mut unit.lines {
+                        if line.list().is_some() {
+                            continue;
+                        }
+                        line.marker = level.map(|level| "=".repeat(level.into()));
+                        if level.is_some() {
+                            line.content = line.content.replace(['\r', '\n'], " ");
+                        }
+                    }
+                    if level.is_none() && id != "normal" {
+                        unit.put_style(id);
+                    }
+                }
                 ParagraphOp::List { kind } if !remove => {
                     // With only a caret in a list, its whole level changes.
                     let level = unit

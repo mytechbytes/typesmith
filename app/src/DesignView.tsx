@@ -48,6 +48,11 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   useLayoutEffect(() => {
     if (locked) return;
     const field = input.current;
+    // Typing in the find bar or a dialog must not be taken away.
+    if (window.document.activeElement?.closest("[data-keeps-focus]")) {
+      field?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     field?.focus({ preventScroll: true });
     field?.scrollIntoView({ block: "nearest" });
     if (!field || composing) return;

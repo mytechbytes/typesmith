@@ -117,3 +117,41 @@ break before and formatting symbols, with the saved source inspected.
 - Wrappers that are rewritten are written compactly, whatever their earlier layout.
 - Line spacing is shown as a multiple of Typst's default.
 - Paragraph settings work in Design view only.
+
+## Slice 4: styles, find and replace
+
+- Styles: Normal, No Spacing, Title, Subtitle, Heading 1–6, Quote, Caption, Code and your own.
+- Modify a style to update everything that uses it, base one style on another, or make a new
+  style from the selection.
+- Enter at the end of a styled paragraph starts a Normal one.
+- Find, Replace and Replace All, with match case, whole word and regular expressions, and
+  Go to page. In Source view, Find opens the editor's own search.
+
+Definitions are Typst rules in a block marked `// styles:begin` and `// styles:end` at the
+top of each document, so a file renders the same on its own. A style is applied by wrapping
+the paragraph in `#style-name[…]`; headings keep their `=` markers. If the block is edited by
+hand, styles can still be applied but are not rewritten.
+
+### Checked
+
+Automated tests cover every built-in style applying and undoing, restyling, inheritance,
+making a style from a selection, hand-edited blocks, refusal of values that are not plain
+data, searching words but not code, and replacing as one undo step.
+
+In the running app: applying Title, modifying it, a new style from a selection, finding,
+stepping between matches and Replace All, with the saved source inspected.
+
+### Not yet checked in the running app
+
+- The style list itself, which the test tool cannot open; styles were applied from the menu.
+- Single Replace, the search options, Go to page and Find in Source view.
+- Basing a style on another from the dialog.
+
+### Limits
+
+- Styles apply to whole paragraphs. A list item cannot be a heading.
+- Character-only and linked styles are not included.
+- Normal changes text properties only; page and paragraph setup come with Phase 3.
+- Copy and paste does not carry a paragraph's style.
+- A match cannot span two paragraphs, and matches that cross code are skipped when replacing.
+- Find works on the words as written, not on text produced by code.

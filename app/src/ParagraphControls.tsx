@@ -1,5 +1,5 @@
 import {
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, IndentDecrease, IndentIncrease, List, ListOrdered, ListRestart,
+  AlignCenter, AlignJustify, AlignLeft, AlignRight, IndentDecrease, IndentIncrease, List, ListOrdered, ListPlus, ListRestart,
   Pilcrow, type LucideIcon,
 } from "lucide-react";
 import type { ParagraphOp, Styles } from "./api";
@@ -34,9 +34,7 @@ export function ParagraphControls({ styles, disabled, apply, symbols, command }:
         {button("Move list item out (Shift+Tab)", IndentDecrease, false, () => apply({ op: "level", by: -1 }))}
         {button("Move list item in (Tab)", IndentIncrease, false, () => apply({ op: "level", by: 1 }))}
         {button("Restart numbering at 1", ListRestart, false, () => apply({ op: "number", start: 1 }))}
-        <button disabled={disabled} title="Continue numbering from the list before" onClick={() => apply({ op: "number", start: null })}>
-          Continue
-        </button>
+        {button("Continue numbering from the list before", ListPlus, false, () => apply({ op: "number", start: null }))}
       </div>
       <div>
         {align("left", "Align left", AlignLeft)}

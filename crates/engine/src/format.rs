@@ -159,7 +159,7 @@ fn plain(style: &str, source: &str) -> Option<String> {
 
 /// The source for a value. `None` rejects anything that is not plain data, so
 /// that content from the clipboard can never become code.
-fn written(style: &str, value: &str) -> Option<String> {
+pub(crate) fn written(style: &str, value: &str) -> Option<String> {
     let number = |low: f64, high: f64| {
         let n: f64 = value.parse().ok()?;
         (low..=high).contains(&n).then_some(n)

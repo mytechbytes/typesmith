@@ -1,7 +1,7 @@
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
-import { search, searchKeymap } from "@codemirror/search";
+import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Annotation, EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
@@ -60,6 +60,13 @@ export function SourceView(props: Props) {
   latest.current = props;
   /** The offset last reported, so that it is not applied back to the editor. */
   const reported = useRef(-1);
+
+  // The menu's Find belongs to the editor while the source is shown.
+  useEffect(() => {
+    const find = () => view.current && openSearchPanel(view.current);
+    window.addEventListener("typesmith:find", find);
+    return () => window.removeEventListener("typesmith:find", find);
+  }, []);
 
   useEffect(() => {
     const normalized = latest.current.text.replaceAll("\r\n", "\n");

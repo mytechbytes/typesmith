@@ -49,6 +49,22 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &PredefinedMenuItem::copy(handle, None)?,
             &PredefinedMenuItem::paste(handle, None)?,
             &item("selectAll", "Select All", "CmdOrCtrl+A")?,
+            &line()?,
+            &item("find", "Find and Replace…", "CmdOrCtrl+F")?,
+        ],
+    )?;
+    let style = Submenu::with_items(
+        handle,
+        "Style",
+        true,
+        &[
+            &item("style:normal", "Normal", "CmdOrCtrl+Alt+0")?,
+            &item("style:heading-1", "Heading 1", "CmdOrCtrl+Alt+1")?,
+            &item("style:heading-2", "Heading 2", "CmdOrCtrl+Alt+2")?,
+            &item("style:heading-3", "Heading 3", "CmdOrCtrl+Alt+3")?,
+            &item("style:title", "Title", "")?,
+            &item("style:subtitle", "Subtitle", "")?,
+            &item("style:quote", "Quote", "")?,
         ],
     )?;
     let format = Submenu::with_items(
@@ -56,6 +72,8 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
         "Format",
         true,
         &[
+            &style,
+            &line()?,
             &item("format:bold", "Bold", "CmdOrCtrl+B")?,
             &item("format:italic", "Italic", "CmdOrCtrl+I")?,
             &item("format:underline", "Underline", "CmdOrCtrl+U")?,

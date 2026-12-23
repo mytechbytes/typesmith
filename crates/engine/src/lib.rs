@@ -2,15 +2,19 @@
 //! compiled for display and export, and visual edits are small patches to it.
 
 mod document;
+mod find;
 mod format;
 mod fragment;
 mod layout;
 mod paragraph;
 mod structure;
+mod styles;
 
-pub use document::{Document, Edit, EditError};
+pub use document::{Document, Edit, EditError, Replaced};
+pub use find::{Query, find};
 pub use format::{Case, FormatOp, Styles, styles_of};
 pub use fragment::{Block, BlockKind, Run, fragment};
 pub use layout::{Diagnostic, FontFamily, Glyph, Page, Renderer};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};
 pub use structure::{Heading, Properties, outline, properties};
+pub use styles::{StyleInfo, StyleOp, style_list};
