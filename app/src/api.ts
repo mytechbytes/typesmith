@@ -78,7 +78,30 @@ export interface Snapshot {
   recent: string[];
 }
 
+export interface Picture {
+  path: string;
+  width: string | null;
+  alt: string | null;
+  caption: string | null;
+  align: string | null;
+  inline: boolean;
+}
+
+/** A picture on a page, in points, and the source of its expression. */
+export interface PlacedPicture {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  from: number;
+  to: number;
+  picture: Picture;
+}
+
+export type PictureOp = { op: "change"; at: number; picture: Picture } | { op: "remove"; at: number };
+
 export interface Page {
+  pictures: PlacedPicture[];
   width: number;
   height: number;
   hash: string;

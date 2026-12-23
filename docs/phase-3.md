@@ -110,3 +110,41 @@ it starts. A block changed by hand is left alone.
 - Page Count shows the last page number of the document, so it is wrong in a section that comes
   before one that restarts numbering, and after a restart counts only from there.
 - Page borders are deferred.
+
+## Slice 3a: pictures
+
+Decisions: a picture sits in a line of text or as its own paragraph (no floating or placed
+pictures); inserting into an unsaved document saves it first; the property inspector comes next,
+as slice 3b.
+
+- Insert Picture and Insert Picture in Line, from the Format menu; Picture on the Insert tab. The
+  file is copied into `assets` beside the document. The same file is kept once, and a different
+  one with the same name gets a number. Save As to another folder copies the pictures along.
+- Click a picture to select it. Drag a corner to resize, within the page width; the size is kept
+  in centimetres and the proportions stay.
+- The picture bar switches between in a line and on its own line, aligns left, centre or right,
+  resets the size and removes. The ribbon's alignment buttons also act on a selected picture.
+
+The Studio edits a picture only when it can read the whole expression: `image` with `width` and
+`alt`, optionally inside `figure` with a caption, `align` or `box`. Anything else is shown but
+left to Source view.
+
+### Checked
+
+- Engine tests for insert, change, remove and Backspace, pictures in a line, captions, and
+  expressions the Studio should leave alone. A workspace test for copying and moving assets.
+- In the app: selecting, resizing by a corner, centring, removing from the bar, undo and the
+  saved source. The file chooser opens.
+
+### Not yet checked in the app
+
+- Choosing a file in the chooser, so inserting from start to finish, including into an unsaved
+  document.
+- Backspace and Delete on a selected picture, and pictures in a line or in a header.
+
+### Limits
+
+- No floating or placed pictures, so text does not wrap beside one.
+- Captions and alternative text can only be set in Source view until the inspector exists.
+- Pictures cannot be pasted or dropped onto the page.
+- Removing a picture leaves its file in `assets`.

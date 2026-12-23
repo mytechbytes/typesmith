@@ -10,6 +10,7 @@ use crate::fragment::{Block, fragment, to_source};
 use crate::header;
 use crate::layout::{PAGE_FORMATS, page_field, page_field_before};
 use crate::paragraph::{self, ParagraphOp, paragraph_styles};
+use crate::picture::{PictureOp, picture_before};
 use crate::section::{self, Section};
 use crate::styles::{self, Definition, StyleOp};
 
@@ -247,6 +248,11 @@ impl Document {
                     let start = at - length;
                     self.commit(start..*at, String::new(), *at, start, false);
                     return Ok(start);
+                }
+                if let Some(length) = picture_before(&self.text()[..*at]) {
+                    let start = at - length;
+                    let (cursor, _) = self.picture(&PictureOp::Remove { at: start })?;
+                    return Ok(cursor);
                 }
                 if let Some(result) = self.remove_break(*at) {
                     return result;
@@ -681,9 +687,26 @@ impl Document {
         Some(Ok(cursor))
     }
 
+    /// Replaces `range` with source the Studio wrote, if it still parses.
+    pub(crate) fn splice(
+        &mut self,
+        range: Range<usize>,
+        with: String,
+        cursor_before: usize,
+        cursor_after: usize,
+    ) -> Result<(), EditError> {
+        let mut candidate = self.source.clone();
+        candidate.edit(range.clone(), &with);
+        if broken(&candidate) && !broken(&self.source) {
+            return Err(EditError::Protected);
+        }
+        self.commit(range, with, cursor_before, cursor_after, false);
+        Ok(())
+    }
+
     /// Runs a command on a header or footer as if it were the whole document,
     /// so that nothing reaches outside its brackets.
-    fn within<T>(
+    pub(crate) fn within<T>(
         &mut self,
         region: Range<usize>,
         cursor_before: usize,

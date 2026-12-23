@@ -49,7 +49,7 @@ export const commands: Record<string, Command> = {
   pasteText: { label: "Paste Text", icon: ClipboardType, keys: "Mod+Shift+V", help: "Paste without formatting", needsDocument: doc },
   find: { label: "Find", icon: Search, keys: "Mod+F", help: "Find and replace", needsDocument: doc },
   table: { label: "Table", icon: Table, help: "Insert a table", later: 4 },
-  picture: { label: "Picture", icon: Image, help: "Insert a picture", later: 3 },
+  picture: { label: "Picture", icon: Image, help: "Insert a picture", needsDocument: doc },
   link: { label: "Link", icon: Link, help: "Insert a link", later: 3 },
   equation: { label: "Equation", icon: Sigma, help: "Insert an equation", later: 3 },
   pageSetup: { label: "Page Setup", icon: Ruler, help: "Paper, orientation and margins", needsDocument: doc },

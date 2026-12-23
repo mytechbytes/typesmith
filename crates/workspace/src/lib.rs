@@ -203,6 +203,14 @@ impl Workspace {
         let bytes = format!("{prefix}{}", tab.document.text()).into_bytes();
         write_safely(&path, &bytes)
             .map_err(|e| Error::Failed(format!("Could not save {}: {e}", path.display())))?;
+        // Pictures are found beside the document, so they move with it.
+        let old = tab.path.as_deref().and_then(Path::parent);
+        if let (Some(old), Some(new)) = (old, path.parent())
+            && old != new
+        {
+            copy_assets(tab.document.text(), old, new)
+                .map_err(|e| Error::Failed(format!("Could not copy the pictures: {e}")))?;
+        }
         self.remember(&path);
         let tab = self.tab_mut(id)?;
         tab.path = Some(path);
@@ -345,6 +353,54 @@ impl Workspace {
             });
         }
     }
+}
+
+/// The folder, beside a document, that its pictures are copied into.
+const ASSETS: &str = "assets";
+
+/// Copies a picture beside the document and returns the path to write in it.
+pub fn add_asset(folder: &Path, picture: &Path) -> io::Result<String> {
+    let bytes = fs::read(picture)?;
+    let part = |value: Option<&std::ffi::OsStr>| value.and_then(|v| v.to_str()).map(str::to_owned);
+    let stem = part(picture.file_stem()).unwrap_or_else(|| "picture".into());
+    let extension = part(picture.extension()).unwrap_or_default().to_lowercase();
+    fs::create_dir_all(folder.join(ASSETS))?;
+    // The same picture is kept once; a different one gets a number.
+    for number in 1.. {
+        let name = match number {
+            1 => format!("{stem}.{extension}"),
+            _ => format!("{stem}-{number}.{extension}"),
+        };
+        let target = folder.join(ASSETS).join(&name);
+        match fs::read(&target) {
+            Ok(existing) if existing == bytes => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => write_safely(&target, &bytes)?,
+            Err(e) => return Err(e),
+        }
+        return Ok(format!("{ASSETS}/{name}"));
+    }
+    unreachable!("a free name is always found")
+}
+
+/// Copies the pictures a document uses to a new folder. Files already there are
+/// left as they are.
+fn copy_assets(text: &str, from: &Path, to: &Path) -> io::Result<()> {
+    for part in text.split("\"assets/").skip(1) {
+        let Some(name) = part.split('"').next() else {
+            continue;
+        };
+        // Only files directly in the folder are ours.
+        if name.contains(['/', '\\']) || name == ".." {
+            continue;
+        }
+        let (source, target) = (from.join(ASSETS).join(name), to.join(ASSETS).join(name));
+        if source.is_file() && !target.exists() {
+            fs::create_dir_all(to.join(ASSETS))?;
+            fs::copy(source, target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes through a temporary file so a failed save keeps the old content.

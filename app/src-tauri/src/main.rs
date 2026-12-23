@@ -13,10 +13,10 @@ use tauri_plugin_dialog::{
 };
 use typesmith_engine::{
     Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp, Heading, Page, PageSetup,
-    ParagraphOp, Properties, Query, Region, Renderer, StyleInfo, StyleOp, Styles, find, outline,
-    paragraph_styles, properties, section_at, style_list, styles_of,
+    ParagraphOp, PictureOp, PlacedPicture, Properties, Query, Region, Renderer, StyleInfo, StyleOp,
+    Styles, find, outline, paragraph_styles, properties, section_at, style_list, styles_of,
 };
-use typesmith_workspace::{Error, Workspace, write_safely};
+use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
 
 /// The workspace and renderer are locked separately so that typing is not
 /// blocked while a page is being laid out.
@@ -640,6 +640,62 @@ struct PageUpdate {
     svg: Option<String>,
     glyphs: Vec<Glyph>,
     section: usize,
+    pictures: Vec<PlacedPicture>,
+}
+
+/// Asks for a picture, copies it beside the document and inserts it.
+#[tauri::command]
+async fn insert_picture(
+    handle: AppHandle,
+    id: u32,
+    at: usize,
+    inline: bool,
+) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    let folder = |app: &App| -> Result<Option<PathBuf>, String> {
+        let workspace = app.workspace.lock().unwrap();
+        let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+        Ok(tab.path().and_then(Path::parent).map(Path::to_owned))
+    };
+    // Pictures live beside the document, so it needs a folder first.
+    if folder(&app)?.is_none() && !save_tab(&handle, id, false)? {
+        return Ok(current(&app, Some(at)));
+    }
+    let Some(folder) = folder(&app)? else {
+        return Ok(current(&app, Some(at)));
+    };
+    let mut dialog =
+        files(&handle).add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "svg", "webp"]);
+    if let Some(home) = home(&handle) {
+        dialog = dialog.set_directory(home);
+    }
+    let Some(file) = dialog.blocking_pick_file() else {
+        return Ok(current(&app, Some(at)));
+    };
+    let picked = file.into_path().map_err(|e| e.to_string())?;
+    let path =
+        add_asset(&folder, &picked).map_err(|e| format!("Could not copy the picture: {e}"))?;
+    change_picture(&app, id, &PictureOp::Insert { at, path, inline })
+}
+
+fn change_picture(app: &App, id: u32, op: &PictureOp) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let done = tab
+        .document
+        .picture(op)
+        .map_err(|_| "That picture cannot be changed here. Use Source view.".to_owned());
+    let (from, to) = done?;
+    let mut next = snapshot(&workspace, Some(to));
+    if let Some(document) = &mut next.document {
+        document.anchor = Some(from);
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+fn picture(app: State<App>, id: u32, op: PictureOp) -> Result<Snapshot, String> {
+    change_picture(&app, id, &op)
 }
 
 #[tauri::command]
@@ -662,6 +718,7 @@ async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rend
         hash: page.hash,
         glyphs: page.glyphs,
         section: page.section,
+        pictures: page.pictures,
     };
     Ok(Rendered {
         pages: pages.map(|p| p.into_iter().map(update).collect()),
@@ -791,6 +848,8 @@ fn main() {
             history,
             set_properties,
             page_setup,
+            picture,
+            insert_picture,
             header,
             set_page_setup,
             render,

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
@@ -10,6 +10,8 @@ import { FontControls, stepSize } from "./FontControls";
 import { StyleControls } from "./StyleControls";
 import { PageSetupDialog } from "./PageSetupDialog";
 import { HeaderBar } from "./HeaderBar";
+import { PictureBar } from "./PictureBar";
+import { withPictures } from "./pictures";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
 import { caretAt, hit } from "./caret";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
@@ -64,7 +66,7 @@ export function App() {
 
   const id = document?.id ?? 0;
   const source = useMemo(() => new TextEncoder().encode(document?.text), [document?.text]);
-  const laid = rendered.id === id ? rendered.pages : [];
+  const laid = useMemo(() => (rendered.id === id ? withPictures(rendered.pages) : []), [rendered, id]);
   const headers = document?.headers ?? NO_HEADERS;
   /** The page a header or footer was opened on. */
   const [sheet, setSheet] = useState(0);
@@ -293,6 +295,10 @@ export function App() {
   const arrange = useCallback(
     (op: ParagraphOp) => {
       if (current.current.view !== "design") return setNotice("Paragraph settings work in Design view.");
+      const found = chosen.current;
+      if (found && !found.picture.inline && op.op === "set" && op.style === "align" && op.value !== "justify") {
+        return void onDocument("picture", { op: { op: "change", at: found.from, picture: { ...found.picture, align: op.value } } });
+      }
       // Read when the command runs, so that earlier typing is included.
       run(async () => {
         const target = open.current;
@@ -338,6 +344,34 @@ export function App() {
   );
 
   caretPage.current = pages.length ? caretAt(pages, source, cursor).page : 0;
+  /** The picture that is selected, if the selection is exactly one. */
+  const picture =
+    anchor === null
+      ? undefined
+      : pages
+          .flatMap((p) => p.pictures)
+          .find((p) => p.from === Math.min(anchor, cursor) && p.to === Math.max(anchor, cursor));
+  const chosen = useRef(picture);
+  chosen.current = picture;
+
+  const changePicture = useCallback(
+    (op: PictureOp) => onDocument("picture", { op }),
+    [onDocument],
+  );
+
+  const insertPicture = useCallback(
+    (inline: boolean) => {
+      if (current.current.view !== "design") return setNotice("Pictures can be inserted in Design view.");
+      run(async () => {
+        const target = open.current;
+        if (!target) return;
+        const at = cursors.current.get(target.id)!;
+        return invoke<Snapshot>("insert_picture", { id: target.id, at, inline });
+      });
+    },
+    [run],
+  );
+
   /** The latest layout, for callbacks that outlive a render. */
   const layouts = useRef(laid);
   layouts.current = laid;
@@ -416,6 +450,8 @@ export function App() {
       }
       const actions: Record<string, () => void> = {
         // The system commands act on whichever editor has the keyboard.
+        picture: () => insertPicture(false),
+        pictureInline: () => insertPicture(true),
         pageSetup: () => void showPageSetup(),
         columns: () => void showPageSetup(),
         breaks: () => {
@@ -504,7 +540,7 @@ export function App() {
       } else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, edit, enter, number, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
+    [call, onDocument, edit, enter, number, insertPicture, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
   );
 
   useEffect(() => {
@@ -658,6 +694,14 @@ export function App() {
         />
       )}
 
+      {picture && view === "design" && (
+        <PictureBar
+          picture={picture.picture}
+          change={(next) => changePicture({ op: "change", at: picture.from, picture: next })}
+          remove={() => changePicture({ op: "remove", at: picture.from })}
+        />
+      )}
+
       {region && document && (
         <HeaderBar
           region={region}
@@ -721,6 +765,10 @@ export function App() {
             band={region && laid[editing] ? { page: editing, ...band(laid[editing], headers, kindOf(region)) } : null}
             doubleClick={doubleClick}
             leave={region ? () => leave() : null}
+            picture={picture}
+            resize={(width) =>
+              picture && changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, width } })
+            }
           />
         ) : (
           <SourceView

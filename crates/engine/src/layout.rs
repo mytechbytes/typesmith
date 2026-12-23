@@ -1,3 +1,4 @@
+use crate::picture::{self, Picture};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
@@ -29,6 +30,18 @@ pub struct Glyph {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PlacedPicture {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The source of its expression.
+    pub from: usize,
+    pub to: usize,
+    pub picture: Picture,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Page {
     pub width: f64,
     pub height: f64,
@@ -38,6 +51,7 @@ pub struct Page {
     pub glyphs: Vec<Glyph>,
     /// Which section the page belongs to, counting from zero.
     pub section: usize,
+    pub pictures: Vec<PlacedPicture>,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,12 +173,15 @@ impl Renderer {
                     svg.hash(&mut hasher);
                     let mut glyphs = Vec::new();
                     self.collect(&page.frame, Transform::identity(), &mut glyphs);
+                    let mut pictures = Vec::new();
+                    self.collect_pictures(&page.frame, Transform::identity(), &mut pictures);
                     Page {
                         width: page.frame.width().to_pt(),
                         height: page.frame.height().to_pt(),
                         hash: format!("{:016x}", hasher.finish()),
                         svg,
                         glyphs,
+                        pictures,
                         section: starts.iter().filter(|s| **s <= number).count(),
                     }
                 })
@@ -234,6 +251,37 @@ impl Renderer {
                     self.collect(&group.frame, local.pre_concat(group.transform), out)
                 }
                 FrameItem::Text(text) => self.collect_text(text, local, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_pictures(&self, frame: &Frame, transform: Transform, out: &mut Vec<PlacedPicture>) {
+        for (position, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(position.x, position.y));
+            match item {
+                FrameItem::Group(group) => {
+                    self.collect_pictures(&group.frame, local.pre_concat(group.transform), out)
+                }
+                FrameItem::Image(_, size, span) => {
+                    let Some(node) = self.main.find(*span) else {
+                        continue;
+                    };
+                    let Some((range, picture)) = picture::expression(&node, self.main.text())
+                    else {
+                        continue;
+                    };
+                    let origin = Point::zero().transform(local);
+                    out.push(PlacedPicture {
+                        x: origin.x.to_pt(),
+                        y: origin.y.to_pt(),
+                        width: size.x.to_pt(),
+                        height: size.y.to_pt(),
+                        from: range.start,
+                        to: range.end,
+                        picture,
+                    });
+                }
                 _ => {}
             }
         }

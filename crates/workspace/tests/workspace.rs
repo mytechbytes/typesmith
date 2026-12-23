@@ -115,3 +115,34 @@ fn unsaved_work_survives_a_crash_until_it_is_saved_or_discarded() {
     restored.close(second).unwrap();
     assert!(Workspace::new(Some(data)).tabs().is_empty());
 }
+
+#[test]
+fn pictures_are_copied_beside_the_document_and_move_with_it() {
+    let root = std::env::temp_dir().join(format!("typesmith-assets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (source, first, second) = (root.join("source"), root.join("first"), root.join("second"));
+    for folder in [&source, &first, &second] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(source.join("Logo.PNG"), b"one").unwrap();
+    let add = |folder: &std::path::Path| {
+        typesmith_workspace::add_asset(folder, &source.join("Logo.PNG")).unwrap()
+    };
+    assert_eq!(add(&first), "assets/Logo.png");
+    assert_eq!(add(&first), "assets/Logo.png");
+    std::fs::write(source.join("Logo.PNG"), b"two").unwrap();
+    assert_eq!(add(&first), "assets/Logo-2.png");
+
+    std::fs::write(first.join("a.typ"), "#image(\"assets/Logo-2.png\")").unwrap();
+    let mut workspace = typesmith_workspace::Workspace::new(Some(root.join("data")));
+    workspace.open(&first.join("a.typ")).unwrap();
+    let id = workspace.active().unwrap();
+    workspace
+        .save(id, Some(&second.join("b.typ")), false)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(second.join("assets/Logo-2.png")).unwrap(),
+        b"two"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}

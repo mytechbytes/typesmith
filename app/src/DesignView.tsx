@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from "react";
-import type { Edit, Page } from "./api";
+import type { Edit, Page, PlacedPicture } from "./api";
 import { caretAt, hit, move, type Direction } from "./caret";
 import { fromHtml, toHtml, toText, type Block } from "./clipboard";
+import { centimetres, dragged, pictureAt, selectable } from "./pictures";
 import { boxes, everything, marks, paragraphAt, wordAt, wordMove, type Range } from "./selection";
 
 /** Screen pixels per Typst point at 100% zoom. */
@@ -38,9 +39,14 @@ interface Props {
   doubleClick: (page: number, x: number, y: number) => boolean;
   /** Set while a header or footer is being edited. */
   leave: (() => void) | null;
+  /** The source of the selected picture. */
+  picture: PlacedPicture | undefined;
+  resize: (width: string) => void;
 }
 
-export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave }: Props) {
+export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize }: Props) {
+  /** The width a picture is being dragged to, in points. */
+  const [sizing, setSizing] = useState<number | null>(null);
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const dragging = useRef(false);
@@ -50,6 +56,17 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const scale = (SCALE * zoom) / 100;
   const selected =
     anchor === null || anchor === cursor ? null : { from: Math.min(anchor, cursor), to: Math.max(anchor, cursor) };
+
+  // A bar opening or closing above the pages must not move them under the pointer.
+  const area = useRef<HTMLElement>(null);
+  const top = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const element = area.current;
+    if (!element) return;
+    const now = element.getBoundingClientRect().top;
+    if (top.current !== null && now !== top.current) element.scrollTop += now - top.current;
+    top.current = now;
+  });
 
   useLayoutEffect(() => {
     if (locked) return;
@@ -87,8 +104,11 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   }, []);
 
   /** Replaces the selection, or inserts at the caret. */
-  const type = (text: string) =>
+  const type = (text: string) => {
+    // Typing with a picture selected goes after it, not over it.
+    if (picture) return edit(() => ({ kind: "insert", at: picture.to, text }));
     edit((at, range) => (range ? { kind: "replace", ...range, text } : { kind: "insert", at, text }));
+  };
 
   const commit = () => {
     const text = input.current!.value;
@@ -114,6 +134,12 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     const mac = navigator.platform.startsWith("Mac");
     const word = mac ? altKey : ctrlKey;
     const line = mac && metaKey;
+
+    if (picture && !metaKey && !ctrlKey && ["Backspace", "Delete", "Enter"].includes(key)) {
+      event.preventDefault();
+      edit(() => ({ kind: key === "Enter" ? "paragraph" : "backspace", at: picture.to }));
+      return;
+    }
 
     if (key.toLowerCase() === "v" && shiftKey && (metaKey || ctrlKey)) {
       event.preventDefault();
@@ -189,8 +215,11 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
       const box = event.currentTarget.getBoundingClientRect();
       if (doubleClick(index, (event.clientX - box.left) / scale, (event.clientY - box.top) / scale)) return;
     }
-    const offset = at(event.currentTarget, event, index);
+    const box = event.currentTarget.getBoundingClientRect();
+    const found = pictureAt(pages[index], (event.clientX - box.left) / scale, (event.clientY - box.top) / scale);
     input.current?.focus({ preventScroll: true });
+    if (found) return select(found.from, found.to);
+    const offset = at(event.currentTarget, event, index);
     if (offset === null) return;
     const range =
       event.detail === 2 ? wordAt(pages, source, offset) : event.detail >= 3 ? paragraphAt(pages, source, offset) : null;
@@ -207,8 +236,25 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     if (offset !== null && offset !== cursor) goTo(offset, true);
   };
 
+  /** Follows a corner drag, and keeps the size where it is let go. */
+  const startResize = (event: MouseEvent, found: PlacedPicture, direction: 1 | -1, max: number) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const start = event.clientX;
+    const width = (e: globalThis.MouseEvent) => dragged(found.width, ((e.clientX - start) * direction) / scale, max);
+    const follow = (e: globalThis.MouseEvent) => setSizing(width(e));
+    const finish = (e: globalThis.MouseEvent) => {
+      window.removeEventListener("mousemove", follow);
+      window.removeEventListener("mouseup", finish);
+      setSizing(null);
+      if (e.clientX !== start) resize(centimetres(width(e)));
+    };
+    window.addEventListener("mousemove", follow);
+    window.addEventListener("mouseup", finish);
+  };
+
   return (
-    <main className="design">
+    <main className="design" ref={area}>
       {locked && <p className="notice">The page shows the last version without errors. Fix the errors in Source view to edit here.</p>}
       {pages.map((page, index) => (
         <div
@@ -223,7 +269,35 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
             <span className="band" style={{ top: band.top * scale, height: band.height * scale }} />
           )}
           {!locked &&
+            picture &&
+            selectable(page)
+              .filter((p) => p.from === picture.from)
+              .map((found) => {
+                const width = sizing ?? found.width;
+                return (
+                  <span
+                    key={found.from}
+                    className="picture-frame"
+                    style={{
+                      left: found.x * scale,
+                      top: found.y * scale,
+                      width: width * scale,
+                      height: ((found.height * width) / found.width) * scale,
+                    }}
+                  >
+                    {(["nw", "ne", "sw", "se"] as const).map((corner) => (
+                      <span
+                        key={corner}
+                        className={`handle ${corner}`}
+                        onMouseDown={(event) => startResize(event, found, corner.endsWith("e") ? 1 : -1, page.width)}
+                      />
+                    ))}
+                  </span>
+                );
+              })}
+          {!locked &&
             selected &&
+            !picture &&
             boxes(page, selected).map((box) => (
               <span
                 key={`${box.x}:${box.y}`}
@@ -246,7 +320,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
             <textarea
               ref={input}
               aria-label="Document text"
-              className={composing ? "caret composing" : "caret"}
+              className={picture ? "caret away" : composing ? "caret composing" : "caret"}
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"

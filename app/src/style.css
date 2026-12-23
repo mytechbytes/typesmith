@@ -48,6 +48,8 @@ main { flex: 1; min-width: 0; overflow: auto; }
 }
 /* While an input method composes, the pending text is shown at the caret. */
 .caret.composing { width: 16em; background: #fff; color: #000; caret-color: #000; text-decoration: underline; animation: none; }
+/* A selected picture shows its frame instead. */
+.caret.away { opacity: 0; animation: none; pointer-events: none; }
 @keyframes blink { 50% { opacity: 0; } }
 
 .source { flex: 1; min-width: 0; overflow: hidden; background: var(--panel); }
@@ -120,6 +122,12 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .dialog { display: flex; flex-direction: column; gap: 8px; min-width: 280px; max-height: 90vh; overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .page .band { position: absolute; inset-inline: 0; border-block: 1px dashed #1a5fd0; pointer-events: none; }
 .header-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.picture-frame { position: absolute; outline: 1.5px solid #1a5fd0; pointer-events: none; }
+.picture-frame .handle { position: absolute; z-index: 1; width: 10px; height: 10px; background: white; border: 1.5px solid #1a5fd0; pointer-events: auto; }
+.handle.nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.handle.ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.handle.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.handle.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
 .dialog h2 { margin: 0; font-size: 15px; }
 .dialog h3 { margin: 4px 0 0; font-size: 13px; }
 .dialog input[type="color"] { width: 48px; margin-left: auto; }
