@@ -1,5 +1,7 @@
 import { PackageBar } from "./PackageBar";
 import { TemplateDialog } from "./TemplateDialog";
+import { CodePanel } from "./CodePanel";
+import type { CodeItem } from "./script";
 import { TemplateSettings } from "./TemplateSettings";
 import type { Settings } from "./settings";
 import { invoke } from "@tauri-apps/api/core";
@@ -919,6 +921,35 @@ export function App() {
     // A download makes the template's settings readable.
   }, [document?.id, document?.text, downloading]);
 
+  const [codeItems, setCodeItems] = useState<CodeItem[]>([]);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setCodeItems([]);
+    let latest = true;
+    void invoke<CodeItem[]>("code_items", { id }).then((found) => latest && setCodeItems(found));
+    return () => {
+      latest = false;
+    };
+  }, [document?.id, document?.text]);
+
+  /** Resolves to false when refused. */
+  const script = (op: object) =>
+    new Promise<boolean>((resolve) =>
+      run(async () => {
+        const target = open.current;
+        if (!target) return resolve(false);
+        const cursor = cursors.current.get(target.id)!;
+        try {
+          const next = await invoke<Snapshot>("script", { id: target.id, op, cursor });
+          resolve(true);
+          return next;
+        } catch (error) {
+          resolve(false);
+          throw error;
+        }
+      }),
+    );
+
   const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
   const [dataRevision, setDataRevision] = useState(0);
   useEffect(() => {
@@ -972,6 +1003,20 @@ export function App() {
         reload={refreshData}
         loadSchema={() => changeData("load_schema")}
         setup={(next) => onDocument("data_field", { op: { op: "setup", at: cursor, setup: next } })}
+      />
+    ),
+    code: (
+      <CodePanel
+        key={document?.id}
+        items={codeItems}
+        change={(at, code) => script({ op: "change", at, code })}
+        setField={(at, name, value) => void script({ op: "field", at, name, value })}
+        insert={(code) => script({ op: "insert", code })}
+        go={(at) => {
+          setView("source");
+          goTo(at);
+        }}
+        disabled={!document}
       />
     ),
     structure: <Structure document={document} go={goTo} />,

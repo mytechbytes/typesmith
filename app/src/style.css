@@ -182,3 +182,11 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .template-settings details:not([open]) { display: block; }
 .template-settings fieldset { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .inspector .template-settings label > select { flex: 1; min-width: 0; }
+.code-panel { display: flex; flex-direction: column; gap: 8px; }
+.code-panel label { display: flex; align-items: center; gap: 6px; }
+.code-panel label > input, .code-panel label > select { flex: 1; min-width: 0; }
+.code-panel section { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.code-panel .code-title { display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 2px 0; border: 0; background: none; overflow: hidden; }
+.code-panel code { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.code-panel textarea { font: 11px ui-monospace, monospace; resize: vertical; }
+.code-panel .code-buttons { display: flex; gap: 6px; }

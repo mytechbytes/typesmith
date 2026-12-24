@@ -480,6 +480,11 @@ impl Document {
     }
 }
 
+/// The lines holding the data functions.
+pub(crate) fn block_range(text: &str) -> Option<std::ops::Range<usize>> {
+    definition(text).map(|(range, _)| range)
+}
+
 /// What is wrong with the data, given the parameters and a JSON Schema.
 /// References in the schema to other places are never fetched.
 pub fn data_problems(setup: Option<&DataSetup>, data: &str, schema: Option<&str>) -> Vec<String> {

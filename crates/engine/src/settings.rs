@@ -249,7 +249,7 @@ fn words(block: ast::ContentBlock) -> Option<String> {
 }
 
 /// How a written value is edited, and what it holds.
-fn written(expr: ast::Expr) -> (SettingKind, String) {
+pub(crate) fn written(expr: ast::Expr) -> (SettingKind, String) {
     let code = || expr.to_untyped().full_text().to_string();
     match expr {
         ast::Expr::Str(s) => (SettingKind::Text, s.get().to_string()),
@@ -389,7 +389,7 @@ fn number(value: &str) -> bool {
 }
 
 /// `value` as Typst code.
-fn literal(kind: SettingKind, value: &str) -> Option<String> {
+pub(crate) fn literal(kind: SettingKind, value: &str) -> Option<String> {
     match kind {
         SettingKind::Text => Some(quoted(value)),
         SettingKind::Bool => matches!(value, "true" | "false").then(|| value.to_owned()),

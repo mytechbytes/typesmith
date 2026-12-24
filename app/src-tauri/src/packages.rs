@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
-use typesmith_engine::{Packages, Settings, Template};
+use typesmith_engine::{CodeItem, Packages, Settings, Template};
 
 use crate::{App, Snapshot, current, data, files, home, snapshot};
 
@@ -98,5 +98,41 @@ pub fn set_setting(
         .document
         .set_setting(&path, value.as_deref(), cursor, &Packages::default())
         .map_err(|_| "That value does not suit this setting.")?;
+    Ok(snapshot(&workspace, Some(cursor)))
+}
+
+#[tauri::command]
+pub fn code_items(app: State<App>, id: u32) -> Result<Vec<CodeItem>, String> {
+    Ok(typesmith_engine::code_items(&contents(&app, id)?.0))
+}
+
+/// A change made from the Code panel.
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum ScriptOp {
+    Change {
+        at: usize,
+        code: String,
+    },
+    Field {
+        at: usize,
+        name: String,
+        value: String,
+    },
+    Insert {
+        code: String,
+    },
+}
+
+#[tauri::command]
+pub fn script(app: State<App>, id: u32, op: ScriptOp, cursor: usize) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
+    let cursor = match &op {
+        ScriptOp::Change { at, code } => document.change_code(*at, code, cursor),
+        ScriptOp::Field { at, name, value } => document.set_code_field(*at, name, value, cursor),
+        ScriptOp::Insert { code } => document.insert_code(cursor, code),
+    }
+    .map_err(|_| "That code is not complete, or cannot go here.")?;
     Ok(snapshot(&workspace, Some(cursor)))
 }

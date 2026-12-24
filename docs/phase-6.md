@@ -92,3 +92,31 @@ unused setting, undoing it, saving and compiling with the command line tool.
 
 Not yet tried in the app: `basic-report`, a yes or no setting, picking a date
 and a value the template refuses.
+
+## Part 4
+
+A Code panel (View or Window, then Code) lists the document's imports, set and
+show rules, variables, functions, and calls of counters, state, queries,
+context, metadata and the document's own functions. A simple value, such as a
+size in a set rule or a variable's text, is a box; anything can also be edited
+as code or removed. Clicking an entry shows it in Source view. New code is
+inserted from a short list of examples or a blank one; rules, variables and
+imports go on their own line before the caret's paragraph. Code that does not
+parse is refused and stays in the box.
+
+Limits: the check is of syntax only, so code that parses but fails is reported
+as a problem like any other. Show rules are edited as code. Plain uses of a
+variable are not listed. Removing a variable or function does not remove its
+uses.
+
+Choosing a package's version and previewing a template (§14) are deferred.
+
+### Checked
+
+Automated tests of what is listed, changing and removing entries, refusing
+incomplete code, and that every example goes in and lays out. In the running
+app: changing a text size and a variable, inserting the current page number,
+refusing incomplete code, removing an entry and saving.
+
+Not yet tried in the app: imports, functions, yes or no and date values, the
+blank example, and the panel on a large document.

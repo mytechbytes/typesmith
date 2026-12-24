@@ -50,6 +50,9 @@ Each phase ends with a demonstration in the real application. Size is relative e
 | 7 | References, review and output | Contents, footnotes, citations, comments, tracked changes, proofing, reading views, export formats, print (§5.5–5.7, §5.9, §16 except password, signature and batch) | A reviewed report exports with no review data in the PDF | L |
 | 8 | Server MVP | Publish from Studio, immutable versions, API keys, sync render, durable jobs, SQLite WAL, local and S3 storage, Docker (§17.1–17.4) | Publish, roll back and render from a clean install. The server PDF matches Studio. No accepted job is lost on restart | L |
 
+Deferred from Phase 6 (§14): choosing a package's version from the app, and
+previewing a template before creating a document from it.
+
 ### Version 1 and later
 
 | # | Phase | Main deliverables | Done when | Size |

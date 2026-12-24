@@ -40,6 +40,7 @@ export const commands: Record<string, Command> = {
   "panel:diagnostics": { label: "Diagnostics", icon: SpellCheck, help: "Show or hide Diagnostics" },
   "panel:properties": { label: "Properties", icon: Settings2, help: "Show or hide Properties" },
   "panel:data": { label: "Data", icon: Braces, help: "Show or hide sample data and fields" },
+  "panel:code": { label: "Code", icon: Braces, help: "Show or hide the document's rules, variables and code" },
   resetLayout: { label: "Reset Layout", icon: RotateCcw, help: "Restore the default panels" },
 
   print: { label: "Print", icon: Printer, help: "Print the document", later: 7 },
@@ -124,9 +125,10 @@ export const ribbon: Record<string, Group[]> = {
   View: [
     { name: "Views", items: ["design", "source"] },
     { name: "Appearance", items: ["ribbon", "theme"] },
+    { name: "Code", items: ["panel:code"] },
   ],
   Window: [
-    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties", "panel:data"] },
+    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties", "panel:data", "panel:code"] },
     { name: "Layout", items: ["resetLayout"] },
   ],
   Help: [{ name: "Help", items: ["help"] }],
