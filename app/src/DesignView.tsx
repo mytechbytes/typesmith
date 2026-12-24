@@ -54,11 +54,15 @@ interface Props {
   copyCells: (at: number, to: number) => Promise<TableClip | null>;
   /** The Paste command of the right-click menu. */
   pasteMenu: () => void;
+  /** Words with review comments on them. */
+  commented: { id: number; from: number; to: number }[];
+  activeComment: number | null;
+  openComment: (id: number) => void;
   /** A column or row border was dragged. */
   resizeTable: (op: TableOp) => void;
 }
 
-export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize, cellKey, changeTable, resizeTable, percent, copyCells, pasteMenu }: Props) {
+export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize, cellKey, changeTable, resizeTable, percent, copyCells, pasteMenu, commented, activeComment, openComment }: Props) {
   /** How far a corner is being dragged, in points. */
   const [sizing, setSizing] = useState<{ dx: number; dy: number } | null>(null);
   const [composing, setComposing] = useState(false);
@@ -526,6 +530,22 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     window.addEventListener("mouseup", finish);
   };
 
+  /** Where a comment shows on a page: its words, or a tick at its spot. */
+  const commentBoxes = (index: number, { from, to }: Range) => {
+    if (from < to) return boxes(pages[index], { from, to });
+    const spot = caretAt(pages, source, from);
+    return spot.page === index ? [{ x: spot.x - 1.5, y: spot.y - spot.size * 0.85, width: 3, height: spot.size * 1.15 }] : [];
+  };
+  const clicked = (event: MouseEvent, index: number) => {
+    const page = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - page.left) / scale;
+    const y = (event.clientY - page.top) / scale;
+    const found = commented.find((c) =>
+      commentBoxes(index, c).some((b) => x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height),
+    );
+    if (found) openComment(found.id);
+  };
+
   /** The frame around the selection, following a drag. */
   const framed = (found: Placed, max: number) => {
     if (!sizing) return found;
@@ -548,6 +568,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
           className="page"
           style={{ width: page.width * scale, height: page.height * scale }}
           onMouseDown={(event) => mouseDown(event, index)}
+          onClick={(event) => clicked(event, index)}
           onMouseMove={(event) => mouseMove(event, index)}
           onContextMenu={(event) => contextMenu(event, index)}
         >
@@ -602,6 +623,16 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
               style={shift.x < 0 ? { top: (shift.y + shift.dy) * scale } : { left: (shift.x + shift.dx) * scale }}
             />
           )}
+          {!locked &&
+            commented.flatMap((c) =>
+              commentBoxes(index, c).map((box) => (
+                <span
+                  key={`comment ${c.id} ${box.x}:${box.y}`}
+                  className={c.id === activeComment ? "commented active" : "commented"}
+                  style={{ left: box.x * scale, top: box.y * scale, width: box.width * scale, height: box.height * scale }}
+                />
+              )),
+            )}
           {!locked &&
             selected &&
             !marked &&

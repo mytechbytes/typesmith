@@ -2,7 +2,7 @@ import {
   Braces,
   Hash, PanelBottom, SeparatorHorizontal,
   BookMarked, PanelLeft, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
-  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
+  Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, MessagesSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, Omega, Smile, Tag, SquareCheck, CircleDot, Gauge, Dot, Star, SquareDashed, CreditCard, Circle, CircleDashed, Slash, SunMoon, Table, TableOfContents, Undo2, X,
   type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, LayoutTemplate
 } from "lucide-react";
@@ -88,7 +88,9 @@ export const commands: Record<string, Command> = {
   endnote: { label: "Endnote", icon: BookOpen, help: "Insert a note listed at the end", needsDocument: doc },
   "panel:sources": { label: "Citations", icon: BookMarked, help: "Sources and citations" },
   "panel:references": { label: "Manage", icon: PanelLeft, help: "Show or hide contents and notes" },
-  comment: { label: "Comment", icon: MessageSquare, help: "Comment on the selection", later: 7 },
+  comment: { label: "Comment", icon: MessageSquare, help: "Comment on the selection", needsDocument: doc },
+  "panel:comments": { label: "All Comments", icon: MessagesSquare, help: "Read, answer and resolve comments" },
+  cleanCopy: { label: "Clean Copy", icon: FileDown, help: "Save a copy without comments", needsDocument: doc },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
 };
 
@@ -124,7 +126,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Page", items: ["pageSetup", "columns", "breaks", "sectionBreak"] },
   ],
   References: [{ name: "References", items: ["contents", "footnote", "endnote", "panel:references", "panel:sources"] }],
-  Review: [{ name: "Review", items: ["comment"] }],
+  Review: [{ name: "Comments", items: ["comment", "panel:comments", "cleanCopy"] }],
   View: [
     { name: "Views", items: ["design", "source"] },
     { name: "Appearance", items: ["ribbon", "theme"] },

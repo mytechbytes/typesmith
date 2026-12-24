@@ -5,6 +5,7 @@ use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::code;
+use crate::comment;
 use crate::data;
 use crate::find::{Query, search};
 use crate::format::{FormatOp, Styles, format, styles_of};
@@ -225,6 +226,20 @@ impl Document {
 
     /// Applies a visual edit and returns the new cursor offset.
     pub fn apply(&mut self, edit: &Edit) -> Result<usize, EditError> {
+        // A comment's marker is stepped over, never deleted a character at a time.
+        match edit {
+            Edit::Backspace { at } => {
+                if let Some(start) = comment::marker_before(self.text(), *at) {
+                    return self.apply(&Edit::Backspace { at: start });
+                }
+            }
+            Edit::Delete { at } => {
+                if let Some(end) = comment::marker_after(self.text(), *at) {
+                    return self.apply(&Edit::Delete { at: end });
+                }
+            }
+            _ => {}
+        }
         let (from, to) = edit.range();
         if table::splits(self.text(), from, to) {
             return Err(EditError::Protected);
@@ -632,7 +647,7 @@ impl Document {
     }
 
     /// The end of the heading or list marker that starts at `at`.
-    fn marker_after(&self, at: usize) -> Option<usize> {
+    pub(crate) fn marker_after(&self, at: usize) -> Option<usize> {
         let root = LinkedNode::new(self.source.root());
         markers(&root)
             .into_iter()
@@ -765,6 +780,32 @@ impl Document {
         let mut candidate = self.source.clone();
         candidate.edit(range.clone(), &with);
         if broken(&candidate) && !broken(&self.source) {
+            return Err(EditError::Protected);
+        }
+        self.commit(range, with, cursor_before, cursor_after, false);
+        Ok(())
+    }
+
+    /// Writes comment markers into `range`, which is refused unless they read
+    /// as comments and the rest of the source means what it did.
+    pub(crate) fn insert_markers(
+        &mut self,
+        range: Range<usize>,
+        with: String,
+        cursor_before: usize,
+        cursor_after: usize,
+    ) -> Result<(), EditError> {
+        let mut candidate = self.source.clone();
+        candidate.edit(range.clone(), &with);
+        let code = |source: &Source| -> Vec<_> {
+            protected(source)
+                .into_iter()
+                .filter(|l| l.0 != SyntaxKind::BlockComment)
+                .map(|l| (l.0, l.1))
+                .collect()
+        };
+        let added = comments(&candidate).len() == comments(&self.source).len() + 2;
+        if !added || code(&candidate) != code(&self.source) || broken(&candidate) {
             return Err(EditError::Protected);
         }
         self.commit(range, with, cursor_before, cursor_after, false);
@@ -1193,7 +1234,14 @@ fn last_unit(before: &str) -> usize {
 /// Escapes typed text so that Typst shows it literally.
 pub(crate) fn escape(before: &str, text: &str, after: &str) -> String {
     let mut out = String::new();
-    let line = before.rsplit('\n').next().unwrap_or("");
+    let mut line = before.rsplit('\n').next().unwrap_or("");
+    while let Some(rest) = line
+        .trim_start()
+        .strip_prefix("/*comment:")
+        .or_else(|| line.trim_start().strip_prefix("/*end:"))
+    {
+        line = rest.split_once("*/").map_or("", |(_, after)| after);
+    }
     // Markup inside `[` also starts a line.
     let opens = line.ends_with('[') && !line.ends_with("\\[");
     let mut line = if opens {

@@ -3,6 +3,8 @@ import { TemplateDialog } from "./TemplateDialog";
 import { CodePanel } from "./CodePanel";
 import { ReferencesPanel } from "./ReferencesPanel";
 import { SourcesPanel } from "./SourcesPanel";
+import { CommentsPanel } from "./CommentsPanel";
+import { today, type Comment } from "./comments";
 import { NO_SOURCES, type SourcesInfo } from "./sources";
 import { NONE, captionAt, type Contents, type References } from "./references";
 import type { CodeItem } from "./script";
@@ -61,6 +63,9 @@ export function App() {
   const [styles, setStyles] = useState<Styles>({});
   const [paragraph, setParagraph] = useState<Styles>({});
   const [symbols, setSymbols] = useState(false);
+  const [author, setAuthor] = useState(() => stored("author", ""));
+  const [activeComment, setActiveComment] = useState<number | null>(null);
+  const [newComment, setNewComment] = useState(0);
   const [styleList, setStyleList] = useState<StyleInfo[]>([]);
   const [finding, setFinding] = useState(false);
   const [setup, setSetup] = useState<{ section: number; setup: PageSetup } | null>(null);
@@ -769,6 +774,12 @@ export function App() {
         save: () => onDocument("save", { choose: false }),
         saveAs: () => onDocument("save", { choose: true }),
         saveAll: () => call("save_all"),
+        comment: () => {
+          panel("comments", true);
+          setNewComment((n) => n + 1);
+        },
+        cleanCopy: () =>
+          run(async () => (open.current ? void (await invoke("save_clean_copy", { id: open.current.id })) : undefined)),
         exportPdf: () => run(async () => (open.current ? invoke("export_pdf", { id: open.current.id }) : undefined)),
         close: () => onDocument("close", { which: "one" }),
         closeOthers: () => onDocument("close", { which: "others" }),
@@ -1029,6 +1040,29 @@ export function App() {
       return invoke<Snapshot>("cite", { id: target.id, op: make(cursor), cursor });
     });
 
+  const [comments, setComments] = useState<Comment[]>([]);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setComments([]);
+    let latest = true;
+    void invoke<Comment[]>("comments_list", { id }).then((now) => latest && setComments(now));
+    return () => {
+      latest = false;
+    };
+  }, [document?.id, document?.text]);
+  useEffect(() => localStorage.setItem("author", author), [author]);
+  /** `make` is given the selection or caret, after any typing still on its way. */
+  const comment = (make: (from: number, to: number) => object) =>
+    run(async () => {
+      const target = open.current;
+      if (!target) return;
+      const cursor = cursors.current.get(target.id)!;
+      const other = selection.current ?? cursor;
+      const op = make(Math.min(cursor, other), Math.max(cursor, other));
+      return invoke<Snapshot>("comment", { id: target.id, op, cursor });
+    });
+  const signed = () => ({ author: author.trim(), date: today() });
+
   const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
   const [dataRevision, setDataRevision] = useState(0);
   useEffect(() => {
@@ -1129,6 +1163,26 @@ export function App() {
           setView("source");
           goTo(at);
         }}
+        disabled={!document}
+      />
+    ),
+    comments: (
+      <CommentsPanel
+        key={document?.id}
+        found={comments}
+        author={author}
+        setAuthor={setAuthor}
+        add={(text) => comment((from, to) => ({ op: "add", from, to, text, ...signed() }))}
+        change={(op) => comment(() => op)}
+        reply={(id, text) => comment(() => ({ op: "reply", id, text, ...signed() }))}
+        go={(item) => {
+          setActiveComment(item.id);
+          if (view === "design") select(null, item.from);
+          else goTo(item.from);
+        }}
+        active={activeComment}
+        focusNew={newComment}
+        cleanCopy={() => command("cleanCopy")}
         disabled={!document}
       />
     ),
@@ -1383,6 +1437,12 @@ export function App() {
             fragment={fragment}
             level={(by) => arrange({ op: "level", by })}
             symbols={symbols}
+            commented={comments.filter((c) => !c.resolved)}
+            activeComment={activeComment}
+            openComment={(id) => {
+              setActiveComment(id);
+              panel("comments", true);
+            }}
             band={region && laid[editing] ? { page: editing, ...band(laid[editing], headers, kindOf(region)) } : null}
             doubleClick={doubleClick}
             leave={region ? () => leave() : null}

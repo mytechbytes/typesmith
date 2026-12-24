@@ -86,3 +86,34 @@ removed the citation and undid it.
 
 Not yet tried in the app: importing a file, a BibTeX library, removing a source,
 the author-in-sentence form.
+
+## Part 3: comments
+
+Comment on the Review tab marks the selected words, or the spot at the caret.
+Commented words are tinted on the page; clicking them opens the Comments panel,
+where a thread can be answered, edited, resolved, reopened or deleted. Comments
+are signed with a name asked for once on this computer, and dated.
+
+They are kept in the `.typ` file as block comments around the words, so they are
+never printed and the PDF holds no review data. Anyone given the `.typ` file can
+read them; "Save a copy without comments" writes one without.
+
+Backspace and Delete step over a comment's marker. Deleting the commented words
+leaves the comment on the spot. Comments cannot be placed inside raw text or
+code. Copying words in the app does not copy their comments.
+
+### Checked
+
+Automated tests that the page lays out identically with and without comments,
+and of replying, resolving, deleting, undo and editing beside a marker.
+
+In the running app: commented on a selected word, saw it tinted and listed, saved
+and compiled the file with the Typst command line.
+
+Also replied, resolved, showed resolved threads, reopened, and opened a thread by
+clicking the tinted word.
+
+Saved a copy without comments: the copy had none and the original kept it.
+
+Not yet tried in the app: deleting a comment and Backspace beside a marker (both
+have automated tests).

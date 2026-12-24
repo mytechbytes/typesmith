@@ -3,6 +3,7 @@
 
 mod citation;
 mod code;
+mod comment;
 mod component;
 mod condition;
 mod data;
@@ -30,6 +31,7 @@ mod table;
 
 pub use citation::{Citation, Citations, CiteOp, STYLES, citations};
 pub use code::{CODE_FOLDER, Code, CodeKind, CodeOp, DocumentCode, code_files, codes};
+pub use comment::{Comment, CommentOp, Message, comments, without_comments};
 pub use component::{Component, ComponentOp, Kind, component_at};
 pub use condition::{BlockOp, Condition, Watermark, conditions, watermark};
 pub use data::{

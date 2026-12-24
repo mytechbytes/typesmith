@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod comments;
 mod data;
 mod menu;
 mod packages;
@@ -1000,6 +1001,9 @@ fn main() {
             sources::delete_source,
             sources::import_sources,
             sources::cite,
+            comments::comments_list,
+            comments::comment,
+            comments::save_clean_copy,
             packages::new_from_template,
             data::save_data,
             data::load_data,
