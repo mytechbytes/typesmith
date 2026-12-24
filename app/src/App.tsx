@@ -8,13 +8,14 @@ import { ChangesPanel } from "./ChangesPanel";
 import { NOT_TRACKED, type Tracking } from "./changes";
 import { ProofPanel } from "./ProofPanel";
 import { countDetail, countText, findingKey, parseWords, type Fix, type Report, type WordCounts } from "./proofing";
-import { today, type Comment } from "./comments";
+import { authors, bySomeone, nextComment, today, type Comment } from "./comments";
+import { refused, VIEWING } from "./modes";
 import { NO_SOURCES, type SourcesInfo } from "./sources";
 import { NONE, captionAt, type Contents, type References } from "./references";
 import type { CodeItem } from "./script";
 import { TemplateSettings } from "./TemplateSettings";
 import type { Settings } from "./settings";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as send } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -52,6 +53,12 @@ const stored = (key: string, fallback: string) => localStorage.getItem(key) ?? f
 
 const NO_HEADERS: Headers = { regions: [], sections: [] };
 
+/** Every request to the program passes here, where viewing mode holds changes back. */
+let viewingNow = false;
+function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return refused(command, viewingNow) ? Promise.reject(VIEWING) : send<T>(command, args);
+}
+
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>({ tabs: [], document: null, recent: [] });
   const [rendered, setRendered] = useState<{ id: number; pages: Page[] }>({ id: 0, pages: [] });
@@ -77,6 +84,12 @@ export function App() {
   const [ignored, setIgnored] = useState<Set<string>>(() => new Set());
   const [report, setReport] = useState<{ id: number; found: Report } | null>(null);
   const [wordCounts, setWordCounts] = useState<WordCounts | null>(null);
+  const [showMarkup, setShowMarkup] = useState(() => stored("markup", "") !== "hidden");
+  const [viewing, setViewing] = useState(false);
+  viewingNow = viewing;
+  /** Whose comments and changes are shown; "" is everyone. */
+  const [from, setFrom] = useState("");
+  const stepping = useRef((_forward: boolean) => {});
   /** For callbacks that outlive a render. */
   const review = useRef({ author: "", tracked: NOT_TRACKED });
   review.current = { author, tracked };
@@ -796,6 +809,10 @@ export function App() {
         },
         cleanCopy: () =>
           run(async () => (open.current ? void (await invoke("save_clean_copy", { id: open.current.id })) : undefined)),
+        previousComment: () => stepping.current(false),
+        nextComment: () => stepping.current(true),
+        markup: () => setShowMarkup((shown) => !shown),
+        viewing: () => setViewing((on) => !on),
         track: () => {
           const on = !review.current.tracked.on;
           // Changes are signed, so the panel asks for a name first.
@@ -1076,6 +1093,19 @@ export function App() {
     });
 
   const [comments, setComments] = useState<Comment[]>([]);
+  const stepComment = (forward: boolean) => {
+    const target = open.current;
+    if (!target) return;
+    const threads = comments.filter((c) => bySomeone(c, from));
+    const found = nextComment(threads, activeComment, cursors.current.get(target.id) ?? 0, forward);
+    if (!found) return setNotice("No open comments.");
+    setActiveChange(null);
+    setActiveComment(found.id);
+    panel("comments", true);
+    if (view === "design") select(null, found.from);
+    else goTo(found.from);
+  };
+  stepping.current = stepComment;
   useEffect(() => {
     const id = document?.id;
     if (id === undefined) return setComments([]);
@@ -1115,6 +1145,9 @@ export function App() {
   const signed = () => ({ author: author.trim(), date: today() });
 
   useEffect(() => localStorage.setItem("dialect", dialect), [dialect]);
+  useEffect(() => localStorage.setItem("markup", showMarkup ? "" : "hidden"), [showMarkup]);
+  // Another document has other authors.
+  useEffect(() => setFrom(""), [document?.id]);
   useEffect(() => localStorage.setItem("dictionary", JSON.stringify(dictionary)), [dictionary]);
   const checking = layout.panels.proof.visible;
   useEffect(() => {
@@ -1267,6 +1300,9 @@ export function App() {
       <CommentsPanel
         key={document?.id}
         found={comments}
+        names={authors(comments, tracked.changes)}
+        from={from}
+        setFrom={setFrom}
         author={author}
         setAuthor={setAuthor}
         add={(text) => comment((from, to) => ({ op: "add", from, to, text, ...signed() }))}
@@ -1287,6 +1323,9 @@ export function App() {
     changes: (
       <ChangesPanel
         tracked={tracked}
+        names={authors(comments, tracked.changes)}
+        from={from}
+        setFrom={setFrom}
         author={author}
         setAuthor={setAuthor}
         change={track}
@@ -1383,7 +1422,7 @@ export function App() {
     ),
   };
   const panels = { layout, setLayout, content };
-  const active = [view, ...(tracked.on ? ["track"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
+  const active = [view, ...(tracked.on ? ["track"] : []), ...(showMarkup ? ["markup"] : []), ...(viewing ? ["viewing"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
 
   return (
     <div className="shell">
@@ -1578,9 +1617,9 @@ export function App() {
                   to: f.to,
                 })),
               ...comments
-                .filter((c) => !c.resolved)
+                .filter((c) => showMarkup && !c.resolved && bySomeone(c, from))
                 .map((c) => ({ key: `comment ${c.id}`, kind: "commented" as const, from: c.from, to: c.to })),
-              ...tracked.changes.map((c) => ({
+              ...tracked.changes.filter((c) => showMarkup && (!from || c.author === from)).map((c) => ({
                 key: `change ${c.id}`,
                 kind: c.deletion ? ("deleted" as const) : ("inserted" as const),
                 from: c.from,
@@ -1630,6 +1669,7 @@ export function App() {
           <SourceView
             key={id}
             id={id}
+            readOnly={viewing}
             text={document.text}
             revision={revision}
             cursor={cursor}
@@ -1661,6 +1701,7 @@ export function App() {
           {failed ? `${failed} ${failed === 1 ? "error" : "errors"}` : "Ready"}
         </button>
         {wordCounts && <span title={countDetail(wordCounts)}>{countText(wordCounts)}</span>}
+        {viewing && <span>Viewing: changes are off</span>}
         {tracked.on && <span>Tracking text changes (formatting and objects are not tracked)</span>}
         <span>{refresh === null ? "" : `Refresh ${refresh} ms`}</span>
         <span className="end">

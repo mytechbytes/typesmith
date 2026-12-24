@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { AuthorFilter } from "./AuthorFilter";
 import { describeChange, type Tracked, type Tracking } from "./changes";
 
 interface Props {
@@ -12,9 +13,14 @@ interface Props {
   active: number | null;
   cleanCopy: () => void;
   disabled: boolean;
+  names: string[];
+  from: string;
+  setFrom: (name: string) => void;
 }
 
-export function ChangesPanel({ tracked, author, setAuthor, change, toggle, go, active, cleanCopy, disabled }: Props) {
+export function ChangesPanel({ tracked, author, setAuthor, change, toggle, go, active, cleanCopy, disabled, names, from, setFrom }: Props) {
+  const shown = tracked.changes.filter((c) => !from || c.author === from);
+  const all = from ? { author: from } : {};
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     list.current?.querySelector(".active")?.scrollIntoView({ block: "nearest" });
@@ -32,15 +38,16 @@ export function ChangesPanel({ tracked, author, setAuthor, change, toggle, go, a
       </label>
       {tracked.on && !author.trim() && <p className="hint">Changes are signed. Enter your name.</p>}
       {tracked.on && <p className="hint">Text typed in Source view is not tracked.</p>}
-      {tracked.changes.length === 0 ? (
+      <AuthorFilter names={names} value={from} set={setFrom} />
+      {shown.length === 0 ? (
         <p className="hint">No changes waiting.</p>
       ) : (
         <div className="code-buttons">
-          <button onClick={() => change({ op: "acceptAll" })}>Accept all</button>
-          <button onClick={() => change({ op: "rejectAll" })}>Reject all</button>
+          <button onClick={() => change({ op: "acceptAll", ...all })}>{from ? "Accept shown" : "Accept all"}</button>
+          <button onClick={() => change({ op: "rejectAll", ...all })}>{from ? "Reject shown" : "Reject all"}</button>
         </div>
       )}
-      {tracked.changes.map((item) => (
+      {shown.map((item) => (
         <section key={item.id} className={item.id === active ? "comment active" : "comment"}>
           <button className="code-title" onClick={() => go(item)} title="Go to this place">
             <span className="comment-text">{describeChange(item)}</span>

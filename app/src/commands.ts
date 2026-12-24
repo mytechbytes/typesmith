@@ -1,4 +1,7 @@
 import {
+  Highlighter,
+  ChevronDown,
+  ChevronUp,
   Braces,
   Hash, PanelBottom, SeparatorHorizontal,
   BookMarked, PanelLeft, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
@@ -93,6 +96,10 @@ export const commands: Record<string, Command> = {
   cleanCopy: { label: "Clean Copy", icon: FileDown, help: "Save a copy without comments or tracked changes", needsDocument: doc },
   track: { label: "Track Changes", icon: PencilLine, help: "Record text that is added or deleted", needsDocument: doc },
   "panel:changes": { label: "All Changes", icon: ListChecks, help: "Accept or reject changes" },
+  previousComment: { label: "Previous", icon: ChevronUp, help: "Go to the comment before", needsDocument: doc },
+  nextComment: { label: "Next", icon: ChevronDown, help: "Go to the comment after", needsDocument: doc },
+  markup: { label: "Show Markup", icon: Highlighter, help: "Show or hide comment and change marks on the page" },
+  viewing: { label: "Viewing", icon: Eye, help: "Read without being able to change the document" },
   "panel:proof": { label: "Check Document", icon: SpellCheck, help: "Check spelling, grammar and accessibility" },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
 };
@@ -130,9 +137,10 @@ export const ribbon: Record<string, Group[]> = {
   ],
   References: [{ name: "References", items: ["contents", "footnote", "endnote", "panel:references", "panel:sources"] }],
   Review: [
-    { name: "Comments", items: ["comment", "panel:comments", "cleanCopy"] },
+    { name: "Comments", items: ["comment", "panel:comments", "previousComment", "nextComment", "cleanCopy"] },
     { name: "Changes", items: ["track", "panel:changes"] },
     { name: "Check", items: ["panel:proof"] },
+    { name: "Mode", items: ["markup", "viewing"] },
   ],
   View: [
     { name: "Views", items: ["design", "source"] },

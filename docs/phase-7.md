@@ -171,3 +171,20 @@ removed a doubled word and saved. The file held the expected text.
 
 Not yet tried in the app: Ignore, the dictionary, changing the dialect, and the
 count of a selection.
+
+### Review tools
+
+- Previous and next comment move through open comments by place, going round.
+- With more than one author, both panels can show one author's comments and
+  changes. Accept and reject then act on the shown changes only.
+- Show Markup hides or shows comment and change marks on the page.
+- Viewing mode refuses every request that could change a document, and makes the
+  Source view read-only. Editing controls stay visible and say why nothing
+  happened. The mode is not remembered between runs.
+
+In the running app: stepped through two comments, filtered by author, hid the
+marks, tried to type in both views while viewing and saved. The file was
+unchanged.
+
+Not yet tried in the app: Previous, and accepting one author's changes (covered
+by an automated test).

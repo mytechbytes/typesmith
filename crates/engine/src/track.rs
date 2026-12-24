@@ -188,14 +188,27 @@ pub fn tracking(text: &str) -> Tracking {
     Tracking { on, changes }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum TrackOp {
-    Switch { on: bool },
-    Accept { id: u32 },
-    Reject { id: u32 },
-    AcceptAll,
-    RejectAll,
+    Switch {
+        on: bool,
+    },
+    Accept {
+        id: u32,
+    },
+    Reject {
+        id: u32,
+    },
+    /// Every change, or every change by one author.
+    AcceptAll {
+        #[serde(default)]
+        author: Option<String>,
+    },
+    RejectAll {
+        #[serde(default)]
+        author: Option<String>,
+    },
 }
 
 /// Who is making changes, and when.
@@ -212,12 +225,17 @@ impl Document {
             TrackOp::Switch { on } => self.switch(on, cursor),
             TrackOp::Accept { id } => self.resolve(id, true, cursor),
             TrackOp::Reject { id } => self.resolve(id, false, cursor),
-            TrackOp::AcceptAll | TrackOp::RejectAll => {
-                let accept = matches!(op, TrackOp::AcceptAll);
+            TrackOp::AcceptAll { ref author } | TrackOp::RejectAll { ref author } => {
+                let accept = matches!(op, TrackOp::AcceptAll { .. });
                 let steps = self.undo_steps();
                 let mut cursor = cursor;
                 // The newest first, as it may sit inside an older one.
-                while let Some(id) = changes_in(self.text()).iter().map(|f| f.id).max() {
+                while let Some(id) = changes_in(self.text())
+                    .iter()
+                    .filter(|f| author.as_ref().is_none_or(|a| *a == f.note.author))
+                    .map(|f| f.id)
+                    .max()
+                {
                     match self.resolve(id, accept, cursor) {
                         Ok(at) => cursor = at,
                         Err(error) => {

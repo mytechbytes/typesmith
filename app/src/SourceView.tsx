@@ -2,7 +2,7 @@ import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { Annotation, EditorState } from "@codemirror/state";
+import { Annotation, Compartment, EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
@@ -47,6 +47,7 @@ interface Props {
   /** Changes when the editor must take the document's text again. */
   revision: number;
   cursor: number;
+  readOnly: boolean;
   diagnostics: Diagnostic[];
   /** Text is given with `\n` line endings. */
   onChange: (text: string) => void;
@@ -60,6 +61,7 @@ export function SourceView(props: Props) {
   latest.current = props;
   /** The offset last reported, so that it is not applied back to the editor. */
   const reported = useRef(-1);
+  const lock = useRef(new Compartment());
 
   // The menu's Find belongs to the editor while the source is shown.
   useEffect(() => {
@@ -83,6 +85,7 @@ export function SourceView(props: Props) {
           EditorView.lineWrapping,
           search({ top: true }),
           typst,
+          lock.current.of(EditorState.readOnly.of(latest.current.readOnly)),
           syntaxHighlighting(highlight),
           keymap.of([...searchKeymap, indentWithTab, ...defaultKeymap]),
           EditorView.contentAttributes.of({ "aria-label": "Typst source", spellcheck: "false" }),
@@ -103,6 +106,10 @@ export function SourceView(props: Props) {
     editor.focus();
     return () => editor.destroy();
   }, [props.id]);
+
+  useEffect(() => {
+    view.current!.dispatch({ effects: lock.current.reconfigure(EditorState.readOnly.of(props.readOnly)) });
+  }, [props.readOnly]);
 
   useEffect(() => {
     const editor = view.current!;

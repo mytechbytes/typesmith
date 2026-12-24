@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Comment, Message } from "./comments";
+import { AuthorFilter } from "./AuthorFilter";
+import { bySomeone, type Comment, type Message } from "./comments";
 
 interface Props {
   found: Comment[];
@@ -16,6 +17,9 @@ interface Props {
   focusNew: number;
   cleanCopy: () => void;
   disabled: boolean;
+  names: string[];
+  from: string;
+  setFrom: (name: string) => void;
 }
 
 /** A box and a button, emptied once its words are taken. */
@@ -66,11 +70,11 @@ function Said({ message }: { message: Message }) {
   );
 }
 
-export function CommentsPanel({ found, author, setAuthor, add, change, reply, go, active, focusNew, cleanCopy, disabled }: Props) {
+export function CommentsPanel({ found, author, setAuthor, add, change, reply, go, active, focusNew, cleanCopy, disabled, names, from, setFrom }: Props) {
   const [resolved, setResolved] = useState(false);
   /** The message being edited, or the thread being replied to. */
   const [open, setOpen] = useState<{ id: number; reply: number | null; answering: boolean } | null>(null);
-  const shown = found.filter((c) => resolved || !c.resolved || c.id === active);
+  const shown = found.filter((c) => c.id === active || ((resolved || !c.resolved) && bySomeone(c, from)));
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     list.current?.querySelector(".active")?.scrollIntoView({ block: "nearest" });
@@ -105,6 +109,7 @@ export function CommentsPanel({ found, author, setAuthor, add, change, reply, go
       </label>
       {!author.trim() && <p className="hint">Comments are signed. Enter your name once.</p>}
       <Write label="Add comment" done={add} disabled={disabled || !author.trim()} focus={focusNew} />
+      <AuthorFilter names={names} value={from} set={setFrom} />
       {found.some((c) => c.resolved) && (
         <label>
           <input type="checkbox" checked={resolved} onChange={(e) => setResolved(e.target.checked)} />

@@ -16,15 +16,18 @@ fn at(document: &Document, find: &str) -> usize {
 
 /// The text as it would be with everything accepted, and rejected.
 fn both(document: &Document) -> (String, String) {
-    let settle = |op| {
+    let settle = |op: TrackOp| {
         let mut copy = Document::new(document.text().into());
-        if copy.track(op, 0).is_err() {
+        if copy.track(op.clone(), 0).is_err() {
             panic!("{op:?} failed on\n{}", document.text());
         }
         copy.track(TrackOp::Switch { on: false }, 0).unwrap();
         copy.text().to_owned()
     };
-    (settle(TrackOp::AcceptAll), settle(TrackOp::RejectAll))
+    (
+        settle(TrackOp::AcceptAll { author: None }),
+        settle(TrackOp::RejectAll { author: None }),
+    )
 }
 
 fn lays_out(text: &str) {
@@ -253,4 +256,34 @@ fn one_change_is_settled_alone_and_tracking_switches_off() {
         })
         .unwrap();
     assert_eq!(document.text(), "One x.\n");
+}
+
+#[test]
+fn only_one_authors_changes_are_settled_when_asked() {
+    let mut document = Document::new("/*track*/\nOne two.\n".to_owned());
+    for (author, word) in [("Asha", "Asha-word "), ("Ben", "Ben-word ")] {
+        document.set_reviewer(Reviewer {
+            author: author.into(),
+            date: "2026-01-01".into(),
+        });
+        let at = document.text().find("two").unwrap();
+        document
+            .apply(&Edit::Insert {
+                at,
+                text: word.into(),
+            })
+            .unwrap();
+    }
+    document
+        .track(
+            TrackOp::RejectAll {
+                author: Some("Ben".into()),
+            },
+            0,
+        )
+        .unwrap();
+    let left = tracking(document.text()).changes;
+    assert_eq!(left.len(), 1, "{}", document.text());
+    assert_eq!(left[0].author, "Asha");
+    assert!(!document.text().contains("Ben-word"));
 }
