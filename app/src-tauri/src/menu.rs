@@ -173,6 +173,7 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &line()?,
             &item("reading", "Reading View", "")?,
             &item("printPreview", "Print Preview", "")?,
+            &item("readAloud", "Read Aloud or Stop", "")?,
             &line()?,
             &item("theme", "Switch Light or Dark", "")?,
             &item("ribbon", "Collapse or Expand Ribbon", "")?,

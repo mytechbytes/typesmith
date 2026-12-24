@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use typesmith_engine::{Proofer, accessibility, counts};
+use typesmith_engine::{Proofer, accessibility, counts, printed};
 
 const TEXT: &str = "#set text(size: 11pt)\n= The reprot\n\nShe have *two* two apples and #emph[a] colour. // nto checked\n\nRun `teh` or $x$ now.\n";
 
@@ -59,6 +59,7 @@ fn words_and_characters_are_counted() {
     );
     let from = text.find("One").unwrap();
     assert_eq!(counts(text, from, from + 3).words, 1);
+    assert_eq!(printed(text, 0, text.len()), "A title\n\nOne two three.");
 }
 
 #[test]

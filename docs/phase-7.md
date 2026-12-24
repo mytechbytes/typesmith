@@ -224,3 +224,16 @@ borders, other grid spacings and the View menu entries.
 
 Known limit, from before this work: a shape written by hand without a `stroke`
 setting is not selectable on the page.
+
+### Read aloud
+
+- Read Aloud speaks the selection, or else the whole document, with the system's
+  voice. Only printed words are spoken. The button, or the status bar, stops it,
+  as does switching documents.
+- Latin text uses the English chosen for spelling; other scripts are left to the
+  system to choose a voice.
+- A system without speech support says so.
+
+In the running app: started reading, saw it finish by itself, started again and
+stopped it. The sound itself has not been checked by ear, and reading a
+selection has not been tried in the app. Windows and Linux are untried.

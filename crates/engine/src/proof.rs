@@ -286,8 +286,8 @@ pub struct Counts {
     pub without_spaces: usize,
 }
 
-/// Counts of the printed words written between two offsets.
-pub fn counts(text: &str, from: usize, to: usize) -> Counts {
+/// The printed words written between two offsets, a blank line between blocks.
+pub fn printed(text: &str, from: usize, to: usize) -> String {
     let words = words(text);
     let chosen: String = words
         .text
@@ -296,7 +296,12 @@ pub fn counts(text: &str, from: usize, to: usize) -> Counts {
         .filter(|(_, place)| place.start >= from && place.end <= to)
         .map(|(c, _)| c)
         .collect();
-    let chosen = chosen.trim();
+    chosen.trim().to_owned()
+}
+
+/// Counts of the printed words written between two offsets.
+pub fn counts(text: &str, from: usize, to: usize) -> Counts {
+    let chosen = printed(text, from, to);
     let printed = || chosen.graphemes(true).filter(|g| !g.contains('\n'));
     Counts {
         words: chosen.unicode_words().count(),

@@ -49,6 +49,7 @@ import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } 
 import { Ribbon } from "./Ribbon";
 import { SourceView } from "./SourceView";
 import { Reader } from "./Reader";
+import { hush, speak } from "./speech";
 import { RulerFrame } from "./RulerFrame";
 import { CM as RULER_CM, GRID_STEPS, NO_GUIDES, parseGuides, snap as settle, type Axis, type Guides, type Marker } from "./rulers";
 import { fitPage, type Presentation } from "./views";
@@ -97,6 +98,8 @@ export function App() {
   const [gridStep, setGridStep] = useState(() => Number(stored("gridStep", "0.5")) || 0.5);
   const [snapping, setSnapping] = useState(() => stored("snap", "") !== "off");
   const [allGuides, setAllGuides] = useState(() => parseGuides(localStorage.getItem("guides")));
+  const [speaking, setSpeaking] = useState(false);
+  const readAloud = useRef(() => {});
   // Nothing is edited while only the pages are on screen.
   viewingNow = viewing || presenting !== null;
   /** Whose comments and changes are shown; "" is everyone. */
@@ -792,6 +795,7 @@ export function App() {
         },
         pagesAcross: () => setSideBySide((on) => !on),
         reading: () => setPresenting("reading"),
+        readAloud: () => readAloud.current(),
         rulers: () => setRulers((on) => !on),
         grid: () => setGrid((on) => !on),
         snap: () => setSnapping((on) => !on),
@@ -1454,6 +1458,35 @@ export function App() {
   };
   const panels = { layout, setLayout, content };
 
+  /** Each start or stop outdates what an earlier one was waiting for. */
+  const reading = useRef(0);
+  const silence = () => {
+    reading.current += 1;
+    hush();
+    setSpeaking(false);
+  };
+  readAloud.current = () => {
+    if (speaking) return silence();
+    const target = open.current;
+    if (!target) return;
+    if (!window.speechSynthesis) return setNotice("This system has no voice to read with.");
+    const turn = ++reading.current;
+    setSpeaking(true);
+    const { from, to } = lines.current;
+    void invoke<string>("spoken", { id: target.id, from, to }).then(
+      (text) => {
+        if (reading.current !== turn) return;
+        speak(text, dialect, () => reading.current === turn && setSpeaking(false));
+      },
+      (error) => {
+        silence();
+        setNotice(String(error));
+      },
+    );
+  };
+  // Leaving a document, or the window, stops the voice.
+  useEffect(() => () => silence(), [document?.id]);
+
   const scale = (SCALE * zoom) / 100;
   const guideFile = snapshot.tabs.find((t) => t.id === document?.id)?.path ?? `tab ${document?.id}`;
   const placed = allGuides[guideFile] ?? NO_GUIDES;
@@ -1517,7 +1550,7 @@ export function App() {
       return invoke<Snapshot>("set_page_setup", { id: target.id, setup, section: found.section, cursor: at });
     });
   };
-  const active = [view, ...(rulers ? ["rulers"] : []), ...(grid ? ["grid"] : []), ...(snapping ? ["snap"] : []), ...(sideBySide ? ["pagesAcross"] : []), ...(tracked.on ? ["track"] : []), ...(showMarkup ? ["markup"] : []), ...(viewing ? ["viewing"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
+  const active = [view, ...(rulers ? ["rulers"] : []), ...(grid ? ["grid"] : []), ...(snapping ? ["snap"] : []), ...(sideBySide ? ["pagesAcross"] : []), ...(tracked.on ? ["track"] : []), ...(showMarkup ? ["markup"] : []), ...(viewing ? ["viewing"] : []), ...(speaking ? ["readAloud"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
 
   return (
     <div className="shell">
@@ -1836,6 +1869,7 @@ export function App() {
         </button>
         {wordCounts && <span title={countDetail(wordCounts)}>{countText(wordCounts)}</span>}
         {viewing && <span>Viewing: changes are off</span>}
+        {speaking && <button className="status" onClick={silence}>Reading aloud: stop</button>}
         {tracked.on && <span>Tracking text changes (formatting and objects are not tracked)</span>}
         <span>{refresh === null ? "" : `Refresh ${refresh} ms`}</span>
         <span className="end">

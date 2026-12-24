@@ -56,7 +56,7 @@ pub use packages::{Packages, Template, templates};
 pub use page::{PageSetup, page_setup};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};
 pub use picture::{Picture, PictureOp, picture_at};
-pub use proof::{Counts, DIALECTS, Finding, Fix, Proofer, accessibility, counts};
+pub use proof::{Counts, DIALECTS, Finding, Fix, Proofer, accessibility, counts, printed};
 pub use reference::{
     Contents, ContentsKind, Link, Note, NoteKind, Numbering, ReferenceOp, References, Show, Target,
     TargetKind, references,

@@ -1,4 +1,5 @@
 import {
+  Volume2,
   Eraser,
   Magnet,
   Grid3x3,
@@ -114,6 +115,7 @@ export const commands: Record<string, Command> = {
   grid: { label: "Grid", icon: Grid3x3, help: "Show or hide the grid" },
   snap: { label: "Snap", icon: Magnet, help: "Settle drags on the grid and guides" },
   clearGuides: { label: "Clear Guides", icon: Eraser, help: "Remove every guide of this document", needsDocument: doc },
+  readAloud: { label: "Read Aloud", icon: Volume2, help: "Read the selection or the document aloud", needsDocument: doc },
   "panel:proof": { label: "Check Document", icon: SpellCheck, help: "Check spelling, grammar and accessibility" },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
 };
@@ -153,7 +155,7 @@ export const ribbon: Record<string, Group[]> = {
   Review: [
     { name: "Comments", items: ["comment", "panel:comments", "previousComment", "nextComment", "cleanCopy"] },
     { name: "Changes", items: ["track", "panel:changes"] },
-    { name: "Check", items: ["panel:proof"] },
+    { name: "Check", items: ["panel:proof", "readAloud"] },
     { name: "Mode", items: ["markup", "viewing"] },
   ],
   View: [

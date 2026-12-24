@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::State;
-use typesmith_engine::{Counts, Finding, Proofer, accessibility, counts};
+use typesmith_engine::{Counts, Finding, Proofer, accessibility, counts, printed};
 
 use crate::App;
 
@@ -59,4 +59,16 @@ pub fn word_counts(app: State<App>, id: u32, from: usize, to: usize) -> Result<W
         all: counts(&text, 0, text.len()),
         selected: (from < to).then(|| counts(&text, from, to)),
     })
+}
+
+/// The words to read aloud: the selection, or else the whole document.
+#[tauri::command(async)]
+pub fn spoken(app: State<App>, id: u32, from: usize, to: usize) -> Result<String, String> {
+    let text = text_of(&app, id)?;
+    let (from, to) = if from < to {
+        (from, to)
+    } else {
+        (0, text.len())
+    };
+    Ok(printed(&text, from, to))
 }

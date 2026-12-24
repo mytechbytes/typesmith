@@ -1014,6 +1014,7 @@ fn main() {
             changes::track,
             proofing::proof,
             proofing::word_counts,
+            proofing::spoken,
             comments::comments_list,
             comments::comment,
             comments::save_clean_copy,
