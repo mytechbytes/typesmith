@@ -1,6 +1,7 @@
+import { preset } from "./TableSettings";
 import { describe, expect, it } from "vitest";
 import type { Page, PlacedCell } from "./api";
-import { area, cellAt, cellOf, columnEdges, rowHeight } from "./tables";
+import { area, cellAt, cellOf, columnEdges, rowHeight, scopeCells } from "./tables";
 
 const cell = (row: number, column: number, rows = 1, columns = 1): PlacedCell => ({
   x: column * 100,
@@ -39,4 +40,19 @@ describe("tables", () => {
     expect(rowHeight(pages[0], cells[0])).toBe(20);
     expect(rowHeight(pages[0], merged)).toBe(20);
   });
+});
+
+it("a preset draws some edges and removes others", () => {
+  const pen = { width: 1, color: "#000000", style: "solid" as const };
+  expect(preset("outer", pen)).toEqual({ top: pen, bottom: pen, left: pen, right: pen, insideH: null, insideV: null });
+  expect(Object.keys(preset("dark", pen))).toEqual(["top", "bottom", "left", "right"]);
+});
+
+it("finds the ends of a row, column or section", () => {
+  const cells = [cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)];
+  const pages = [{ cells } as Page];
+  const sections = { headerRows: 1, footerRows: 0 };
+  expect(scopeCells(pages, cells[3], "column", sections)).toEqual([cells[1], cells[3]]);
+  expect(scopeCells(pages, cells[3], "header", sections)).toEqual([cells[0], cells[1]]);
+  expect(scopeCells(pages, cells[3], "footer", sections)).toBeNull();
 });

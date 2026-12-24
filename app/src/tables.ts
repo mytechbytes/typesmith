@@ -67,6 +67,34 @@ export const cellIn = (pages: Page[], table: number, row: number, column: number
       (c) => c.table === table && row >= c.row && row < c.row + c.rows && column >= c.column && column < c.column + c.columns,
     );
 
+export type Scope = "row" | "column" | "header" | "body" | "footer" | "table";
+
+/** The first and last cell of a part of the table holding `cell`. */
+export function scopeCells(
+  pages: Page[],
+  cell: PlacedCell,
+  scope: Scope,
+  sections: { headerRows: number; footerRows: number },
+): [PlacedCell, PlacedCell] | null {
+  const cells = pages.flatMap((p) => p.cells).filter((c) => c.table === cell.table);
+  const rows = Math.max(...cells.map((c) => c.row + c.rows));
+  const columns = Math.max(...cells.map((c) => c.column + c.columns));
+  const end = rows - sections.footerRows;
+  const wanted: Record<Scope, Area> = {
+    row: { top: cell.row, left: 0, bottom: cell.row + 1, right: columns },
+    column: { top: 0, left: cell.column, bottom: rows, right: cell.column + 1 },
+    header: { top: 0, left: 0, bottom: sections.headerRows, right: columns },
+    body: { top: sections.headerRows, left: 0, bottom: end, right: columns },
+    footer: { top: end, left: 0, bottom: rows, right: columns },
+    table: { top: 0, left: 0, bottom: rows, right: columns },
+  };
+  const { top, left, bottom, right } = wanted[scope];
+  if (top >= bottom) return null;
+  const first = cellIn(pages, cell.table, top, left);
+  const last = cellIn(pages, cell.table, bottom - 1, right - 1);
+  return first && last ? [first, last] : null;
+}
+
 /** The pages with only one cell's text, for moving the caret inside it. */
 export function within(pages: Page[], cell: PlacedCell): Page[] {
   const inside = (g: Glyph) => g.start >= cell.from && g.end <= cell.to;

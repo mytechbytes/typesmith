@@ -811,6 +811,25 @@ impl Document {
         Ok(change.cursor)
     }
 
+    pub(crate) fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Makes the changes made after `steps` one undo step.
+    pub(crate) fn join_from(&mut self, steps: usize) {
+        for change in self.undo.iter_mut().skip(steps + 1) {
+            change.joined = true;
+        }
+    }
+
+    /// Takes back the changes made after `steps`.
+    pub(crate) fn roll_back(&mut self, steps: usize) {
+        while self.undo.len() > steps {
+            self.undo();
+            self.redo.pop();
+        }
+    }
+
     /// Applies, changes or creates a named style, as one undo step.
     pub fn style(
         &mut self,
@@ -829,17 +848,8 @@ impl Document {
         let steps = self.undo.len();
         let result = self.style_steps(from, to, op);
         match result {
-            Ok(_) => {
-                for change in self.undo.iter_mut().skip(steps + 1) {
-                    change.joined = true;
-                }
-            }
-            Err(_) => {
-                while self.undo.len() > steps {
-                    self.undo();
-                    self.redo.pop();
-                }
-            }
+            Ok(_) => self.join_from(steps),
+            Err(_) => self.roll_back(steps),
         }
         result
     }

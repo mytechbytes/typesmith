@@ -1,4 +1,6 @@
-use typesmith_engine::{CellMove, Document, Edit, Renderer, TableLook, TableOp, table_at};
+use typesmith_engine::{
+    CellMove, Document, Edge, Edit, FormatOp, Line, Renderer, TableLook, TableOp, table_at,
+};
 
 fn renders(text: &str) {
     let (pages, problems) = Renderer::new().render(text);
@@ -326,4 +328,131 @@ fn cells_are_measured_without_borders_too() {
             assert!(c.width < 235.0 && c.height < 40.0, "{c:?}");
         }
     }
+}
+
+#[test]
+fn cells_are_filled_aligned_and_padded_and_new_ones_copy_them() {
+    let (mut document, at) = table(3, 2);
+    let (anchor, cursor) = run(
+        &mut document,
+        TableOp::Style {
+            at,
+            to: at,
+            fill: Some("#ff0000".into()),
+            align: Some("center".into()),
+            vertical: Some("bottom".into()),
+            padding: Some("4pt".into()),
+        },
+    );
+    assert_eq!(anchor, cursor);
+    let state = table_at(document.text(), cursor).unwrap();
+    assert_eq!((state.row, state.column), (0, 0));
+    assert_eq!(state.fill.as_deref(), Some("#ff0000"));
+    assert_eq!(state.align.as_deref(), Some("center"));
+    assert_eq!(state.vertical.as_deref(), Some("bottom"));
+    assert_eq!(state.padding.as_deref(), Some("4pt"));
+    run(
+        &mut document,
+        TableOp::InsertColumn {
+            at: cursor,
+            right: true,
+        },
+    );
+    assert_eq!(document.text().matches("fill: rgb(\"#ff0000\")").count(), 2);
+}
+
+fn line(width: f64) -> Option<Line> {
+    Some(Line {
+        width,
+        color: "#000000".into(),
+        style: "solid".into(),
+    })
+}
+
+#[test]
+fn borders_are_set_on_both_sides_of_a_line() {
+    let (mut document, at) = table(2, 2);
+    run(
+        &mut document,
+        TableOp::Borders {
+            at,
+            to: at,
+            edges: [(Edge::Right, None), (Edge::Bottom, line(2.0))].into(),
+        },
+    );
+    let text = document.text();
+    assert!(
+        text.contains("stroke: (right: none, bottom: 2pt + rgb(\"#000000\"))"),
+        "{text}"
+    );
+    assert!(text.contains("stroke: (left: none)"), "{text}");
+    assert!(
+        text.contains("stroke: (top: 2pt + rgb(\"#000000\"))"),
+        "{text}"
+    );
+}
+
+#[test]
+fn alternate_body_rows_stay_shaded_as_rows_are_added() {
+    let (mut document, at) = table(3, 2);
+    let (_, at) = run(
+        &mut document,
+        TableOp::Band {
+            at,
+            color: Some("#f5f5f5".into()),
+        },
+    );
+    assert!(
+        document
+            .text()
+            .contains("y >= 1 and y < 3 and calc.odd(y - 1)")
+    );
+    let (_, at) = run(&mut document, TableOp::InsertRow { at, below: true });
+    assert!(
+        document.text().contains("y >= 2 and y < 4"),
+        "{}",
+        document.text()
+    );
+    let state = table_at(document.text(), at).unwrap();
+    assert_eq!(state.band.as_deref(), Some("#f5f5f5"));
+    run(&mut document, TableOp::Band { at, color: None });
+    assert!(
+        document
+            .text()
+            .contains("fill: (_, y) => if y == 0 { rgb(\"#eeeeee\") }")
+    );
+}
+
+#[test]
+fn text_of_several_cells_is_formatted_as_one_step() {
+    let (mut document, mut at) = table(2, 2);
+    let first = at;
+    for word in ["a", "b"] {
+        type_at(&mut document, at, word);
+        at += 1;
+        (_, at) = run(
+            &mut document,
+            TableOp::Move {
+                at,
+                to: CellMove::Next,
+            },
+        );
+    }
+    let before = document.text().to_owned();
+    let second = before.find("[b]").unwrap() + 1;
+    let bold = TableOp::Format {
+        at: second,
+        to: first,
+        format: FormatOp::Toggle {
+            style: "bold".into(),
+        },
+    };
+    run(&mut document, bold);
+    assert!(
+        document.text().contains("[*a*], [*b*]"),
+        "{}",
+        document.text()
+    );
+    document.undo();
+    assert_eq!(document.text(), before);
 }

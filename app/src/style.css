@@ -98,7 +98,7 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .font-controls button { display: flex; align-items: center; padding: 3px 5px; }
 .font-controls select { font: inherit; height: 22px; max-width: 78px; }
 .font-controls select.family { width: 120px; max-width: none; }
-.colour { width: 24px; height: 22px; padding: 0; border: 0; background: none; }
+.colour { width: 24px; height: 22px; padding: 0; border: 0; background: none; outline: 1px solid var(--line); outline-offset: -1px; }
 .overline { text-decoration: overline; min-width: 25px; justify-content: center; }
 .tools:empty { display: none; }
 /* Familiar commands lose their labels first, so that Home fits on one row. */

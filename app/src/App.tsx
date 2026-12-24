@@ -14,7 +14,7 @@ import { Inspector } from "./Inspector";
 import { LinkDialog, SymbolPicker } from "./Pickers";
 import { TableDialog, type NewTable } from "./TableDialog";
 import { TableBar, type TableAction } from "./TableSettings";
-import { cellOf } from "./tables";
+import { cellOf, scopeCells, type Scope } from "./tables";
 import { PictureBar } from "./PictureBar";
 import { dragged, reshaped, resized, withPictures } from "./pictures";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
@@ -295,11 +295,15 @@ export function App() {
   const across = useRef(false);
   across.current = acrossCells();
 
+  /** Set once the table commands exist. */
+  const formatCells = useRef<(op: FormatOp) => void>(() => {});
+  const alignCells = useRef<(align: string) => void>(() => {});
+
   const format = useCallback(
     (op: FormatOp) => {
       const range = formatted.current();
       if (current.current.view !== "design") return setNotice("Formatting works in Design view.");
-      if (across.current) return setNotice("Formatting several cells at once is not built yet.");
+      if (across.current) return formatCells.current(op);
       if (!range) return setNotice("Select some text first.");
       onDocument("format", { ...range, op });
     },
@@ -312,7 +316,12 @@ export function App() {
   const arrange = useCallback(
     (op: ParagraphOp) => {
       if (current.current.view !== "design") return setNotice("Paragraph settings work in Design view.");
-      if (across.current) return setNotice("Formatting several cells at once is not built yet.");
+      if (across.current) {
+        if (op.op !== "set" || op.style !== "align" || op.value === "justify") {
+          return setNotice("Only alignment can be set for several cells at once.");
+        }
+        return alignCells.current(op.value ?? "");
+      }
       const found = chosen.current;
       if (found && op.op === "set" && op.style === "align" && op.value !== "justify") {
         if ("picture" in found && !found.picture.inline) {
@@ -454,6 +463,25 @@ export function App() {
         return invoke<Snapshot>("paragraph", { id: target.id, from: at, to: at, op });
       }),
     [run],
+  );
+
+  formatCells.current = (format) => changeTable({ op: "format", format });
+  alignCells.current = (align) => changeTable({ op: "style", align });
+
+  /** Selects a row, column or other part of the table at the caret. */
+  const selectCells = useCallback(
+    (scope: Scope) => {
+      const state = tableState.current;
+      const at = open.current ? cursors.current.get(open.current.id) : undefined;
+      if (!state || at === undefined) return;
+      const cell = cellOf(shown.current, at);
+      const found = cell && scopeCells(shown.current, cell, scope, state);
+      if (!found) return setNotice(`This table has no ${scope}.`);
+      const [first, last] = found;
+      if (first.from === last.from) select(null, first.from);
+      else select(first.from, last.from);
+    },
+    [select],
   );
 
   /** A table command from the menu. */
@@ -820,6 +848,7 @@ export function App() {
         component={component}
         table={table}
         changeTable={changeTable}
+        selectCells={selectCells}
         inline={inline}
         restyleInline={(item) => inline && onDocument("inline", { op: { op: "change", at: inline.from, item } })}
         removeInline={(keep) => inline && onDocument("inline", { op: { op: "remove", at: inline.from, keep } })}

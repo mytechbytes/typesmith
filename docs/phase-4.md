@@ -58,10 +58,37 @@ header, Shift+click, clearing cells with Delete, the inspector fields and
 buttons, the Table menu beyond Insert Table, a table over two pages, and PDF
 export from the app.
 
-### Limits
+## Part 3
+
+- Select row, column, header, body, footer or table from the inspector.
+- Fill, horizontal and vertical alignment and padding for the selected cells, or
+  the caret's cell when nothing else is selected.
+- Font, text colour, bold and the other text formatting from the ribbon apply to
+  every selected cell, as one undo step.
+- Borders: none, all, outer, inner, rows only, columns only, dark outer, and
+  single edges with a chosen line style, thickness and colour.
+- Alternate body rows can be shaded.
+- New rows and columns, and split cells, copy the formatting beside them.
+- Width and height are set as in part 2.
+
+Checked by automated tests and the Typst command line, and in the running app:
+selecting a row, the header, the body and the table; centring, bold and
+highlight across cells; undo; alternate row shading; dark outer, columns only,
+no borders and a single bottom edge; no fill; saving and reopening.
+
+Not yet tried in the running app: choosing colours, the alignment, line and
+thickness lists, padding, Reset, the other border presets and edges, selecting a
+column or footer, and font and text colour across cells.
+
+Limits:
+
+- Shading alternate rows replaces a hand-written `fill` function of the table.
+- A border on a cell next to a longer merged cell draws only along the shorter
+  cell.
+
+## Parts 1 and 2 limits
 
 - A row split across two pages can only be clicked on its first page.
 - Clicking a repeated header on a later page puts the caret in the first one.
-- Formatting several cells at once, and copying a block of cells, come in parts 3
-  and 4.
+- Copying a block of cells comes in part 4.
 - Borders can be dragged only in the table holding the caret.

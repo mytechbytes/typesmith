@@ -218,11 +218,34 @@ export interface TableState {
   columnWidth: string;
   rowHeight: string;
   percent: number;
+  /** Fill of every other body row. */
+  band: string | null;
+  /** The cell's own settings, `null` where it follows the table. */
+  fill: string | null;
+  align: string | null;
+  vertical: string | null;
+  padding: string | null;
 }
+
+export interface Line {
+  /** In points. */
+  width: number;
+  color: string;
+  style: "solid" | "dashed" | "dotted";
+}
+
+export type Edge = "top" | "bottom" | "left" | "right" | "insideH" | "insideV";
+
+/** A `null` line removes the edge. An edge left out is not touched. */
+export type Edges = Partial<Record<Edge, Line | null>>;
 
 export type TableLook = "grid" | "noBorders" | "shadedHeader";
 
 export type TableOp =
+  | { op: "style"; at: number; to: number; fill?: string; align?: string; vertical?: string; padding?: string }
+  | { op: "borders"; at: number; to: number; edges: Edges }
+  | { op: "band"; at: number; color: string | null }
+  | { op: "format"; at: number; to: number; format: FormatOp }
   | { op: "insert"; at: number; rows: number; columns: number; headerRows: number; footerRows: number; percent: number; look: TableLook }
   | { op: "insertRow"; at: number; below: boolean }
   | { op: "insertColumn"; at: number; right: boolean }

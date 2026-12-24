@@ -2,6 +2,7 @@
 //! and columns changed, and is rewritten in one layout when that happens. Cell
 //! text stays exactly as written. Anything else is left to the Source view.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
 use crate::component::{self, Kind};
 use crate::document::{Document, EditError};
+use crate::format::{FormatOp, styles_of};
 use crate::header;
 use crate::picture::measure;
 
@@ -60,6 +62,9 @@ struct Table {
     cells: Vec<Cell>,
     header: usize,
     footer: usize,
+    /// Fill of the first row, and of every other body row.
+    shade: Option<String>,
+    band: Option<String>,
 }
 
 pub(crate) struct Found {
@@ -114,6 +119,35 @@ pub struct TableState {
     pub row_height: String,
     /// Of the page's text width.
     pub percent: u32,
+    /// Fill of every other body row.
+    pub band: Option<String>,
+    /// The cell's own settings, `None` where it follows the table.
+    pub fill: Option<String>,
+    pub align: Option<String>,
+    pub vertical: Option<String>,
+    pub padding: Option<String>,
+}
+
+/// A line along a cell's edge.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Line {
+    /// In points.
+    pub width: f64,
+    pub color: String,
+    /// `solid`, `dashed` or `dotted`.
+    pub style: String,
+}
+
+/// An edge of a selection of cells, or the lines between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    InsideH,
+    InsideV,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -216,6 +250,34 @@ pub enum TableOp {
         at: usize,
         percent: u32,
     },
+    /// Settings of the cells from `at` to `to`. A missing one is left alone,
+    /// and an empty one goes back to following the table.
+    Style {
+        at: usize,
+        to: usize,
+        /// `#rrggbb` or `none`.
+        fill: Option<String>,
+        align: Option<String>,
+        vertical: Option<String>,
+        padding: Option<String>,
+    },
+    /// Draws, or with no line removes, the given edges.
+    Borders {
+        at: usize,
+        to: usize,
+        edges: BTreeMap<Edge, Option<Line>>,
+    },
+    /// Shades every other body row.
+    Band {
+        at: usize,
+        color: Option<String>,
+    },
+    /// Formats all the text of the cells from `at` to `to`.
+    Format {
+        at: usize,
+        to: usize,
+        format: FormatOp,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -237,7 +299,262 @@ struct Area {
     right: usize,
 }
 
+impl Area {
+    fn holds(&self, cell: &Cell) -> bool {
+        (self.top..self.bottom).contains(&cell.row)
+            && (self.left..self.right).contains(&cell.column)
+    }
+}
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// The value of a named setting.
+fn setting<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter()
+        .find_map(|a| a.strip_prefix(name)?.trim_start().strip_prefix(':'))
+        .map(str::trim)
+}
+
+/// Replaces a named setting in place, adds it, or removes it.
+fn set(args: &mut Vec<String>, name: &str, value: Option<String>) {
+    let at = args.iter().position(|a| {
+        a.strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
+    });
+    match (at, value.map(|v| format!("{name}: {v}"))) {
+        (Some(at), Some(written)) => args[at] = written,
+        (Some(at), None) => drop(args.remove(at)),
+        (None, Some(written)) => args.push(written),
+        (None, None) => {}
+    }
+}
+
+/// The parts of `text` between commas that are not inside brackets or quotes.
+fn split_top(text: &str) -> Vec<&str> {
+    let (mut depth, mut quoted, mut start) = (0i32, false, 0);
+    let mut parts = Vec::new();
+    for (at, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' | '[' | '{' if !quoted => depth += 1,
+            ')' | ']' | '}' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                parts.push(text[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts.retain(|p| !p.is_empty());
+    parts
+}
+
+/// What a cell's `stroke` says for each side.
+fn sides(value: Option<&str>) -> [Option<String>; 4] {
+    let Some(value) = value else {
+        return Default::default();
+    };
+    let named: Option<Vec<(usize, &str)>> = value
+        .strip_prefix('(')
+        .and_then(|v| v.strip_suffix(')'))
+        .and_then(|inner| {
+            split_top(inner)
+                .into_iter()
+                .map(|part| {
+                    let (name, value) = part.split_once(':')?;
+                    let side = SIDES.iter().position(|s| *s == name.trim())?;
+                    Some((side, value.trim()))
+                })
+                .collect()
+        });
+    match named {
+        Some(named) => {
+            let mut out: [Option<String>; 4] = Default::default();
+            for (side, value) in named {
+                out[side] = Some(value.to_owned());
+            }
+            out
+        }
+        // One stroke for all four.
+        None => std::array::from_fn(|_| Some(value.to_owned())),
+    }
+}
+
+fn set_side(args: &mut Vec<String>, side: usize, value: Option<String>) {
+    let mut all = sides(setting(args, "stroke"));
+    all[side] = value;
+    let written: Vec<String> = SIDES
+        .iter()
+        .zip(&all)
+        .filter_map(|(name, v)| Some(format!("{name}: {}", v.as_ref()?)))
+        .collect();
+    let value = (!written.is_empty()).then(|| format!("({})", written.join(", ")));
+    set(args, "stroke", value);
+}
+
+fn is_colour(value: &str) -> bool {
+    value
+        .strip_prefix('#')
+        .is_some_and(|hex| matches!(hex.len(), 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The colour in `rgb("..")`, or `none`.
+fn colour_of(value: &str) -> Option<String> {
+    if value == "none" {
+        return Some(value.to_owned());
+    }
+    let inner = value.strip_prefix("rgb(\"")?.strip_suffix("\")")?;
+    is_colour(inner).then(|| inner.to_owned())
+}
+
+fn stroke(line: &Option<Line>) -> Option<String> {
+    let Some(line) = line else {
+        return Some("none".to_owned());
+    };
+    let paint = format!("rgb(\"{}\")", line.color);
+    if !is_colour(&line.color) || !(0.1..=20.0).contains(&line.width) {
+        return None;
+    }
+    let width = rounded(line.width);
+    match line.style.as_str() {
+        "solid" => Some(format!("{width}pt + {paint}")),
+        "dashed" | "dotted" => Some(format!(
+            "(paint: {paint}, thickness: {width}pt, dash: \"{}\")",
+            line.style
+        )),
+        _ => None,
+    }
+}
+
+const HORIZONTAL: [&str; 5] = ["left", "center", "right", "start", "end"];
+const VERTICAL: [&str; 3] = ["top", "horizon", "bottom"];
+
+fn axis<'a>(align: Option<&'a str>, names: &[&str]) -> Option<&'a str> {
+    align?.split('+').map(str::trim).find(|p| names.contains(p))
+}
+
+/// The two fills of a `fill` function this module writes.
+fn fills(value: &str) -> Option<(Option<String>, Option<String>)> {
+    let mut rest = value.strip_prefix("(_, y) => ")?;
+    let (mut shade, mut band) = (None, None);
+    let colour = |rest: &str| -> Option<(String, usize)> {
+        let inner = rest.strip_prefix("{ rgb(\"")?;
+        let end = inner.find("\") }")?;
+        is_colour(&inner[..end]).then(|| (inner[..end].to_owned(), 7 + end + 4))
+    };
+    loop {
+        if let Some(after) = rest.strip_prefix("if y == 0 ") {
+            let (found, used) = colour(after)?;
+            shade = Some(found);
+            rest = &after[used..];
+        } else {
+            let after = rest.strip_prefix("if y >= ")?;
+            let after = &after[after.find("calc.odd(y - ")?..];
+            let after = &after[after.find(") ")? + 2..];
+            let (found, used) = colour(after)?;
+            band = Some(found);
+            rest = &after[used..];
+        }
+        if rest.is_empty() {
+            return Some((shade, band));
+        }
+        rest = rest.strip_prefix(" else ")?;
+    }
+}
+
 impl Table {
+    /// The `fill` setting for the first row and alternate rows.
+    fn fill_function(&self) -> Option<String> {
+        let rgb = |c: &str| format!("{{ rgb(\"{c}\") }}");
+        let [_, first, end, _] = self.sections();
+        let mut branches = Vec::new();
+        if let Some(band) = &self.band {
+            branches.push(format!(
+                "if y >= {first} and y < {end} and calc.odd(y - {first}) {}",
+                rgb(band)
+            ));
+        }
+        if let Some(shade) = &self.shade {
+            branches.push(format!("if y == 0 {}", rgb(shade)));
+        }
+        (!branches.is_empty()).then(|| format!("fill: (_, y) => {}", branches.join(" else ")))
+    }
+
+    /// The settings of the cells along a row or column.
+    fn styles_along(&self, row: Option<usize>, column: Option<usize>) -> Vec<Vec<String>> {
+        let count = if row.is_some() {
+            self.width()
+        } else {
+            self.height()
+        };
+        (0..count)
+            .map(|i| {
+                self.covering(row.unwrap_or(i), column.unwrap_or(i))
+                    .map(|c| self.cells[c].args.clone())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    fn set_borders(&mut self, area: Area, edges: &BTreeMap<Edge, Option<Line>>) -> Option<()> {
+        let mut changes = Vec::new();
+        for (index, cell) in self.cells.iter().enumerate() {
+            let (bottom, right) = (cell.row + cell.rows, cell.column + cell.columns);
+            if cell.row < area.top
+                || bottom > area.bottom
+                || cell.column < area.left
+                || right > area.right
+            {
+                continue;
+            }
+            let chosen = [
+                (cell.row == area.top, Edge::Top, Edge::InsideH),
+                (right == area.right, Edge::Right, Edge::InsideV),
+                (bottom == area.bottom, Edge::Bottom, Edge::InsideH),
+                (cell.column == area.left, Edge::Left, Edge::InsideV),
+            ];
+            for (side, (outer, edge, inside)) in chosen.into_iter().enumerate() {
+                if let Some(line) = edges.get(if outer { &edge } else { &inside }) {
+                    changes.push((index, side, stroke(line)?));
+                }
+            }
+        }
+        // The cell across each line must agree, or its own setting could win.
+        let mut across = Vec::new();
+        for (index, side, value) in &changes {
+            let cell = &self.cells[*index];
+            let (bottom, right) = (cell.row + cell.rows, cell.column + cell.columns);
+            for (other, next) in self.cells.iter().enumerate() {
+                let meets_columns = next.column < right && next.column + next.columns > cell.column;
+                let meets_rows = next.row < bottom && next.row + next.rows > cell.row;
+                let meets = match side {
+                    0 => next.row + next.rows == cell.row && meets_columns,
+                    1 => next.column == right && meets_rows,
+                    2 => next.row == bottom && meets_columns,
+                    _ => next.column + next.columns == cell.column && meets_rows,
+                };
+                if !meets {
+                    continue;
+                }
+                let within = if side % 2 == 0 {
+                    next.column >= area.left && next.column + next.columns <= area.right
+                } else {
+                    next.row >= area.top && next.row + next.rows <= area.bottom
+                };
+                // A longer neighbour only gives up its own setting.
+                across.push((other, (side + 2) % 4, within.then(|| value.clone())));
+            }
+        }
+        for (index, side, value) in across {
+            set_side(&mut self.cells[index].args, side, value);
+        }
+        for (index, side, value) in changes {
+            set_side(&mut self.cells[index].args, side, Some(value));
+        }
+        Some(())
+    }
+
     fn height(&self) -> usize {
         self.heights.len()
     }
@@ -306,6 +623,7 @@ impl Table {
     }
 
     fn insert_row(&mut self, new: usize, like: usize) {
+        let styles = self.styles_along(Some(like), None);
         // A row inserted inside the header or footer belongs to it.
         if like < self.header {
             self.header += 1;
@@ -320,7 +638,15 @@ impl Table {
             }
         }
         self.heights.insert(new, "auto".to_owned());
+        let spanned: Vec<bool> = (0..self.width())
+            .map(|c| self.covering(new, c).is_some())
+            .collect();
         self.fill();
+        for c in &mut self.cells {
+            if c.row == new && !spanned[c.column] {
+                c.args = styles[c.column].clone();
+            }
+        }
     }
 
     fn delete_row(&mut self, row: usize) {
@@ -342,6 +668,7 @@ impl Table {
     }
 
     fn insert_column(&mut self, new: usize, like: usize) {
+        let styles = self.styles_along(None, Some(like));
         for c in &mut self.cells {
             if c.column >= new {
                 c.column += 1;
@@ -351,7 +678,15 @@ impl Table {
         }
         let width = self.widths[like].clone();
         self.widths.insert(new, width);
+        let spanned: Vec<bool> = (0..self.height())
+            .map(|r| self.covering(r, new).is_some())
+            .collect();
         self.fill();
+        for c in &mut self.cells {
+            if c.column == new && !spanned[c.row] {
+                c.args = styles[c.row].clone();
+            }
+        }
     }
 
     fn delete_column(&mut self, column: usize) {
@@ -396,6 +731,7 @@ impl Table {
             lines.push(format!("  rows: {},", list(&self.heights)));
         }
         lines.extend(self.args.iter().map(|a| format!("  {a},")));
+        lines.extend(self.fill_function().map(|a| format!("  {a},")));
         let cell = |c: &Cell| {
             let mut args = Vec::new();
             if c.columns > 1 {
@@ -622,6 +958,10 @@ fn read(node: &LinkedNode, text: &str) -> Option<Table> {
     let last = heights.last().cloned().unwrap_or_else(|| "auto".to_owned());
     heights.resize(end, last);
     table.heights = heights;
+    if let Some((shade, band)) = setting(&table.args, "fill").and_then(fills) {
+        (table.shade, table.band) = (shade, band);
+        set(&mut table.args, "fill", None);
+    }
     table.cells.sort_by_key(|c| (c.row, c.column));
     table.sound().then_some(table)
 }
@@ -651,6 +991,11 @@ pub(crate) fn all(text: &str) -> Vec<Found> {
         walk(&LinkedNode::new(source.root()), text, &mut out);
     }
     out
+}
+
+/// The table that starts at `start`.
+fn locate_start(text: &str, start: usize) -> Option<Found> {
+    all(text).into_iter().find(|f| f.range.start == start)
 }
 
 pub(crate) fn is_table(text: &str, range: &Range<usize>) -> bool {
@@ -718,6 +1063,11 @@ pub fn table_at(text: &str, at: usize) -> Option<TableState> {
         column_width: table.widths[cell.column].clone(),
         row_height: table.heights[cell.row].clone(),
         percent: wrapper(text, &found.range).map_or(100, |w| w.1),
+        band: table.band.clone(),
+        fill: setting(&cell.args, "fill").and_then(colour_of),
+        align: axis(setting(&cell.args, "align"), &HORIZONTAL).map(str::to_owned),
+        vertical: axis(setting(&cell.args, "align"), &VERTICAL).map(str::to_owned),
+        padding: setting(&cell.args, "inset").map(str::to_owned),
     })
 }
 
@@ -757,7 +1107,11 @@ impl Document {
             | TableOp::AutoFit { at }
             | TableOp::Columns { at, .. }
             | TableOp::Row { at, .. }
-            | TableOp::Width { at, .. } => at,
+            | TableOp::Width { at, .. }
+            | TableOp::Style { at, .. }
+            | TableOp::Borders { at, .. }
+            | TableOp::Band { at, .. }
+            | TableOp::Format { at, .. } => at,
         };
         if self.text().get(at..).is_none() {
             return Err(EditError::InvalidOffset);
@@ -802,9 +1156,7 @@ impl Document {
             match look {
                 TableLook::Grid => {}
                 TableLook::NoBorders => args.push("stroke: none".to_owned()),
-                TableLook::ShadedHeader => {
-                    args.push("fill: (_, y) => if y == 0 { rgb(\"#eeeeee\") }".to_owned())
-                }
+                TableLook::ShadedHeader => {}
             }
             let header = header_rows.min(rows);
             let mut table = Table {
@@ -813,6 +1165,7 @@ impl Document {
                 args,
                 header,
                 footer: footer_rows.min(rows - header),
+                shade: (look == TableLook::ShadedHeader).then(|| "#eeeeee".to_owned()),
                 ..Table::default()
             };
             table.fill();
@@ -984,8 +1337,16 @@ impl Document {
                 target = (area.top, area.left);
             }
             TableOp::Split { .. } => {
-                (table.cells[index].rows, table.cells[index].columns) = (1, 1);
+                let cell = &mut table.cells[index];
+                let (bottom, right) = (cell.row + cell.rows, cell.column + cell.columns);
+                (cell.rows, cell.columns) = (1, 1);
+                let args = cell.args.clone();
                 table.fill();
+                for c in &mut table.cells {
+                    if (row..bottom).contains(&c.row) && (column..right).contains(&c.column) {
+                        c.args = args.clone();
+                    }
+                }
             }
             TableOp::Clear { to, .. } => {
                 let area = table.area(index, other(*to)?);
@@ -1058,6 +1419,75 @@ impl Document {
             TableOp::Width { percent, .. } => {
                 return self.table_width(found.range, *percent, at);
             }
+            TableOp::Style {
+                to,
+                fill,
+                align,
+                vertical,
+                padding,
+                ..
+            } => {
+                let area = table.area(index, other(*to)?);
+                let fill = match fill.as_deref() {
+                    None => None,
+                    Some("") => Some(None),
+                    Some("none") => Some(Some("none".to_owned())),
+                    Some(c) if is_colour(c) => Some(Some(format!("rgb(\"{c}\")"))),
+                    Some(_) => return Err(EditError::Protected),
+                };
+                let allowed = |value: &Option<String>, names: &[&str]| match value.as_deref() {
+                    Some(v) if !v.is_empty() && !names.contains(&v) => Err(EditError::Protected),
+                    _ => Ok(()),
+                };
+                allowed(align, &HORIZONTAL)?;
+                allowed(vertical, &VERTICAL)?;
+                if padding.as_deref().is_some_and(|p| {
+                    !p.is_empty() && !measure(&Some(p.to_owned()), &["cm", "mm", "in", "pt"], false)
+                }) {
+                    return Err(EditError::Protected);
+                }
+                for c in table.cells.iter_mut().filter(|c| area.holds(c)) {
+                    if let Some(fill) = &fill {
+                        set(&mut c.args, "fill", fill.clone());
+                    }
+                    if align.is_some() || vertical.is_some() {
+                        let old = setting(&c.args, "align");
+                        let pick = |new: &Option<String>, names: &[&str]| match new {
+                            Some(v) => (!v.is_empty()).then(|| v.clone()),
+                            None => axis(old, names).map(str::to_owned),
+                        };
+                        let parts: Vec<String> =
+                            [pick(align, &HORIZONTAL), pick(vertical, &VERTICAL)]
+                                .into_iter()
+                                .flatten()
+                                .collect();
+                        let value = (!parts.is_empty()).then(|| parts.join(" + "));
+                        set(&mut c.args, "align", value);
+                    }
+                    if let Some(padding) = padding {
+                        let value = (!padding.is_empty()).then(|| padding.clone());
+                        set(&mut c.args, "inset", value);
+                    }
+                }
+            }
+            TableOp::Borders { to, edges, .. } => {
+                let area = table.area(index, other(*to)?);
+                table.set_borders(area, edges).ok_or(EditError::Protected)?;
+            }
+            TableOp::Band { color, .. } => {
+                if color.as_deref().is_some_and(|c| !is_colour(c)) {
+                    return Err(EditError::Protected);
+                }
+                // Another fill would be hidden by this one, so it goes.
+                if color.is_some() {
+                    set(&mut table.args, "fill", None);
+                }
+                table.band = color.clone();
+            }
+            TableOp::Format { to, format, .. } => {
+                let end = other(*to)?;
+                return self.format_cells(&found, index, end, at, format);
+            }
         }
         if !table.sound() {
             return Err(EditError::Protected);
@@ -1074,11 +1504,85 @@ impl Document {
             .ok_or(EditError::Protected)?;
         let start = found.range.start;
         let cursor = start + cell.end;
+        // Changes of looks keep the caret and selection where they were.
+        if let TableOp::Style { to, .. } | TableOp::Borders { to, .. } = op {
+            let end = other(*to)?;
+            let place = |number: usize, was: usize| {
+                let old = &found.table.cells[number];
+                let now = new.table.covering(old.row, old.column)?;
+                let source = new.table.cells[now].source.as_ref()?;
+                let inside = was.saturating_sub(old.source.as_ref().map_or(was, |s| s.start));
+                Some(start + source.start + inside.min(source.len()))
+            };
+            let selected = (place(end, *to), place(index, at));
+            let (Some(anchor), Some(cursor)) = selected else {
+                return Err(EditError::Protected);
+            };
+            self.splice(found.range.clone(), written, at, cursor)?;
+            return Ok((anchor, cursor));
+        }
+        if let TableOp::Band { .. } = op {
+            let old = found.table.cells[index].source.clone();
+            let inside = old.map_or(0, |s| at - s.start);
+            let cursor = start + cell.start + inside.min(cell.len());
+            self.splice(found.range, written, at, cursor)?;
+            return Ok((cursor, cursor));
+        }
         self.splice(found.range, written, at, cursor)?;
         Ok(match op {
             TableOp::Move { .. } => (start + cell.start, cursor),
             _ => (cursor, cursor),
         })
+    }
+
+    /// Formats the text of each cell of an area, as one undo step.
+    fn format_cells(
+        &mut self,
+        found: &Found,
+        a: usize,
+        b: usize,
+        at: usize,
+        op: &FormatOp,
+    ) -> Result<(usize, usize), EditError> {
+        let table = &found.table;
+        let area = table.area(a, b);
+        let bodies: Vec<Range<usize>> = table
+            .cells
+            .iter()
+            .filter(|c| area.holds(c) && !c.body.trim().is_empty())
+            .filter_map(|c| c.source.clone())
+            .collect();
+        // A switch goes off only when every cell already has it.
+        let op = match op {
+            FormatOp::Toggle { style } => {
+                let all = bodies
+                    .iter()
+                    .all(|r| styles_of(self.text(), r.start, r.end).contains_key(style));
+                FormatOp::Set {
+                    style: style.clone(),
+                    value: (!all).then(String::new),
+                }
+            }
+            other => other.clone(),
+        };
+        let steps = self.undo_steps();
+        // From the last cell, so that the earlier ones do not move.
+        for body in bodies.iter().rev() {
+            if let Err(error) = self.format(body.start, body.end, &op) {
+                self.roll_back(steps);
+                return Err(error);
+            }
+        }
+        self.join_from(steps);
+        let ends = locate_start(self.text(), found.range.start).and_then(|new| {
+            let end = |number: usize| {
+                let old = &table.cells[number];
+                let now = new.table.covering(old.row, old.column)?;
+                Some(new.table.cells[now].source.as_ref()?.end)
+            };
+            Some((end(b)?, end(a)?))
+        });
+        ends.ok_or(EditError::InvalidOffset).or(Ok((at, at)))
     }
 
     /// Sets how much of the text width the table takes, by a block around it.
