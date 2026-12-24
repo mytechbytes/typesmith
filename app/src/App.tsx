@@ -4,6 +4,8 @@ import { CodePanel } from "./CodePanel";
 import { ReferencesPanel } from "./ReferencesPanel";
 import { SourcesPanel } from "./SourcesPanel";
 import { CommentsPanel } from "./CommentsPanel";
+import { ChangesPanel } from "./ChangesPanel";
+import { NOT_TRACKED, type Tracking } from "./changes";
 import { today, type Comment } from "./comments";
 import { NO_SOURCES, type SourcesInfo } from "./sources";
 import { NONE, captionAt, type Contents, type References } from "./references";
@@ -66,6 +68,12 @@ export function App() {
   const [author, setAuthor] = useState(() => stored("author", ""));
   const [activeComment, setActiveComment] = useState<number | null>(null);
   const [newComment, setNewComment] = useState(0);
+  const [tracked, setTracked] = useState<Tracking>(NOT_TRACKED);
+  const [activeChange, setActiveChange] = useState<number | null>(null);
+  /** For callbacks that outlive a render. */
+  const review = useRef({ author: "", tracked: NOT_TRACKED });
+  review.current = { author, tracked };
+  const reviewer = () => ({ author: review.current.author.trim(), date: today() });
   const [styleList, setStyleList] = useState<StyleInfo[]>([]);
   const [finding, setFinding] = useState(false);
   const [setup, setSetup] = useState<{ section: number; setup: PageSetup } | null>(null);
@@ -262,7 +270,7 @@ export function App() {
         const at = cursors.current.get(target.id)!;
         const other = selection.current;
         const selected = other === null || other === at ? null : { from: Math.min(at, other), to: Math.max(at, other) };
-        return invoke<Snapshot>("apply", { id: target.id, edit: make(at, selected) });
+        return invoke<Snapshot>("apply", { id: target.id, edit: make(at, selected), by: reviewer() });
       }),
     [run],
   );
@@ -406,6 +414,7 @@ export function App() {
             query,
             with: withText,
             only,
+            by: reviewer(),
           });
           resolve(done);
           return done.snapshot;
@@ -538,7 +547,7 @@ export function App() {
         const state = await invoke<TableState | null>("table_state", { id: target.id, at });
         if (!state) return;
         if (!state.inList) return invoke<Snapshot>("table", { id: target.id, op: { op: "move", at, to: key } });
-        if (key === "down") return invoke<Snapshot>("apply", { id: target.id, edit: { kind: "paragraph", at } });
+        if (key === "down") return invoke<Snapshot>("apply", { id: target.id, edit: { kind: "paragraph", at }, by: reviewer() });
         const op = { op: "level", by: key === "next" ? 1 : -1 };
         return invoke<Snapshot>("paragraph", { id: target.id, from: at, to: at, op });
       }),
@@ -780,7 +789,26 @@ export function App() {
         },
         cleanCopy: () =>
           run(async () => (open.current ? void (await invoke("save_clean_copy", { id: open.current.id })) : undefined)),
-        exportPdf: () => run(async () => (open.current ? invoke("export_pdf", { id: open.current.id }) : undefined)),
+        track: () => {
+          const on = !review.current.tracked.on;
+          // Changes are signed, so the panel asks for a name first.
+          if (on) panel("changes", true);
+          run(async () => {
+            const target = open.current;
+            if (!target) return;
+            const cursor = cursors.current.get(target.id)!;
+            return invoke<Snapshot>("track", { id: target.id, op: { op: "switch", on }, cursor });
+          });
+        },
+        exportPdf: () =>
+          run(async () => {
+            if (!open.current) return;
+            const waiting = review.current.tracked.changes.length;
+            if (waiting) {
+              setNotice(`${waiting} tracked ${waiting === 1 ? "change is" : "changes are"} waiting. The PDF shows the text with them accepted.`);
+            }
+            return invoke("export_pdf", { id: open.current.id });
+          }),
         close: () => onDocument("close", { which: "one" }),
         closeOthers: () => onDocument("close", { which: "others" }),
         closeAll: () => onDocument("close", { which: "all" }),
@@ -1051,6 +1079,22 @@ export function App() {
     };
   }, [document?.id, document?.text]);
   useEffect(() => localStorage.setItem("author", author), [author]);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setTracked(NOT_TRACKED);
+    let latest = true;
+    void invoke<Tracking>("tracking_info", { id }).then((now) => latest && setTracked(now));
+    return () => {
+      latest = false;
+    };
+  }, [document?.id, document?.text]);
+  const track = (op: object) =>
+    run(async () => {
+      const target = open.current;
+      if (!target) return;
+      const cursor = cursors.current.get(target.id)!;
+      return invoke<Snapshot>("track", { id: target.id, op, cursor });
+    });
   /** `make` is given the selection or caret, after any typing still on its way. */
   const comment = (make: (from: number, to: number) => object) =>
     run(async () => {
@@ -1177,11 +1221,29 @@ export function App() {
         reply={(id, text) => comment(() => ({ op: "reply", id, text, ...signed() }))}
         go={(item) => {
           setActiveComment(item.id);
+          setActiveChange(null);
           if (view === "design") select(null, item.from);
           else goTo(item.from);
         }}
         active={activeComment}
         focusNew={newComment}
+        cleanCopy={() => command("cleanCopy")}
+        disabled={!document}
+      />
+    ),
+    changes: (
+      <ChangesPanel
+        tracked={tracked}
+        author={author}
+        setAuthor={setAuthor}
+        change={track}
+        toggle={() => command("track")}
+        go={(item) => {
+          setActiveChange(item.id);
+          if (view === "design") select(null, item.from);
+          else goTo(item.from);
+        }}
+        active={activeChange}
         cleanCopy={() => command("cleanCopy")}
         disabled={!document}
       />
@@ -1252,7 +1314,7 @@ export function App() {
     ),
   };
   const panels = { layout, setLayout, content };
-  const active = [view, ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
+  const active = [view, ...(tracked.on ? ["track"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
 
   return (
     <div className="shell">
@@ -1437,11 +1499,25 @@ export function App() {
             fragment={fragment}
             level={(by) => arrange({ op: "level", by })}
             symbols={symbols}
-            commented={comments.filter((c) => !c.resolved)}
-            activeComment={activeComment}
-            openComment={(id) => {
-              setActiveComment(id);
-              panel("comments", true);
+            review={[
+              ...comments
+                .filter((c) => !c.resolved)
+                .map((c) => ({ key: `comment ${c.id}`, kind: "commented" as const, from: c.from, to: c.to })),
+              ...tracked.changes.map((c) => ({
+                key: `change ${c.id}`,
+                kind: c.deletion ? ("deleted" as const) : ("inserted" as const),
+                from: c.from,
+                to: c.to,
+              })),
+            ]}
+            activeReview={
+              activeChange !== null ? `change ${activeChange}` : activeComment !== null ? `comment ${activeComment}` : null
+            }
+            openReview={(key) => {
+              const [what, id] = key.split(" ");
+              setActiveComment(what === "comment" ? Number(id) : null);
+              setActiveChange(what === "change" ? Number(id) : null);
+              panel(what === "comment" ? "comments" : "changes", true);
             }}
             band={region && laid[editing] ? { page: editing, ...band(laid[editing], headers, kindOf(region)) } : null}
             doubleClick={doubleClick}
@@ -1506,6 +1582,7 @@ export function App() {
         <button className="status" onClick={() => panel("diagnostics", true)}>
           {failed ? `${failed} ${failed === 1 ? "error" : "errors"}` : "Ready"}
         </button>
+        {tracked.on && <span>Tracking text changes (formatting and objects are not tracked)</span>}
         <span>{refresh === null ? "" : `Refresh ${refresh} ms`}</span>
         <span className="end">
           <button aria-pressed={view === "design"} onClick={() => command("design")}>

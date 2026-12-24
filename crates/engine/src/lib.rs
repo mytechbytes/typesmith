@@ -28,6 +28,7 @@ mod structure;
 mod styles;
 mod symbols;
 mod table;
+mod track;
 
 pub use citation::{Citation, Citations, CiteOp, STYLES, citations};
 pub use code::{CODE_FOLDER, Code, CodeKind, CodeOp, DocumentCode, code_files, codes};
@@ -69,3 +70,4 @@ pub use table::{
     CellMove, ClipCell, Edge, Group, GroupState, HiddenRow, Line, RepeatState, Rule, TableClip,
     TableLook, TableOp, TableState, table_at, table_copy,
 };
+pub use track::{Reviewer, TrackOp, Tracked, Tracking, tracking};

@@ -11,6 +11,7 @@ use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use crate::document::{Document, EditError};
 use crate::fragment::fragment;
 use crate::table;
+use crate::track;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -184,31 +185,55 @@ pub fn comments(text: &str) -> Vec<Comment> {
         .collect()
 }
 
-/// The source with every comment taken out, for passing on.
+/// The source with all review data taken out, for passing on. Tracked changes
+/// stand as accepted.
 pub fn without_comments(text: &str) -> String {
+    let mut ranges: Vec<_> = markers(text).into_iter().map(|m| m.0).collect();
+    ranges.extend(track::marker_ranges(text));
+    ranges.sort_by_key(|r| r.start);
     let mut out = text.to_owned();
-    for (range, _) in markers(text).iter().rev() {
-        out.replace_range(range.clone(), "");
+    for range in ranges.into_iter().rev() {
+        // A line that held only the marker goes with it.
+        let line = out[..range.start].rfind('\n').map_or(0, |i| i + 1);
+        let rest = &out[range.end..];
+        let gap = rest.len() - rest.trim_start_matches('\r').len();
+        if line == range.start
+            && rest[gap..].starts_with('\n')
+            && &out[range.clone()] == "/*track*/"
+        {
+            out.replace_range(range.start..range.end + gap + 1, "");
+        } else {
+            out.replace_range(range, "");
+        }
     }
     out
 }
 
-/// Where the marker ending at `at` begins.
+fn ours(comment: &str) -> bool {
+    read(comment).is_some() || track::is_marker(comment)
+}
+
+/// Where the review marker ending at `at` begins.
 pub(crate) fn marker_before(text: &str, at: usize) -> Option<usize> {
     if !text.get(..at)?.ends_with("*/") {
         return None;
     }
-    let found = markers(text).into_iter().find(|m| m.0.end == at);
-    found.map(|m| m.0.start)
+    let mut start = at;
+    // The innermost `/*` that makes a whole marker.
+    while let Some(found) = text[..start].rfind("/*") {
+        start = found;
+        if ours(&text[start..at]) {
+            return Some(start);
+        }
+    }
+    None
 }
 
-/// Where the marker starting at `at` ends.
+/// Where the review marker starting at `at` ends.
 pub(crate) fn marker_after(text: &str, at: usize) -> Option<usize> {
-    if !text.get(at..)?.starts_with("/*") {
-        return None;
-    }
-    let found = markers(text).into_iter().find(|m| m.0.start == at);
-    found.map(|m| m.0.end)
+    let rest = text.get(at..)?.strip_prefix("/*")?;
+    let end = at + 2 + rest.find("*/")? + 2;
+    ours(&text[at..end]).then_some(end)
 }
 
 impl Document {

@@ -117,3 +117,34 @@ Saved a copy without comments: the copy had none and the original kept it.
 
 Not yet tried in the app: deleting a comment and Backspace beside a marker (both
 have automated tests).
+
+## Part 4: track changes
+
+Track Changes on the Review tab records text that is typed, deleted, replaced or
+pasted. Added words are underlined in green; a red mark shows where words were
+deleted, and the Changes panel says which. Each change, or all of them, can be
+accepted or rejected. The switch is kept in the document, so the next person to
+open it is tracked too. Changes are signed with the same name as comments.
+
+In the `.typ` file, added text sits between two block comments and deleted source
+is kept inside one. The printed page is therefore always the text with every
+change accepted, and the PDF holds no review data. Exporting says how many
+changes are waiting. Rejecting puts back exactly what was there. A clean copy
+accepts everything and drops comments.
+
+Not tracked: formatting, tables, pictures and other commands, and text typed in
+Source view. An edit is refused where its markers would be what keeps two pieces
+of markup apart. Anyone given the `.typ` file can read deleted text.
+
+### Checked
+
+Automated tests: rejecting restores the original and accepting gives the plain
+result, for typing, Backspace, Delete and Enter at every position of a sample,
+and for long runs of mixed edits.
+
+In the running app: switched tracking on, typed a word, replaced another, saw the
+marks and the list, rejected one change, accepted the rest, switched tracking off
+and saved. The file held exactly the expected text.
+
+Not yet tried in the app: Backspace while tracking (covered by automated tests),
+opening a change from the page, and the notice on export.

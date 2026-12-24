@@ -39,9 +39,9 @@ function show(cursor: number, anchor: number | null = null) {
   act(() =>
     root.render(
       <DesignView
-        commented={[]}
-        activeComment={null}
-        openComment={() => {}}
+        review={[]}
+        activeReview={null}
+        openReview={() => {}}
         pages={[page]}
         pictures={new Map()}
         source={new Uint8Array(40)}

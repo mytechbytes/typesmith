@@ -5,7 +5,7 @@ use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::code;
-use crate::comment;
+use crate::comment::{self, without_comments};
 use crate::data;
 use crate::find::{Query, search};
 use crate::format::{FormatOp, Styles, format, styles_of};
@@ -17,6 +17,7 @@ use crate::picture::{PictureOp, picture_before};
 use crate::section::{self, Section};
 use crate::styles::{self, Definition, StyleOp};
 use crate::table;
+use crate::track::{self, Reviewer, common_prefix, common_suffix};
 
 /// A visual editing operation. Offsets are UTF-8 byte offsets into the source.
 #[derive(Debug, Clone, Deserialize)]
@@ -133,6 +134,7 @@ pub struct Document {
     undo: Vec<Change>,
     redo: Vec<Change>,
     saved: String,
+    reviewer: Reviewer,
 }
 
 impl Document {
@@ -142,6 +144,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             saved: text,
+            reviewer: Reviewer::default(),
         }
     }
 
@@ -224,18 +227,33 @@ impl Document {
         self.commit(range, inserted, prefix, cursor, typing);
     }
 
+    /// Whose changes are recorded while the document tracks them.
+    pub fn set_reviewer(&mut self, reviewer: Reviewer) {
+        self.reviewer = reviewer;
+    }
+
     /// Applies a visual edit and returns the new cursor offset.
     pub fn apply(&mut self, edit: &Edit) -> Result<usize, EditError> {
+        if self.text().contains("/*track*/") && track::tracking(self.text()).on {
+            let by = self.reviewer.clone();
+            // The trial copy inside must not record its own.
+            return self.apply_tracked(edit, &by);
+        }
+        self.apply_plain(edit)
+    }
+
+    /// The edit itself, with nothing recorded.
+    pub(crate) fn apply_plain(&mut self, edit: &Edit) -> Result<usize, EditError> {
         // A comment's marker is stepped over, never deleted a character at a time.
         match edit {
             Edit::Backspace { at } => {
                 if let Some(start) = comment::marker_before(self.text(), *at) {
-                    return self.apply(&Edit::Backspace { at: start });
+                    return self.apply_plain(&Edit::Backspace { at: start });
                 }
             }
             Edit::Delete { at } => {
                 if let Some(end) = comment::marker_after(self.text(), *at) {
-                    return self.apply(&Edit::Delete { at: end });
+                    return self.apply_plain(&Edit::Delete { at: end });
                 }
             }
             _ => {}
@@ -261,7 +279,7 @@ impl Document {
             let typing = matches!(edit, Edit::Insert { text, .. } if text.chars().count() == 1);
             return self
                 .within(region.clone(), from, typing, |sub| {
-                    let cursor = sub.apply(&inner)?;
+                    let cursor = sub.apply_plain(&inner)?;
                     Ok((cursor, cursor))
                 })
                 .map(|cursor| cursor + region.start);
@@ -812,6 +830,42 @@ impl Document {
         Ok(())
     }
 
+    /// Writes `marked`, which is `plain` with review markers in it. It is
+    /// refused unless every marker reads as one and the code is that of `plain`.
+    pub(crate) fn replace_marked(
+        &mut self,
+        marked: &str,
+        plain: &str,
+        cursor_before: usize,
+        cursor_after: usize,
+    ) -> Result<(), EditError> {
+        let candidate = Source::detached(marked.to_owned());
+        let plain_source = Source::detached(plain.to_owned());
+        let code = |source: &Source| -> Vec<_> {
+            protected(source)
+                .into_iter()
+                .filter(|l| l.0 != SyntaxKind::BlockComment)
+                .map(|l| (l.0, l.1))
+                .collect()
+        };
+        // The markers must not be what keeps words apart, or accepting the
+        // change would glue them.
+        let accepted = Source::detached(without_comments(marked));
+        if accepted.text() != without_comments(plain)
+            || code(&candidate) != code(&plain_source)
+            || code(&candidate) != code(&accepted)
+            || (broken(&candidate) && !broken(&self.source))
+        {
+            return Err(EditError::Protected);
+        }
+        let head = common_prefix(self.text(), marked);
+        let tail = common_suffix(&self.text()[head..], &marked[head..]);
+        let range = head..self.text().len() - tail;
+        let inserted = marked[head..marked.len() - tail].to_owned();
+        self.commit(range, inserted, cursor_before, cursor_after, false);
+        Ok(())
+    }
+
     /// Runs a command on a header or footer as if it were the whole document,
     /// so that nothing reaches outside its brackets.
     pub(crate) fn within<T>(
@@ -1235,12 +1289,12 @@ fn last_unit(before: &str) -> usize {
 pub(crate) fn escape(before: &str, text: &str, after: &str) -> String {
     let mut out = String::new();
     let mut line = before.rsplit('\n').next().unwrap_or("");
-    while let Some(rest) = line
+    while let Some((_, after)) = line
         .trim_start()
-        .strip_prefix("/*comment:")
-        .or_else(|| line.trim_start().strip_prefix("/*end:"))
+        .strip_prefix("/*")
+        .and_then(|rest| rest.split_once("*/"))
     {
-        line = rest.split_once("*/").map_or("", |(_, after)| after);
+        line = after;
     }
     // Markup inside `[` also starts a line.
     let opens = line.ends_with('[') && !line.ends_with("\\[");
@@ -1447,20 +1501,4 @@ fn collect(
     for child in node.children() {
         collect(&child, range, removed, wrappers);
     }
-}
-
-fn common_prefix(a: &str, b: &str) -> usize {
-    a.char_indices()
-        .zip(b.chars())
-        .find(|((_, x), y)| x != y)
-        .map_or_else(|| a.len().min(b.len()), |((i, _), _)| i)
-}
-
-fn common_suffix(a: &str, b: &str) -> usize {
-    a.chars()
-        .rev()
-        .zip(b.chars().rev())
-        .take_while(|(x, y)| x == y)
-        .map(|(x, _)| x.len_utf8())
-        .sum()
 }

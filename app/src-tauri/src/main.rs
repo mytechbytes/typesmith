@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod changes;
 mod comments;
 mod data;
 mod menu;
@@ -18,9 +19,10 @@ use tauri_plugin_dialog::{
 use typesmith_engine::{
     Block, Component, ComponentOp, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp,
     Heading, Inline, InlineOp, Named, Page, PageSetup, ParagraphOp, PictureOp, PlacedCell,
-    PlacedMark, PlacedPicture, PlacedShape, Properties, Query, Region, Renderer, StyleInfo,
-    StyleOp, Styles, TableClip, TableOp, TableState, component_at, find, inline_at, outline,
-    paragraph_styles, properties, section_at, style_list, styles_of, symbols, table_at, table_copy,
+    PlacedMark, PlacedPicture, PlacedShape, Properties, Query, Region, Renderer, Reviewer,
+    StyleInfo, StyleOp, Styles, TableClip, TableOp, TableState, component_at, find, inline_at,
+    outline, paragraph_styles, properties, section_at, style_list, styles_of, symbols, table_at,
+    table_copy,
 };
 use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
 
@@ -377,9 +379,10 @@ async fn export_pdf(handle: AppHandle, id: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn apply(app: State<App>, id: u32, edit: Edit) -> Result<Snapshot, String> {
+fn apply(app: State<App>, id: u32, edit: Edit, by: Reviewer) -> Result<Snapshot, String> {
     let mut workspace = app.workspace.lock().unwrap();
     let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    tab.document.set_reviewer(by);
     let cursor = tab
         .document
         .apply(&edit)
@@ -597,9 +600,11 @@ fn replace_text(
     query: Query,
     with: String,
     only: Option<usize>,
+    by: Reviewer,
 ) -> Result<ReplaceResult, String> {
     let mut workspace = app.workspace.lock().unwrap();
     let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    tab.document.set_reviewer(by);
     let done = tab.document.replace_matches(&query, &with, only)?;
     Ok(ReplaceResult {
         snapshot: snapshot(&workspace, done.cursor),
@@ -1001,6 +1006,8 @@ fn main() {
             sources::delete_source,
             sources::import_sources,
             sources::cite,
+            changes::tracking_info,
+            changes::track,
             comments::comments_list,
             comments::comment,
             comments::save_clean_copy,
