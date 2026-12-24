@@ -269,6 +269,9 @@ impl Document {
                 if let Some(result) = self.remove_note(*at, true) {
                     return result;
                 }
+                if let Some(result) = self.remove_cite(*at, true) {
+                    return result;
+                }
                 if let Some(length) = picture_before(&self.text()[..*at]) {
                     let start = at - length;
                     let (cursor, _) = self.picture(&PictureOp::Remove { at: start })?;
@@ -293,6 +296,9 @@ impl Document {
                     return result;
                 }
                 if let Some(result) = self.remove_note(*at, false) {
+                    return result;
+                }
+                if let Some(result) = self.remove_cite(*at, false) {
                     return result;
                 }
                 let mut range = self.forward(*at)?;

@@ -3,6 +3,7 @@
 mod data;
 mod menu;
 mod packages;
+mod sources;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -994,6 +995,11 @@ fn main() {
             packages::script,
             packages::references,
             packages::reference,
+            sources::sources_info,
+            sources::write_source,
+            sources::delete_source,
+            sources::import_sources,
+            sources::cite,
             packages::new_from_template,
             data::save_data,
             data::load_data,

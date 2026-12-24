@@ -2,6 +2,8 @@ import { PackageBar } from "./PackageBar";
 import { TemplateDialog } from "./TemplateDialog";
 import { CodePanel } from "./CodePanel";
 import { ReferencesPanel } from "./ReferencesPanel";
+import { SourcesPanel } from "./SourcesPanel";
+import { NO_SOURCES, type SourcesInfo } from "./sources";
 import { NONE, captionAt, type Contents, type References } from "./references";
 import type { CodeItem } from "./script";
 import { TemplateSettings } from "./TemplateSettings";
@@ -987,6 +989,46 @@ export function App() {
     reference((at) => ({ op: "insertNote", at, kind, text: "" }), setNoteFocus);
   };
 
+  const [sourcesInfo, setSourcesInfo] = useState<SourcesInfo>(NO_SOURCES);
+  const [sourcesRevision, setSourcesRevision] = useState(0);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setSourcesInfo(NO_SOURCES);
+    let latest = true;
+    void invoke<SourcesInfo>("sources_info", { id }).then((now) => latest && setSourcesInfo(now));
+    return () => {
+      latest = false;
+    };
+  }, [document?.id, document?.text, sourcesRevision]);
+
+  /** A change to the file of sources, after which the page is laid out again. */
+  const changeSources = (command: string, args: Record<string, unknown> = {}) =>
+    new Promise<boolean>((resolve) =>
+      run(async () => {
+        if (!open.current) return resolve(false);
+        try {
+          const done = await invoke<unknown>(command, { id: open.current.id, ...args });
+          // Adding the first source may have saved the document.
+          const next = await invoke<Snapshot>("state");
+          setSourcesRevision((r) => r + 1);
+          void render(performance.now());
+          resolve(done !== false);
+          return next;
+        } catch (error) {
+          resolve(false);
+          throw error;
+        }
+      }),
+    );
+
+  const cite = (make: (at: number) => object) =>
+    run(async () => {
+      const target = open.current;
+      if (!target) return;
+      const cursor = cursors.current.get(target.id)!;
+      return invoke<Snapshot>("cite", { id: target.id, op: make(cursor), cursor });
+    });
+
   const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
   const [dataRevision, setDataRevision] = useState(0);
   useEffect(() => {
@@ -1067,6 +1109,22 @@ export function App() {
         }}
         addContents={addContents}
         atCaret={(op) => reference((at) => ({ ...op, at }))}
+        go={(at) => {
+          setView("source");
+          goTo(at);
+        }}
+        disabled={!document}
+      />
+    ),
+    sources: (
+      <SourcesPanel
+        key={document?.id}
+        info={sourcesInfo}
+        cite={(key, supplement, prose) => cite((at) => ({ op: "cite", at, key, supplement, prose, file: "" }))}
+        change={(op) => cite(() => op)}
+        save={(key, fields) => changeSources("write_source", { key, fields })}
+        remove={(key) => void changeSources("delete_source", { key })}
+        importFile={() => void changeSources("import_sources")}
         go={(at) => {
           setView("source");
           goTo(at);

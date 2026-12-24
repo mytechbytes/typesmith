@@ -9,6 +9,7 @@ use typst::{Library, LibraryExt};
 use typst_syntax::ast;
 use typst_syntax::{LinkedNode, Source, SyntaxKind, parse};
 
+use crate::citation;
 use crate::data;
 use crate::document::{Document, EditError};
 use crate::header;
@@ -189,6 +190,7 @@ pub fn code_items(text: &str) -> Vec<CodeItem> {
             && !found.targets.iter().any(|t| t.from == item.from)
             && !numbering.as_ref().is_some_and(|r| r.contains(&item.from))
     });
+    out.retain(|item| !citation::is_list(text, item.from));
     // The list of endnotes is looked after with the notes.
     out.retain(|item| !item.source.starts_with("#dc-"));
     out

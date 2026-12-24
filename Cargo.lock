@@ -5515,10 +5515,12 @@ name = "typesmith-engine"
 version = "0.1.0"
 dependencies = [
  "comemo",
+ "hayagriva",
  "jsonschema",
  "regex",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "typst",

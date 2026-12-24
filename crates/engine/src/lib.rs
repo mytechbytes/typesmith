@@ -1,6 +1,7 @@
 //! The TypeSmith engine. The `.typ` text is the only document model: it is
 //! compiled for display and export, and visual edits are small patches to it.
 
+mod citation;
 mod code;
 mod component;
 mod condition;
@@ -12,6 +13,7 @@ mod fragment;
 mod header;
 mod inline;
 mod layout;
+mod library;
 mod packages;
 mod page;
 mod paragraph;
@@ -26,6 +28,7 @@ mod styles;
 mod symbols;
 mod table;
 
+pub use citation::{Citation, Citations, CiteOp, STYLES, citations};
 pub use code::{CODE_FOLDER, Code, CodeKind, CodeOp, DocumentCode, code_files, codes};
 pub use component::{Component, ComponentOp, Kind, component_at};
 pub use condition::{BlockOp, Condition, Watermark, conditions, watermark};
@@ -41,6 +44,10 @@ pub use header::{HeaderOp, Region, regions};
 pub use inline::{Inline, InlineKind, InlineOp, inline_at};
 pub use layout::{Diagnostic, FontFamily, Glyph, Page, Renderer};
 pub use layout::{PlacedCell, PlacedCode, PlacedMark, PlacedPicture, PlacedShape};
+pub use library::{
+    FIELDS, Format, SourceRecord, merge as merge_sources, remove as remove_source,
+    save as save_source, sources,
+};
 pub use packages::{Packages, Template, templates};
 pub use page::{PageSetup, page_setup};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};

@@ -56,3 +56,33 @@ adding a bookmark, saving and compiling with the command line tool.
 Not yet tried in the app: page and title references, renaming and removing a
 bookmark, a captioned picture, a broken reference, and a table long enough to
 break across pages.
+
+## Part 2: citations
+
+The Sources panel (Citations on the References tab) keeps a document's sources
+in a file beside it: a new one is Hayagriva YAML, an imported BibTeX file stays
+BibTeX. Sources are added and edited with a form; saving rewrites only the
+fields that changed. Citing a source writes Typst's `cite`, with a page and the
+author in the sentence if wanted, and the first citation adds the list of works
+at the end. The list's style is chosen from IEEE, APA, Chicago, MLA, Harvard and
+Vancouver. A cited source cannot be removed. Importing into existing sources
+adds those with new keys; BibTeX is converted when added to YAML, but YAML is
+not added to BibTeX.
+
+Limits: the file must sit beside the document. The form edits one journal or
+book title, volume and issue; richer records are kept as written. `@key`
+citations typed by hand print but are not listed. The list of works goes with
+the last citation, unless it was moved or edited, or something else cites.
+
+### Checked
+
+Automated tests of reading and changing both formats, adding, removing and
+merging records, the first citation bringing its list, and every style laying
+out.
+
+In the running app: added a source, cited it with a page, changed the style to
+APA, edited the title, saved, compiled the document with the Typst command line,
+removed the citation and undid it.
+
+Not yet tried in the app: importing a file, a BibTeX library, removing a source,
+the author-in-sentence form.

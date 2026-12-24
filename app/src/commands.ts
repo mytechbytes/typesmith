@@ -86,6 +86,7 @@ export const commands: Record<string, Command> = {
   contents: { label: "Contents", icon: TableOfContents, help: "Insert a table of contents", needsDocument: doc },
   footnote: { label: "Footnote", icon: BookOpen, help: "Insert a footnote", needsDocument: doc },
   endnote: { label: "Endnote", icon: BookOpen, help: "Insert a note listed at the end", needsDocument: doc },
+  "panel:sources": { label: "Citations", icon: BookMarked, help: "Sources and citations" },
   "panel:references": { label: "Manage", icon: PanelLeft, help: "Show or hide contents and notes" },
   comment: { label: "Comment", icon: MessageSquare, help: "Comment on the selection", later: 7 },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
@@ -122,7 +123,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Indent and spacing", items: [] },
     { name: "Page", items: ["pageSetup", "columns", "breaks", "sectionBreak"] },
   ],
-  References: [{ name: "References", items: ["contents", "footnote", "endnote", "panel:references"] }],
+  References: [{ name: "References", items: ["contents", "footnote", "endnote", "panel:references", "panel:sources"] }],
   Review: [{ name: "Review", items: ["comment"] }],
   View: [
     { name: "Views", items: ["design", "source"] },
@@ -130,7 +131,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Code", items: ["panel:code"] },
   ],
   Window: [
-    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties", "panel:data", "panel:code", "panel:references"] },
+    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties", "panel:data", "panel:code", "panel:references", "panel:sources"] },
     { name: "Layout", items: ["resetLayout"] },
   ],
   Help: [{ name: "Help", items: ["help"] }],

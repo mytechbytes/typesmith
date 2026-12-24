@@ -30,7 +30,7 @@ pub struct DataInfo {
 }
 
 /// Only a plain file beside the document is ever read or written.
-fn beside(tab: &Tab, file: &str) -> Option<PathBuf> {
+pub(crate) fn beside(tab: &Tab, file: &str) -> Option<PathBuf> {
     let mut parts = Path::new(file).components();
     let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
     let folder = tab.path()?.parent()?;
@@ -101,7 +101,7 @@ pub fn data_info(app: State<App>, id: u32) -> Result<DataInfo, String> {
 }
 
 /// Data lives beside the document, so it needs a folder first.
-fn saved(handle: &AppHandle, id: u32) -> Result<bool, String> {
+pub(crate) fn saved(handle: &AppHandle, id: u32) -> Result<bool, String> {
     let has_folder = || -> Result<bool, String> {
         let app = handle.state::<App>();
         let workspace = app.workspace.lock().unwrap();
