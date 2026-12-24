@@ -1,5 +1,7 @@
 import { PackageBar } from "./PackageBar";
 import { TemplateDialog } from "./TemplateDialog";
+import { TemplateSettings } from "./TemplateSettings";
+import type { Settings } from "./settings";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
@@ -905,6 +907,18 @@ export function App() {
     goTo(fromEditor(document.text, atLine(lines, problem.line, problem.column!)));
   };
 
+  const [settings, setSettings] = useState<Settings | null>(null);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setSettings(null);
+    let latest = true;
+    void invoke<Settings | null>("template_settings", { id }).then((found) => latest && setSettings(found));
+    return () => {
+      latest = false;
+    };
+    // A download makes the template's settings readable.
+  }, [document?.id, document?.text, downloading]);
+
   const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
   const [dataRevision, setDataRevision] = useState(0);
   useEffect(() => {
@@ -1002,6 +1016,15 @@ export function App() {
         reshape={(next) => component && onDocument("component", { op: { op: "change", at: component.from, component: next } })}
         remove={(keep) => component && onDocument("component", { op: { op: "remove", at: component.from, keep } })}
         disabled={!document || view !== "design" || failed > 0}
+        settings={
+          settings && (
+            <TemplateSettings
+              key={document?.id}
+              found={settings}
+              change={(path, value) => onDocument("set_setting", { path, value, cursor })}
+            />
+          )
+        }
         document={<PropertyForm document={document} apply={(properties) => onDocument("set_properties", { properties, cursor })} />}
       />
     ),

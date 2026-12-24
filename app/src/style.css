@@ -178,3 +178,7 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .templates .template[aria-pressed="true"] { border-color: #3b6fd4; box-shadow: 0 0 0 1px #3b6fd4; }
 .templates .template small { flex-basis: 100%; }
 .templates .found { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; }
+.template-settings, .template-settings details { display: flex; flex-direction: column; gap: 8px; }
+.template-settings details:not([open]) { display: block; }
+.template-settings fieldset { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.inspector .template-settings label > select { flex: 1; min-width: 0; }

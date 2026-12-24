@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
-use typesmith_engine::{Packages, Template};
+use typesmith_engine::{Packages, Settings, Template};
 
 use crate::{App, Snapshot, current, data, files, home, snapshot};
 
@@ -72,4 +72,31 @@ pub async fn new_from_template(handle: AppHandle, template: String) -> Result<Sn
     let mut workspace = app.workspace.lock().unwrap();
     workspace.open(&document).map_err(|e| e.to_string())?;
     Ok(snapshot(&workspace, Some(0)))
+}
+
+/// The settings of the open document's template, if it has one installed.
+#[tauri::command]
+pub fn template_settings(app: State<App>, id: u32) -> Result<Option<Settings>, String> {
+    let (text, _) = contents(&app, id)?;
+    Ok(typesmith_engine::template_settings(
+        &text,
+        &Packages::default(),
+    ))
+}
+
+#[tauri::command]
+pub fn set_setting(
+    app: State<App>,
+    id: u32,
+    path: Vec<String>,
+    value: Option<String>,
+    cursor: usize,
+) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let cursor = tab
+        .document
+        .set_setting(&path, value.as_deref(), cursor, &Packages::default())
+        .map_err(|_| "That value does not suit this setting.")?;
+    Ok(snapshot(&workspace, Some(cursor)))
 }

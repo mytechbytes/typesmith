@@ -47,6 +47,8 @@ interface Props {
   watermark: Watermark | null;
   setWatermark: (mark: Watermark | null) => void;
   changeCode: (at: number, code: Code) => void;
+  /** The form for the document's template, if it has one. */
+  settings: ReactNode;
   removeCode: (at: number) => void;
   selectCells: (scope: Scope) => void;
   /** Title and author. */
@@ -176,7 +178,13 @@ function TextStyles({ character, format, paragraph, styles, restyle, fonts }: Pr
 export function Inspector(props: Props) {
   const [tab, setTab] = useState<"design" | "styles">("design");
   const { picture, change, paragraph, arrange, disabled, component, reshape, remove, inline, restyleInline, removeInline, table, changeTable, selectCells, lists } = props;
-  if (disabled) return <>{props.document}</>;
+  if (disabled)
+    return (
+      <>
+        {props.settings}
+        {props.document}
+      </>
+    );
   return (
     <div className="inspector" data-keeps-focus>
       <div className="inspector-tabs" role="tablist">
@@ -186,6 +194,7 @@ export function Inspector(props: Props) {
           </button>
         ))}
       </div>
+      {!picture && !table && !inline && !component && tab === "design" && props.settings}
       {!picture && table && tab === "design" && <TableSettings table={table} change={changeTable} select={selectCells} />}
       {!picture && table && tab === "design" && <RepeatSettings table={table} lists={lists} change={changeTable} />}
       {!picture && table && tab === "design" && (

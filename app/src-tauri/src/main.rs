@@ -988,6 +988,8 @@ fn main() {
             packages::missing_packages,
             packages::download_packages,
             packages::template_list,
+            packages::template_settings,
+            packages::set_setting,
             packages::new_from_template,
             data::save_data,
             data::load_data,

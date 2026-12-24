@@ -67,3 +67,28 @@ saving, and compiling the file with the command line tool.
 
 Not yet tried in the app: creating `basic-report`, the GST invoice or a browsed
 template through the dialog, and a failed download.
+
+## Part 3
+
+When a document is shown with a function from a package, the Properties panel
+lists that template's settings, read from the function's definition: those the
+document sets first, the rest under "more settings" with the template's own
+value shown. Text, numbers, yes or no, and dates can be filled in; emptying a
+box goes back to the template's own value. Text inside groups already written,
+such as the sender's name, can be edited. Each change is written into the call
+and can be undone.
+
+Limits: fonts and the like are typed by name. Colours, themes, images, lists and
+new entries in a group are changed in Source view. Only templates from packages
+are read, not functions of your own.
+
+### Checked
+
+Automated tests of reading settings through a re-exported function, writing
+text, numbers, yes or no, dates and group entries, removing them, and adding one
+to each shape of call; on request, the same on `invoice-pro` and `basic-report`.
+In the running app on `invoice-pro`: changing the sender's name, filling in an
+unused setting, undoing it, saving and compiling with the command line tool.
+
+Not yet tried in the app: `basic-report`, a yes or no setting, picking a date
+and a value the template refuses.

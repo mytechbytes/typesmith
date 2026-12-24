@@ -59,7 +59,7 @@ fn imports(text: &str) -> Vec<String> {
 }
 
 /// `path` as imported by the file `from`, within `root`.
-fn joined(root: &Path, from: &Path, path: &str) -> Option<PathBuf> {
+pub(crate) fn joined(root: &Path, from: &Path, path: &str) -> Option<PathBuf> {
     let mut out = match path.strip_prefix('/') {
         Some(_) => root.to_owned(),
         None => from.parent()?.to_owned(),
@@ -185,7 +185,7 @@ impl Packages {
 }
 
 /// The file a package is imported through.
-fn entry(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn entry(folder: &Path) -> Option<PathBuf> {
     let manifest = manifest(folder)?;
     joined(
         folder,
