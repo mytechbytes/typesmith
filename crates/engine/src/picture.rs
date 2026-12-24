@@ -60,7 +60,7 @@ pub enum PictureOp {
     },
 }
 
-fn quoted(value: &str) -> String {
+pub(crate) fn quoted(value: &str) -> String {
     let mut out = String::from("\"");
     for c in value.chars() {
         match c {
@@ -140,7 +140,7 @@ pub(crate) fn write(picture: &Picture) -> String {
 }
 
 /// A number with one of the units the Studio writes.
-fn length(expr: ast::Expr) -> Option<String> {
+pub(crate) fn length(expr: ast::Expr) -> Option<String> {
     let ast::Expr::Numeric(value) = expr else {
         return None;
     };
@@ -164,7 +164,7 @@ fn string(expr: ast::Expr) -> Option<String> {
 }
 
 /// `rgb("#rrggbb")`.
-fn colour(expr: ast::Expr) -> Option<String> {
+pub(crate) fn colour(expr: ast::Expr) -> Option<String> {
     let ast::Expr::FuncCall(call) = expr else {
         return None;
     };
@@ -174,22 +174,26 @@ fn colour(expr: ast::Expr) -> Option<String> {
     }
 }
 
-fn read_stroke(expr: ast::Expr, picture: &mut Picture) -> Option<()> {
+/// Thickness, colour and dash of `(paint: .., thickness: .., dash: ..)`.
+pub(crate) type Stroke = (Option<String>, Option<String>, Option<String>);
+
+pub(crate) fn read_stroke(expr: ast::Expr) -> Option<Stroke> {
     let ast::Expr::Dict(dict) = expr else {
         return None;
     };
+    let (mut thickness, mut paint, mut dash) = (None, None, None);
     for item in dict.items() {
         let ast::DictItem::Named(named) = item else {
             return None;
         };
         match named.name().as_str() {
-            "paint" => picture.border_color = Some(colour(named.expr())?),
-            "thickness" => picture.border = Some(length(named.expr())?),
-            "dash" => picture.border_style = Some(string(named.expr())?),
+            "paint" => paint = Some(colour(named.expr())?),
+            "thickness" => thickness = Some(length(named.expr())?),
+            "dash" => dash = Some(string(named.expr())?),
             _ => return None,
         }
     }
-    Some(())
+    Some((thickness, paint, dash))
 }
 
 fn read_call(expr: ast::Expr, picture: &mut Picture) -> Option<()> {
@@ -215,7 +219,10 @@ fn read_call(expr: ast::Expr, picture: &mut Picture) -> Option<()> {
             picture.inline |= named.is_empty();
             for (name, value) in named {
                 match name {
-                    "stroke" => read_stroke(value, picture)?,
+                    "stroke" => {
+                        (picture.border, picture.border_color, picture.border_style) =
+                            read_stroke(value)?;
+                    }
                     "radius" => picture.radius = Some(length(value)?),
                     "clip" => {}
                     "fill" => picture.fill = Some(colour(value)?),
@@ -312,7 +319,7 @@ pub(crate) fn picture_before(text: &str) -> Option<usize> {
         .map(|start| text.len() - start)
 }
 
-fn measure(value: &Option<String>, units: &[&str], zero: bool) -> bool {
+pub(crate) fn measure(value: &Option<String>, units: &[&str], zero: bool) -> bool {
     value.as_deref().is_none_or(|value| {
         units.iter().any(|unit| {
             value

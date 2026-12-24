@@ -1,6 +1,7 @@
 //! The TypeSmith engine. The `.typ` text is the only document model: it is
 //! compiled for display and export, and visual edits are small patches to it.
 
+mod component;
 mod document;
 mod find;
 mod format;
@@ -14,6 +15,7 @@ mod section;
 mod structure;
 mod styles;
 
+pub use component::{Component, ComponentOp, Kind, component_at};
 pub use document::{Document, Edit, EditError, Replaced};
 pub use find::{Query, find};
 pub use format::{Case, FormatOp, Styles, styles_of};

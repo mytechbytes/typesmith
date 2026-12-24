@@ -223,6 +223,12 @@ impl Document {
     /// Applies a visual edit and returns the new cursor offset.
     pub fn apply(&mut self, edit: &Edit) -> Result<usize, EditError> {
         let (from, to) = edit.range();
+        if let Edit::Backspace { at } = edit
+            && self.text().is_char_boundary(*at)
+            && let Some(result) = self.backspace_component(*at)
+        {
+            return result;
+        }
         if let Some(region) = header::region_at(self.text(), from, to) {
             // Pages cannot be broken inside a header.
             if matches!(edit, Edit::PageBreak { .. } | Edit::SectionBreak { .. }) {

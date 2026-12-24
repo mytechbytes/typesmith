@@ -145,3 +145,4 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .inspector .paragraph-layout { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .inspector .hint { margin: 0; opacity: 0.7; }
 .inspector hr { width: 100%; border: 0; border-top: 1px solid var(--line); }
+.inspector .row { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -3,7 +3,7 @@ import {
   BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, SunMoon, Table, TableOfContents, Undo2, X,
-  type LucideIcon,
+  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical,
 } from "lucide-react";
 
 export interface Command {
@@ -50,6 +50,11 @@ export const commands: Record<string, Command> = {
   find: { label: "Find", icon: Search, keys: "Mod+F", help: "Find and replace", needsDocument: doc },
   table: { label: "Table", icon: Table, help: "Insert a table", later: 4 },
   picture: { label: "Picture", icon: Image, help: "Insert a picture", needsDocument: doc },
+  container: { label: "Container", icon: Square, help: "A bordered box for text", needsDocument: doc },
+  card: { label: "Card", icon: RectangleHorizontal, help: "A shaded box with rounded corners", needsDocument: doc },
+  columnsBlock: { label: "Columns", icon: Columns3, help: "Blocks of text side by side", needsDocument: doc },
+  divider: { label: "Divider", icon: Minus, help: "A line across the page", needsDocument: doc },
+  spacer: { label: "Spacer", icon: StretchVertical, help: "Empty space", needsDocument: doc },
   link: { label: "Link", icon: Link, help: "Insert a link", later: 3 },
   equation: { label: "Equation", icon: Sigma, help: "Insert an equation", later: 3 },
   pageSetup: { label: "Page Setup", icon: Ruler, help: "Paper, orientation and margins", needsDocument: doc },
@@ -86,6 +91,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Editing", items: ["find"] },
   ],
   Insert: [{ name: "Insert", items: ["table", "picture", "link", "equation"] },
+    { name: "Layout", items: ["container", "card", "columnsBlock", "divider", "spacer"] },
     { name: "Header and footer", items: ["header", "footer", "pageNumber"] },
   ],
   Layout: [

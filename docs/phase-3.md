@@ -178,3 +178,35 @@ Decisions: the inspector describes pictures and text, and pictures get frame sty
 - Typst has no picture opacity.
 - Width and height set together crop the picture to fill them.
 - Line spacing is still set from the ribbon. The Data tab arrives with data in Phase 5.
+
+## Slice 4a: containers, columns, divider and spacer
+
+Decisions: the core set comes first (stack, grid, list tile, padding, alignment and positioned
+content later); containers and layout in this part, shapes in the next.
+
+- Container, Card, Columns, Divider and Spacer, on the Insert tab and in the Format menu.
+- Text inside a container or column is edited as anywhere else, including Enter and formatting.
+- The inspector shows the settings of the component the cursor is in: size, padding, spacing,
+  column widths and gap, border, corners and background.
+- Remove takes the component away, with or without its text. Backspace just after a divider or
+  spacer, or in an emptied container, removes it.
+- A click below the last line, or the down arrow, reaches the empty paragraph at the end.
+
+Each is one call (`block`, `grid`, `line`, `v`). One written differently by hand is left alone.
+
+### Checked
+
+- Engine tests for typing, splitting and formatting inside a container, adding and removing
+  columns, settings, refusal of bad values, and removal.
+- In the app: typing and Enter in a container, leaving it by clicking below, inserting a divider
+  and columns, and the saved source.
+
+### Not yet checked in the app
+
+- Card, spacer, every inspector setting, Remove and the Insert tab buttons.
+
+### Limits
+
+- A column or container emptied of text has nothing to click on until text is typed there.
+- Named styles cannot be applied inside a component, and pages cannot be broken there.
+- A component at the very start of a document can only be typed above in Source view.

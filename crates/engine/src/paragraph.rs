@@ -195,6 +195,10 @@ fn wrapper<'a>(parts: &[Part<'a>]) -> Option<(Wrapper, LinkedNode<'a>)> {
             ast::Arg::Spread(_) => return None,
         }
     }
+    // A block with a width is a container, not a paragraph's settings.
+    if name == "block" && args.iter().any(|(name, _)| name == "width") {
+        return None;
+    }
     let list = part
         .node
         .children()

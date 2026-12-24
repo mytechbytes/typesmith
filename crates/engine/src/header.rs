@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use typst_syntax::ast;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
+use crate::component;
 use crate::document::{Document, EditError};
 use crate::section;
 
@@ -114,6 +115,8 @@ pub(crate) fn region_at(text: &str, from: usize, to: usize) -> Option<Range<usiz
         .into_iter()
         .find(|r| r.from <= from && to <= r.to)
         .map(|r| r.from..r.to)
+        // The text inside a component is read on its own in the same way.
+        .or_else(|| component::content_at(text, from, to))
 }
 
 fn choose(kind: &str, has: &dyn Fn(&str) -> bool) -> String {

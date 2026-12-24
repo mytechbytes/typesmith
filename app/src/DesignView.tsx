@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from "react";
 import type { Edit, Page, PlacedPicture } from "./api";
-import { caretAt, hit, move, type Direction } from "./caret";
+import { caretAt, hit, move, pastEnd, type Direction } from "./caret";
 import { fromHtml, toHtml, toText, type Block } from "./clipboard";
 import { dragged, pictureAt, selectable } from "./pictures";
 import { boxes, everything, marks, paragraphAt, wordAt, wordMove, type Range } from "./selection";
@@ -220,7 +220,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     const found = pictureAt(pages[index], (event.clientX - box.left) / scale, (event.clientY - box.top) / scale);
     input.current?.focus({ preventScroll: true });
     if (found) return select(found.from, found.to);
-    const offset = at(event.currentTarget, event, index);
+    const below = pastEnd(pages, source, index, (event.clientY - box.top) / scale);
+    const offset = below ?? at(event.currentTarget, event, index);
     if (offset === null) return;
     const range =
       event.detail === 2 ? wordAt(pages, source, offset) : event.detail >= 3 ? paragraphAt(pages, source, offset) : null;

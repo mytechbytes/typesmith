@@ -109,6 +109,33 @@ export interface PlacedPicture {
 
 export type PictureOp = { op: "change"; at: number; picture: Picture } | { op: "remove"; at: number };
 
+export interface Component {
+  kind: "box" | "columns" | "divider" | "spacer";
+  width: string | null;
+  height: string | null;
+  inset: string | null;
+  stroke: string | null;
+  strokeColor: string | null;
+  strokeStyle: string | null;
+  radius: string | null;
+  fill: string | null;
+  above: string | null;
+  below: string | null;
+  gutter: string | null;
+  widths: string[];
+}
+
+/** The component at the caret, and where its source starts. */
+export interface ComponentState {
+  from: number;
+  component: Component;
+}
+
+export type ComponentOp =
+  | { op: "insert"; at: number; name: string }
+  | { op: "change"; at: number; component: Component }
+  | { op: "remove"; at: number; keep: boolean };
+
 export interface Page {
   pictures: PlacedPicture[];
   width: number;

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
@@ -373,6 +373,18 @@ export function App() {
     [run],
   );
 
+  /** The container, columns, divider or spacer at the caret. */
+  const [component, setComponent] = useState<ComponentState | null>(null);
+
+  const insertComponent = useCallback(
+    (name: string) => {
+      if (current.current.view !== "design") return setNotice("Components can be inserted in Design view.");
+      const at = open.current ? cursors.current.get(open.current.id) : undefined;
+      if (at !== undefined) onDocument("component", { op: { op: "insert", at, name } });
+    },
+    [onDocument],
+  );
+
   /** The latest layout, for callbacks that outlive a render. */
   const layouts = useRef(laid);
   layouts.current = laid;
@@ -453,6 +465,11 @@ export function App() {
         // The system commands act on whichever editor has the keyboard.
         picture: () => insertPicture(false),
         pictureInline: () => insertPicture(true),
+        container: () => insertComponent("container"),
+        card: () => insertComponent("card"),
+        columnsBlock: () => insertComponent("columns"),
+        divider: () => insertComponent("divider"),
+        spacer: () => insertComponent("spacer"),
         pageSetup: () => void showPageSetup(),
         columns: () => void showPageSetup(),
         breaks: () => {
@@ -541,7 +558,7 @@ export function App() {
       } else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, edit, enter, number, insertPicture, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
+    [call, onDocument, edit, enter, number, insertPicture, insertComponent, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
   );
 
   useEffect(() => {
@@ -589,6 +606,15 @@ export function App() {
   }, [id, document?.text, anchor, cursor, view]);
 
   useEffect(() => {
+    if (!document || view !== "design") return setComponent(null);
+    let latest = true;
+    void invoke<ComponentState | null>("component_state", { id, at: cursor }).then((found) => latest && setComponent(found));
+    return () => {
+      latest = false;
+    };
+  }, [id, document?.text, cursor, view]);
+
+  useEffect(() => {
     if (!document) return setStyleList([]);
     let latest = true;
     void invoke<StyleInfo[]>("styles", { id }).then((found) => latest && setStyleList(found));
@@ -631,6 +657,9 @@ export function App() {
         styles={styleList}
         restyle={restyle}
         fonts={fonts}
+        component={component}
+        reshape={(next) => component && onDocument("component", { op: { op: "change", at: component.from, component: next } })}
+        remove={(keep) => component && onDocument("component", { op: { op: "remove", at: component.from, keep } })}
         disabled={!document || view !== "design" || failed > 0}
         document={<PropertyForm document={document} apply={(properties) => onDocument("set_properties", { properties, cursor })} />}
       />

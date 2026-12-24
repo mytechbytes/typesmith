@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from "react";
-import type { FontFamily, FormatOp, ParagraphOp, Picture, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
+import type { Component, ComponentState, FontFamily, FormatOp, ParagraphOp, Picture, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
 import { ParagraphLayout } from "./ParagraphControls";
-import { escapeMarkup, inUnit, isPlain, plainText, splitLength } from "./pictures";
+import { ComponentDesign, ComponentStyles } from "./ComponentSettings";
+import { Choice, Colour, Field, points, Size, written } from "./fields";
+import { escapeMarkup, isPlain, plainText } from "./pictures";
 
 interface Props {
   /** The selected picture, if there is one. */
@@ -15,89 +17,13 @@ interface Props {
   restyle: (op: StyleOp) => void;
   fonts: FontFamily[];
   disabled: boolean;
+  /** The component the caret is in. */
+  component: ComponentState | null;
+  reshape: (component: Component) => void;
+  remove: (keep: boolean) => void;
   /** Title and author. */
   document: ReactNode;
 }
-
-/** An input that reports its value when it is left or Return is pressed. */
-function Field({ label, value, commit, type = "text", unit }: {
-  label: string;
-  value: string;
-  commit: (value: string) => void;
-  type?: "text" | "number";
-  unit?: ReactNode;
-}) {
-  const done = (input: HTMLInputElement) => input.value !== value && commit(input.value.trim());
-  return (
-    <label>
-      {label}
-      <input
-        // Another selection shows its own value.
-        key={value}
-        type={type}
-        min={type === "number" ? "0" : undefined}
-        step={type === "number" ? "any" : undefined}
-        defaultValue={value}
-        onBlur={(e) => done(e.currentTarget)}
-        onKeyDown={(e) => e.key === "Enter" && done(e.currentTarget)}
-      />
-      {unit}
-    </label>
-  );
-}
-
-function Choice({ label, value, options, pick }: {
-  label: string;
-  value: string;
-  options: [string, string][];
-  pick: (value: string) => void;
-}) {
-  return (
-    <label>
-      {label}
-      <select aria-label={label} value={value} onChange={(e) => pick(e.target.value)}>
-        {options.map(([option, name]) => (
-          <option key={option} value={option}>
-            {name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-const UNITS: [string, string][] = [["", "Auto"], ["cm", "cm"], ["mm", "mm"], ["in", "in"], ["pt", "pt"], ["%", "%"]];
-
-/** A size with its unit. Changing the unit keeps the size on the page. */
-function Size({ label, value, shown, set }: {
-  label: string;
-  value: string | null;
-  /** The size on the page, in points. */
-  shown: number;
-  set: (value: string | null) => void;
-}) {
-  const [number, unit] = splitLength(value);
-  return (
-    <Field
-      label={label}
-      type="number"
-      value={number}
-      commit={(next) => set(Number(next) > 0 ? `${next}${unit || "cm"}` : null)}
-      unit={
-        <select aria-label={`${label} unit`} value={unit} onChange={(e) => set(e.target.value ? inUnit(shown, e.target.value) : null)}>
-          {UNITS.map(([option, name]) => (
-            <option key={option} value={option}>
-              {name}
-            </option>
-          ))}
-        </select>
-      }
-    />
-  );
-}
-
-const points = (value: string | null) => splitLength(value)[0];
-const written = (value: string) => (value === "" || !(Number(value) >= 0) ? null : `${value}pt`);
 
 function PictureDesign({ found, change }: { found: PlacedPicture; change: (picture: Picture) => void }) {
   const picture = found.picture;
@@ -219,26 +145,9 @@ function TextStyles({ character, format, paragraph, styles, restyle, fonts }: Pr
   );
 }
 
-/** A colour well that reports only the colour finally chosen. */
-function Colour({ value, pick }: { value: string; pick: (colour: string) => void }) {
-  return (
-    <input
-      key={value}
-      type="color"
-      className="colour"
-      defaultValue={value}
-      onBlur={(e) => e.target.value !== value && pick(e.target.value)}
-      ref={(input) => {
-        // React's onChange fires on every movement inside the picker.
-        if (input) input.onchange = () => pick(input.value);
-      }}
-    />
-  );
-}
-
 export function Inspector(props: Props) {
   const [tab, setTab] = useState<"design" | "styles">("design");
-  const { picture, change, paragraph, arrange, disabled } = props;
+  const { picture, change, paragraph, arrange, disabled, component, reshape, remove } = props;
   if (disabled) return <>{props.document}</>;
   return (
     <div className="inspector" data-keeps-focus>
@@ -249,6 +158,10 @@ export function Inspector(props: Props) {
           </button>
         ))}
       </div>
+      {!picture && component && tab === "design" && (
+        <ComponentDesign component={component.component} change={reshape} remove={remove} />
+      )}
+      {!picture && component && tab === "styles" && <ComponentStyles component={component.component} change={reshape} />}
       <strong>{picture ? "Picture" : "Text"}</strong>
       {tab === "design" && picture && <PictureDesign found={picture} change={change} />}
       {tab === "styles" && picture && <PictureStyles picture={picture.picture} change={change} />}

@@ -12,9 +12,10 @@ use tauri_plugin_dialog::{
     DialogExt, FileDialogBuilder, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
 };
 use typesmith_engine::{
-    Block, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp, Heading, Page, PageSetup,
-    ParagraphOp, PictureOp, PlacedPicture, Properties, Query, Region, Renderer, StyleInfo, StyleOp,
-    Styles, find, outline, paragraph_styles, properties, section_at, style_list, styles_of,
+    Block, Component, ComponentOp, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp,
+    Heading, Page, PageSetup, ParagraphOp, PictureOp, PlacedPicture, Properties, Query, Region,
+    Renderer, StyleInfo, StyleOp, Styles, component_at, find, outline, paragraph_styles,
+    properties, section_at, style_list, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
 
@@ -441,6 +442,36 @@ fn paragraph_state(app: State<App>, id: u32, from: usize, to: usize) -> Result<S
     Ok(paragraph_styles(tab.document.text(), from, to))
 }
 
+/// The component at `at`, for the inspector.
+#[derive(Serialize)]
+struct ComponentState {
+    from: usize,
+    component: Component,
+}
+
+#[tauri::command]
+fn component_state(app: State<App>, id: u32, at: usize) -> Result<Option<ComponentState>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    let found = component_at(tab.document.text(), at);
+    Ok(found.map(|(from, component)| ComponentState { from, component }))
+}
+
+#[tauri::command]
+fn component(app: State<App>, id: u32, op: ComponentOp) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let (from, to) = tab
+        .document
+        .component(&op)
+        .map_err(|_| "That component cannot go or be changed here.".to_owned())?;
+    let mut next = snapshot(&workspace, Some(to));
+    if let Some(document) = &mut next.document {
+        document.anchor = (from != to).then_some(from);
+    }
+    Ok(next)
+}
+
 #[tauri::command]
 fn style(
     app: State<App>,
@@ -850,6 +881,8 @@ fn main() {
             page_setup,
             picture,
             insert_picture,
+            component,
+            component_state,
             header,
             set_page_setup,
             render,

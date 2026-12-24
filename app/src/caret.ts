@@ -94,7 +94,9 @@ export function caretAt(pages: PageGlyphs[], source: Uint8Array, offset: number)
     return { page: line.page + breaks, x: left, y: top.y, size: glyph.size };
   }
   if (paragraphs > 0) {
-    return { page: line.page, x: left, y: line.y + paragraphs * glyph.size * 1.85, size: glyph.size };
+    // Below the edge of the box that the text before was in.
+    const edge = gap.includes("]") ? glyph.size : 0;
+    return { page: line.page, x: left, y: line.y + paragraphs * glyph.size * 1.85 + edge, size: glyph.size };
   }
   // A line break, or a new list item that has no text yet.
   if (/\\\s*$/.test(gap) || /\n[ \t]*(-|\+|\d+\.)[ \t]*$/.test(gap)) {
@@ -105,6 +107,19 @@ export function caretAt(pages: PageGlyphs[], source: Uint8Array, offset: number)
 
 function nearest(line: Line, x: number): number {
   return stops(line).reduce((best, stop) => (Math.abs(stop.x - x) < Math.abs(best.x - x) ? stop : best)).offset;
+}
+
+/** Whether the text ends with an empty paragraph, which has nothing to click. */
+function openEnd(source: Uint8Array): boolean {
+  return /\n[ \t]*\r?\n[ \t]*$/.test(new TextDecoder().decode(source.slice(-64)));
+}
+
+/** The end of the document, for a click below everything that is laid out. */
+export function pastEnd(pages: PageGlyphs[], source: Uint8Array, page: number, y: number): number | null {
+  if (page !== pages.length - 1 || !openEnd(source)) return null;
+  const last = lines(pages).findLast((line) => line.page === page);
+  // Clear of the line, and of the edge of a box around it.
+  return last && y > last.y + last.glyphs[0].size * 1.2 ? source.length : null;
 }
 
 /** The offset closest to a click, or null on a page without editable text. */
@@ -149,5 +164,6 @@ export function move(pages: PageGlyphs[], source: Uint8Array, offset: number, di
     const insertion = after < 0 ? all.length : after;
     target = direction === "up" ? insertion - 1 : insertion;
   }
-  return all[target] ? nearest(all[target], caret.x) : offset;
+  if (all[target]) return nearest(all[target], caret.x);
+  return direction === "down" && openEnd(source) ? source.length : offset;
 }

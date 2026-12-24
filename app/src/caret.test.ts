@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { caretAt, hit, move, type Glyph, type PageGlyphs } from "./caret";
+import { pastEnd } from "./caret";
 
 const glyph = (start: number, x: number, y: number): Glyph => ({ x, y, width: 5, size: 10, start, end: start + 1 });
 // Source "ab\n\ncd": two paragraphs.
@@ -49,3 +50,18 @@ it("the caret on an empty page after a break is on that page", () => {
   expect(caret).toMatchObject({ page: 1, x: 70, y: 82 });
 });
 
+
+describe("the empty paragraph at the end", () => {
+  const pages = [{ glyphs: [{ x: 70, y: 100, width: 5, size: 11, start: 9, end: 10 }] }];
+  const source = new TextEncoder().encode("#block()[a]\n\n");
+
+  it("is reached by a click below the last line, or the down arrow", () => {
+    expect(pastEnd(pages, source, 0, 200)).toBe(source.length);
+    expect(pastEnd(pages, source, 0, 102)).toBeNull();
+    expect(move(pages, source, 10, "down")).toBe(source.length);
+  });
+
+  it("is not offered when the text ends without one", () => {
+    expect(pastEnd(pages, new TextEncoder().encode("#block()[a]"), 0, 200)).toBeNull();
+  });
+});
