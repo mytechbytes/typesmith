@@ -870,7 +870,7 @@ export function App() {
     setDataRevision((r) => r + 1);
     void render(performance.now());
   };
-  const changeData = (command: "save_data" | "load_data", args: Record<string, unknown> = {}) =>
+  const changeData = (command: "save_data" | "load_data" | "load_schema", args: Record<string, unknown> = {}) =>
     run(async () => {
       if (!open.current) return;
       await invoke(command, { id: open.current.id, ...args });
@@ -897,6 +897,8 @@ export function App() {
         save={(text) => changeData("save_data", { text })}
         load={() => changeData("load_data")}
         reload={refreshData}
+        loadSchema={() => changeData("load_schema")}
+        setup={(next) => onDocument("data_field", { op: { op: "setup", at: cursor, setup: next } })}
       />
     ),
     structure: <Structure document={document} go={goTo} />,

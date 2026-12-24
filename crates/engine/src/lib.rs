@@ -20,7 +20,10 @@ mod symbols;
 mod table;
 
 pub use component::{Component, ComponentOp, Kind, component_at};
-pub use data::{DataField, DataOp, data_fields, data_file, is_path, typed_field};
+pub use data::{
+    DataField, DataOp, DataSetup, ParamType, Parameter, data_fields, data_file, data_problems,
+    data_setup, is_date, is_path, typed_field,
+};
 pub use document::{Document, Edit, EditError, Replaced};
 pub use find::{Query, find};
 pub use format::{Case, FormatOp, Styles, styles_of};

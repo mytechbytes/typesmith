@@ -42,6 +42,12 @@ export function lookup(data: unknown, path: string): unknown {
   );
 }
 
+/** The values that fields and formulas need and nothing supplies. */
+export function missingValues(data: unknown, uses: string[], parameters: { name: string; default: string }[]): string[] {
+  const supplied = new Set(parameters.filter((p) => p.default !== "").map((p) => p.name));
+  return [...new Set(uses)].filter((path) => shown(lookup(data, path)) === null && !supplied.has(path));
+}
+
 export function parseData(text: string | null): { data: unknown; error: string | null } {
   if (text === null) return { data: {}, error: null };
   try {

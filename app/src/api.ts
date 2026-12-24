@@ -5,12 +5,31 @@ export interface DataField {
   from: number;
   to: number;
   path: string;
+  /** The values it reads. */
+  uses: string[];
+}
+
+export type ParamType = "text" | "number" | "boolean" | "date";
+
+export interface Parameter {
+  name: string;
+  kind: ParamType;
+  default: string;
+}
+
+export interface DataSetup {
+  file: string;
+  mark: boolean;
+  parameters: Parameter[];
 }
 
 export interface DataInfo {
   file: string | null;
   text: string | null;
   fields: DataField[];
+  setup: DataSetup | null;
+  schema: string | null;
+  problems: string[];
 }
 
 export interface Tab {

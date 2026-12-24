@@ -1,5 +1,6 @@
 use typesmith_engine::{
-    DataOp, Document, Edit, HeaderOp, Page, Renderer, data_fields, data_file, typed_field,
+    DataOp, Document, Edit, HeaderOp, Page, ParamType, Parameter, Renderer, data_fields, data_file,
+    data_setup, typed_field,
 };
 
 const JSON: &str = r##"{"customer": {"name": "Asha *Rao* #panic()"}, "total": 1250, "paid": false,
@@ -160,7 +161,7 @@ fn braces_typed_by_hand_are_recognised() {
         (found.from, found.to, found.path.as_str()),
         (3, 22, "customer.name")
     );
-    assert!(typed_field("Hi {{a+b}}", 10).is_none());
+    assert!(typed_field("Hi {{a+}}", 9).is_none());
     assert!(typed_field("Hi {{a}", 7).is_none());
 }
 
@@ -172,4 +173,173 @@ fn a_copied_field_keeps_its_braces() {
     let blocks = typesmith_engine::fragment(document.text(), from, document.text().len());
     let text: String = blocks[0].runs.iter().map(|r| r.text.as_str()).collect();
     assert_eq!(text, "Dear {{customer.name}}, hello");
+}
+
+/// What a formula prints, with `JSON` as the data.
+fn printed(formula: &str, mark: bool) -> String {
+    let mut document = Document::new("x\n\n".into());
+    insert(&mut document, 3, formula);
+    if !mark {
+        let mut setup = data_setup(document.text()).unwrap();
+        setup.mark = false;
+        document
+            .data_field(&DataOp::Setup { at: 0, setup })
+            .unwrap();
+    }
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("a.data.json"), DATA).unwrap();
+    // The value is read back out of the compiled page.
+    let text = format!(
+        "{}\n#metadata(json.encode({}))<out>",
+        document.text(),
+        document.text()
+            [data_fields(document.text())[0].from + 1..data_fields(document.text())[0].to]
+            .to_owned()
+    );
+    let mut renderer = Renderer::new();
+    renderer.set_root(Some(folder.path().to_owned()));
+    let value = renderer.label(&text, "out").unwrap();
+    value.trim().trim_matches('"').replace("\\\"", "\"")
+}
+
+const DATA: &str = r#"{"price": 1234.5, "qty": 3, "name": "asha", "due": "2026-12-23",
+ "paid": false, "items": [{"v": 2}], "big": 123456789.125, "half": 2.675, "neg": -0.001}"#;
+
+#[test]
+fn formulas_calculate_and_format() {
+    for (formula, expected) in [
+        ("price * qty", "3703.5"),
+        ("inr(price * qty)", "₹3,703.50"),
+        ("inr(big)", "₹12,34,56,789.13"),
+        ("inr(big, 0)", "₹12,34,56,789"),
+        ("inr(half)", "₹2.68"),
+        ("inr(neg)", "₹0.00"),
+        ("inr(-qty)", "-₹3.00"),
+        ("number(100000)", "1,00,000.00"),
+        ("0.1 + 0.2", "0.3"),
+        ("round(price / 7, 3)", "176.357"),
+        ("items.0.v + qty % 2", "3"),
+        ("date(due)", "23/12/2026"),
+        ("date(adddays(due, 10), 'dd mmm yyyy')", "02 Jan 2027"),
+        ("days('2026-12-01', due)", "22"),
+        ("upper(name) + \" R\"", "ASHA R"),
+        ("if(paid, 'Paid', 'Due')", "Due"),
+        ("qty >= 3 and not paid", "Yes"),
+        ("default(city, 'Pune')", "Pune"),
+        ("price * missing", "0*"),
+        ("inr(price + missing)", "₹1,234.50*"),
+        ("price / 0", "{{price / 0}}"),
+        ("name * 2", "{{name * 2}}"),
+        ("date('2026-02-30')", "{{date('2026-02-30')}}"),
+    ] {
+        assert_eq!(printed(formula, true), expected, "{formula}");
+    }
+    assert_eq!(printed("price * missing", false), "0");
+}
+
+#[test]
+fn formulas_are_one_unit_and_nothing_else_is_accepted() {
+    let mut document = Document::new("Total: ".into());
+    let end = insert(&mut document, 7, "inr(price * qty)");
+    let field = data_fields(document.text()).remove(0);
+    assert_eq!(field.uses, ["price", "qty"]);
+    let pages = render(document.text());
+    assert!(
+        pages[0]
+            .glyphs
+            .iter()
+            .any(|g| g.start == field.from && g.end == end)
+    );
+    for bad in ["#panic()", "read(\"x\")", "a; b", "eval(a)", "((((", "a +"] {
+        let op = DataOp::Insert {
+            from: 0,
+            to: 0,
+            path: bad.into(),
+            file: "a.data.json".into(),
+        };
+        assert!(document.data_field(&op).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn parameters_fill_in_for_missing_data_and_are_checked() {
+    let mut document = Document::new("x ".into());
+    insert(&mut document, 2, "heading");
+    let mut setup = data_setup(document.text()).unwrap();
+    setup.parameters = vec![Parameter {
+        name: "heading".into(),
+        kind: ParamType::Text,
+        default: "Sales".into(),
+    }];
+    let op = DataOp::Setup {
+        at: document.text().len(),
+        setup: setup.clone(),
+    };
+    let (_, at) = document.data_field(&op).unwrap();
+    assert_eq!(at, document.text().len());
+    assert_eq!(data_setup(document.text()).unwrap(), setup);
+    assert_eq!(render(document.text())[0].glyphs.len(), "x Sales".len());
+
+    setup.parameters[0].kind = ParamType::Number;
+    assert!(
+        document
+            .data_field(&DataOp::Setup { at: 0, setup })
+            .is_err()
+    );
+}
+
+#[test]
+fn typed_formulas_are_recognised() {
+    let text = "{{inr(price * qty)}}";
+    assert_eq!(
+        typed_field(text, text.len()).unwrap().path,
+        "inr(price * qty)"
+    );
+    let text = r"{{if(paid, “Yes”, qty \- 1)}}";
+    assert_eq!(
+        typed_field(text, text.len()).unwrap().path,
+        "if(paid, \"Yes\", qty - 1)"
+    );
+    assert!(typed_field("{{a b c (}}", 11).is_none());
+}
+
+#[test]
+fn data_is_checked_against_a_schema_without_fetching_anything() {
+    let schema = r#"{"type": "object", "required": ["qty"],
+        "properties": {"qty": {"type": "number"}}}"#;
+    let found = typesmith_engine::data_problems(None, r#"{"qty": "3"}"#, Some(schema));
+    assert!(found[0].starts_with("qty: "), "{found:?}");
+    assert!(typesmith_engine::data_problems(None, r#"{"qty": 3}"#, Some(schema)).is_empty());
+    let remote = r#"{"$ref": "https://example.com/s.json"}"#;
+    let found = typesmith_engine::data_problems(None, "{}", Some(remote));
+    assert!(
+        found[0].starts_with("The schema cannot be used"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn number_date_and_yes_no_parameters_work_in_formulas() {
+    let mut document = Document::new("x ".into());
+    insert(
+        &mut document,
+        2,
+        "if(show, inr(total * rate) + \" \" + date(from), \"\")",
+    );
+    let mut setup = data_setup(document.text()).unwrap();
+    let parameter = |name: &str, kind, default: &str| Parameter {
+        name: name.into(),
+        kind,
+        default: default.into(),
+    };
+    setup.parameters = vec![
+        parameter("rate", ParamType::Number, "2"),
+        parameter("from", ParamType::Date, "2026-04-01"),
+        parameter("show", ParamType::Boolean, "true"),
+    ];
+    let at = document.text().len();
+    document.data_field(&DataOp::Setup { at, setup }).unwrap();
+    // The data holds a total of 1250.
+    let shown = render(document.text())[0].glyphs.len();
+    assert_eq!(shown, "x ₹2,500.00 01/04/2026".chars().count());
 }

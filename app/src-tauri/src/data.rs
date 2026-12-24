@@ -4,7 +4,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
-use typesmith_engine::{DataField, DataOp, Edit, data_fields, data_file, typed_field};
+use typesmith_engine::{
+    DataField, DataOp, DataSetup, Edit, data_fields, data_file, data_problems, data_setup,
+    typed_field,
+};
 use typesmith_workspace::{Tab, write_safely};
 
 use crate::{App, Snapshot, current, files, home, save_tab, snapshot};
@@ -16,6 +19,11 @@ pub struct DataInfo {
     /// What it holds.
     text: Option<String>,
     fields: Vec<DataField>,
+    /// The parameters and settings, once there are fields.
+    setup: Option<DataSetup>,
+    /// The JSON Schema file, if there is one.
+    schema: Option<String>,
+    problems: Vec<String>,
 }
 
 /// Only a plain file beside the document is ever read or written.
@@ -32,6 +40,12 @@ fn name_of(tab: &Tab) -> Option<String> {
         let stem = tab.path()?.file_stem()?.to_string_lossy().into_owned();
         Some(format!("{stem}.data.json"))
     })
+}
+
+/// The schema that goes with a data file, such as `a.schema.json`.
+fn schema_of(data: &str) -> String {
+    let stem = data.strip_suffix(".json").unwrap_or(data);
+    format!("{}.schema.json", stem.strip_suffix(".data").unwrap_or(stem))
 }
 
 fn checked(text: &str) -> Result<(), String> {
@@ -60,10 +74,24 @@ pub fn data_info(app: State<App>, id: u32) -> Result<DataInfo, String> {
         .as_deref()
         .and_then(|f| beside(tab, f))
         .and_then(|path| std::fs::read_to_string(path).ok());
+    let setup = data_setup(tab.document.text());
+    let schema = file.as_deref().map(schema_of);
+    let rules = schema
+        .as_deref()
+        .and_then(|f| beside(tab, f))
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    let problems = data_problems(
+        setup.as_ref(),
+        text.as_deref().unwrap_or("{}"),
+        rules.as_deref(),
+    );
     Ok(DataInfo {
         file,
         text,
         fields: data_fields(tab.document.text()),
+        setup,
+        schema: schema.filter(|_| rules.is_some()),
+        problems,
     })
 }
 
@@ -84,22 +112,30 @@ fn saved(handle: &AppHandle, id: u32) -> Result<bool, String> {
 #[tauri::command]
 pub async fn data_field(handle: AppHandle, id: u32, mut op: DataOp) -> Result<Snapshot, String> {
     let app = handle.state::<App>();
-    if matches!(op, DataOp::Insert { .. }) && !saved(&handle, id)? {
+    let needs_folder = matches!(op, DataOp::Insert { .. } | DataOp::Setup { .. });
+    if needs_folder && !saved(&handle, id)? {
         return Ok(current(&app, None));
     }
     let mut workspace = app.workspace.lock().unwrap();
     let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
-    if let DataOp::Insert { file, .. } = &mut op {
+    if let DataOp::Insert { file, .. }
+    | DataOp::Setup {
+        setup: DataSetup { file, .. },
+        ..
+    } = &mut op
+    {
         *file = name_of(tab).ok_or("Save the document first.")?;
         // A document that names a missing file cannot be laid out.
         if beside(tab, file).is_some_and(|path| !path.exists()) {
             store(tab, "{}\n")?;
         }
     }
-    let (_, to) = tab
-        .document
-        .data_field(&op)
-        .map_err(|_| "A field cannot go or be changed here.".to_owned())?;
+    let (_, to) = tab.document.data_field(&op).map_err(|_| match op {
+        DataOp::Setup { .. } => {
+            "Check the parameters: each needs a unique name and a default of its type."
+        }
+        _ => "That is not a field or formula, or it cannot go here.",
+    })?;
     Ok(snapshot(&workspace, Some(to)))
 }
 
@@ -126,6 +162,33 @@ pub async fn load_data(handle: AppHandle, id: u32) -> Result<(), String> {
     let text = std::fs::read_to_string(&picked)
         .map_err(|e| format!("Could not read {}: {e}", picked.display()))?;
     save_data(handle.state::<App>(), id, text)
+}
+
+/// Copies a chosen JSON Schema beside the document, to check its data.
+#[tauri::command]
+pub async fn load_schema(handle: AppHandle, id: u32) -> Result<(), String> {
+    if !saved(&handle, id)? {
+        return Ok(());
+    }
+    let mut dialog = files(&handle).add_filter("JSON Schema", &["json"]);
+    if let Some(home) = home(&handle) {
+        dialog = dialog.set_directory(home);
+    }
+    let Some(file) = dialog.blocking_pick_file() else {
+        return Ok(());
+    };
+    let picked = file.into_path().map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(&picked)
+        .map_err(|e| format!("Could not read {}: {e}", picked.display()))?;
+    checked(&text)?;
+    let app = handle.state::<App>();
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    let path = name_of(tab)
+        .and_then(|data| beside(tab, &schema_of(&data)))
+        .ok_or("The schema cannot be saved here.")?;
+    write_safely(&path, text.as_bytes())
+        .map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 
 /// Turns `{{path}}`, typed or pasted, into a field. Each is its own undo step,
@@ -178,12 +241,14 @@ pub fn carry(app: &App, id: u32, before: Option<&Path>, chosen: &Path) {
     let Some(file) = data_file(tab.document.text()) else {
         return;
     };
-    if let (Some(before), Some(target)) = (before, beside(tab, &file))
-        && chosen.parent() != Some(before)
-        && !target.exists()
-    {
-        // A missing source leaves the problem for the page to report.
-        let _ = std::fs::copy(before.join(&file), target);
+    for file in [schema_of(&file), file] {
+        if let (Some(before), Some(target)) = (before, beside(tab, &file))
+            && chosen.parent() != Some(before)
+            && !target.exists()
+        {
+            // A missing source leaves the problem for the page to report.
+            let _ = std::fs::copy(before.join(&file), target);
+        }
     }
 }
 

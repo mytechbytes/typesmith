@@ -10,40 +10,165 @@ use crate::document::{Document, Edit, EditError};
 use crate::header;
 use crate::picture::quoted;
 
-const HEAD: &str = "#let data-field(path) = { let value = json(";
-const TAIL: &str = "); for key in path.split(\".\") { value = if type(value) == dictionary \
-    { value.at(key, default: none) } else if type(value) == array and \
-    key.match(regex(\"^[0-9]+$\")) != none { value.at(int(key), default: none) } }; \
-    if type(value) in (str, int, float) { str(value) } else if type(value) == bool \
-    { if value { \"Yes\" } else { \"No\" } } else { \"{{\" + path + \"}}\" } }";
-const CALL: &str = "#data-field(";
+mod formula;
 
-/// A field in a document.
+const BEGIN: &str = "// data:begin";
+const END: &str = "// data:end";
+const RUNTIME: &str = include_str!("data/runtime.typ");
+const FIELD: &str = "#data-field(";
+const FORMULA: &str = "#data-calc(";
+
+/// The kinds of value a parameter can take.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParamType {
+    Text,
+    Number,
+    Boolean,
+    Date,
+}
+
+/// A value supplied when a report is produced, unless its default stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Parameter {
+    pub name: String,
+    pub kind: ParamType,
+    /// As typed; empty for none.
+    pub default: String,
+}
+
+/// What a document says about its data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DataSetup {
+    pub file: String,
+    /// Puts `*` after a result that counted a missing value as zero.
+    pub mark: bool,
+    pub parameters: Vec<Parameter>,
+}
+
+impl Parameter {
+    /// The default as Typst, `None` if it does not suit the kind.
+    fn literal(&self) -> Option<String> {
+        let text = self.default.as_str();
+        if text.is_empty() {
+            return Some("none".into());
+        }
+        match self.kind {
+            ParamType::Text => Some(quoted(text)),
+            ParamType::Number => text
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(|n| format!("{n:?}")),
+            ParamType::Boolean => matches!(text, "true" | "false").then(|| text.to_owned()),
+            ParamType::Date => is_date(text).then(|| quoted(text)),
+        }
+    }
+}
+
+/// A date written as 2026-12-23.
+pub fn is_date(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    let digits = |p: &str, n: usize| p.len() == n && p.bytes().all(|b| b.is_ascii_digit());
+    let [y, m, d] = parts.as_slice() else {
+        return false;
+    };
+    if !(digits(y, 4) && digits(m, 2) && digits(d, 2)) {
+        return false;
+    }
+    let number = |p: &str| p.parse::<u32>().unwrap_or(0);
+    let (y, m, d) = (number(y), number(m), number(d));
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&d)
+}
+
+/// The block that reads the data, `None` if a parameter is not valid.
+fn block(setup: &DataSetup, eol: &str) -> Option<String> {
+    let mut parameters = String::new();
+    let mut names = Vec::new();
+    for p in &setup.parameters {
+        if !is_path(&p.name) || p.name.contains('.') || names.contains(&&p.name) {
+            return None;
+        }
+        names.push(&p.name);
+        parameters.push_str(&format!(
+            "({}, {}, {}), ",
+            quoted(&p.name),
+            quoted(&format!("{:?}", p.kind).to_lowercase()),
+            p.literal()?
+        ));
+    }
+    let lines = [
+        BEGIN.to_owned(),
+        format!("// {}", serde_json::to_string(setup).ok()?),
+        format!("#let dc-file = {}", quoted(&setup.file)),
+        format!("#let dc-mark = {}", setup.mark),
+        format!("#let dc-params = ({parameters})"),
+    ];
+    let runtime = RUNTIME.lines().map(str::to_owned);
+    let all: Vec<String> = lines
+        .into_iter()
+        .chain(runtime)
+        .chain([END.to_owned()])
+        .collect();
+    Some(all.join(eol))
+}
+
+/// Where the block is, and what it says.
+fn definition(text: &str) -> Option<(Range<usize>, DataSetup)> {
+    let start = text.find(BEGIN)?;
+    let end = start + text[start..].find(END)? + END.len();
+    let settings = text[start..end].lines().nth(1)?.strip_prefix("// ")?;
+    let setup: DataSetup = serde_json::from_str(settings).ok()?;
+    let eol = if text[start..end].contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    // Only the block as written here is changed or relied on.
+    (block(&setup, eol)? == text[start..end]).then_some((start..end, setup))
+}
+
+/// A field or formula in a document.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DataField {
     pub from: usize,
     pub to: usize,
+    /// The path or formula, as typed.
     pub path: String,
+    /// The values it reads.
+    pub uses: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum DataOp {
-    /// Puts a field in place of `from..to`. `file` is used if the document
-    /// does not name its data yet.
+    /// Puts a field or formula in place of `from..to`. `file` is used if the
+    /// document does not name its data yet.
     Insert {
         from: usize,
         to: usize,
         path: String,
         file: String,
     },
-    /// Points the field that starts at `at` to something else.
+    /// Gives the field that starts at `at` another path or formula.
     Change {
         at: usize,
         path: String,
     },
     Remove {
         at: usize,
+    },
+    /// Sets the parameters and settings. The caret is at `at`.
+    Setup {
+        at: usize,
+        setup: DataSetup,
     },
 }
 
@@ -73,18 +198,13 @@ fn unquoted(text: &str) -> Option<(String, usize)> {
     None
 }
 
-/// Where the function that reads the data is written, and the file it reads.
-fn definition(text: &str) -> Option<(Range<usize>, String)> {
-    let start = text.find(HEAD)?;
-    let (file, length) = unquoted(&text[start + HEAD.len()..])?;
-    let after = start + HEAD.len() + length;
-    text[after..]
-        .starts_with(TAIL)
-        .then(|| (start..after + TAIL.len(), file))
-}
-
 /// The JSON file a document reads its fields from.
 pub fn data_file(text: &str) -> Option<String> {
+    definition(text).map(|d| d.1.file)
+}
+
+/// The parameters and settings of a document that has fields.
+pub fn data_setup(text: &str) -> Option<DataSetup> {
     definition(text).map(|d| d.1)
 }
 
@@ -97,14 +217,29 @@ pub(crate) fn definition_end(text: &str) -> usize {
     })
 }
 
-fn write(path: &str) -> String {
-    format!("{CALL}{})", quoted(path))
+/// The source of a path or formula, `None` if it is neither.
+fn write(expression: &str) -> Option<String> {
+    if expression != expression.trim() {
+        return None;
+    }
+    let path = formula::single_path(expression).as_deref() == Some(expression);
+    // Keys of data may hold spaces or hyphens, which no formula names.
+    if path || formula::compile(expression).is_none() && is_path(expression) {
+        return Some(format!("{FIELD}{})", quoted(expression)));
+    }
+    let code = formula::compile(expression)?;
+    Some(format!("{FORMULA}{}, {code})", quoted(expression)))
 }
 
-/// The path of a field, given exactly its source.
+/// The path or formula of a field, given exactly its source.
 pub(crate) fn parse(text: &str) -> Option<String> {
-    let (path, _) = unquoted(text.strip_prefix(CALL)?)?;
-    (is_path(&path) && write(&path) == text).then_some(path)
+    if let Some(rest) = text.strip_prefix(FIELD) {
+        let (path, _) = unquoted(rest)?;
+        // A key with a hyphen reads like a subtraction, but was bound as a key.
+        return (is_path(&path) && text == format!("{FIELD}{})", quoted(&path))).then_some(path);
+    }
+    let (expression, _) = unquoted(text.strip_prefix(FORMULA)?)?;
+    (write(&expression).as_deref() == Some(text)).then_some(expression)
 }
 
 /// Every field in the text, in order.
@@ -112,32 +247,55 @@ pub fn data_fields(text: &str) -> Vec<DataField> {
     fn walk(node: &LinkedNode, text: &str, out: &mut Vec<DataField>) {
         if node.kind() == SyntaxKind::FuncCall
             && let Some(from) = node.offset().checked_sub(1)
-            && let Some(path) = text.get(from..node.range().end).and_then(parse)
+            && let Some(source) = text.get(from..node.range().end)
+            && let Some(path) = parse(source)
         {
-            let to = node.range().end;
-            out.push(DataField { from, to, path });
+            let uses = if source.starts_with(FIELD) {
+                vec![path.clone()]
+            } else {
+                formula::paths(&path)
+            };
+            out.push(DataField {
+                from,
+                to: node.range().end,
+                path,
+                uses,
+            });
         }
         for child in node.children() {
             walk(&child, text, out);
         }
     }
     let mut out = Vec::new();
-    if text.contains(CALL) {
+    if text.contains(FIELD) || text.contains(FORMULA) {
         let source = Source::detached(text);
         walk(&LinkedNode::new(source.root()), text, &mut out);
     }
     out
 }
 
-/// A `{{path}}` that ends at `at`, as typed by hand.
+/// A `{{path}}` or `{{formula}}` that ends at `at`, as typed by hand.
 pub fn typed_field(text: &str, at: usize) -> Option<DataField> {
     let before = text.get(..at)?.strip_suffix("}}")?;
     let open = before.rfind("{{")?;
-    let path = before[open + 2..].trim();
-    is_path(path).then(|| DataField {
+    // Smart quotes and escapes are how typed text is stored.
+    let typed = before[open + 2..]
+        .replace(['“', '”'], "\"")
+        .replace(['‘', '’'], "'");
+    let mut path = String::new();
+    let mut chars = typed.trim().chars();
+    while let Some(c) = chars.next() {
+        path.push(match c {
+            '\\' => chars.next()?,
+            c => c,
+        });
+    }
+    write(&path)?;
+    Some(DataField {
         from: open,
         to: at,
-        path: path.to_owned(),
+        uses: formula::paths(&path),
+        path,
     })
 }
 
@@ -163,7 +321,8 @@ impl Document {
                 file,
             } => {
                 let (from, to) = (*from, *to);
-                if from > to || self.text().get(from..to).is_none() || !is_path(path) {
+                let path = path.trim();
+                if from > to || self.text().get(from..to).is_none() || write(path).is_none() {
                     return Err(EditError::InvalidOffset);
                 }
                 let at = if from < to {
@@ -180,18 +339,17 @@ impl Document {
                 if definition(self.text()).is_some() {
                     return Ok((end, end));
                 }
-                let eol = self.line_ending();
-                let written = format!("{HEAD}{}{TAIL}{}", quoted(file), eol.repeat(2));
-                let shift = written.len();
-                self.splice(0..0, written, end, end + shift)?;
-                Ok((end + shift, end + shift))
+                let setup = DataSetup {
+                    file: file.clone(),
+                    mark: true,
+                    parameters: Vec::new(),
+                };
+                let end = self.put_setup(end, &setup)?;
+                Ok((end, end))
             }
             DataOp::Change { at, path } => {
                 let found = self.field_from(*at)?;
-                if !is_path(path) {
-                    return Err(EditError::Protected);
-                }
-                let written = write(path);
+                let written = write(path.trim()).ok_or(EditError::Protected)?;
                 let end = found.from + written.len();
                 self.splice(found.from..found.to, written, *at, end)?;
                 Ok((end, end))
@@ -205,6 +363,11 @@ impl Document {
                 let start = range.start;
                 self.splice(range, String::new(), *at, start)?;
                 Ok((start, start))
+            }
+            DataOp::Setup { at, setup } => {
+                self.check(*at)?;
+                let end = self.put_setup(*at, setup)?;
+                Ok((end, end))
             }
         }
     }
@@ -221,7 +384,7 @@ impl Document {
                 .map(|end| end + start);
         }
         self.check(at)?;
-        let mut written = write(path);
+        let mut written = write(path).ok_or(EditError::Protected)?;
         let end = at + written.len();
         // What follows must not be read as part of the expression.
         let joins = |c: char| c.is_alphanumeric() || "_-.([".contains(c);
@@ -230,6 +393,28 @@ impl Document {
         }
         self.splice(at..at, written, at, end)?;
         Ok(end)
+    }
+
+    /// Writes or rewrites the block and returns where `cursor` has moved to.
+    fn put_setup(&mut self, cursor: usize, setup: &DataSetup) -> Result<usize, EditError> {
+        let eol = self.line_ending();
+        let mut written = block(setup, eol).ok_or(EditError::Protected)?;
+        let range = match definition(self.text()) {
+            Some((range, _)) => range,
+            None => {
+                written.push_str(&eol.repeat(2));
+                0..0
+            }
+        };
+        let after = if cursor >= range.end {
+            cursor - range.len() + written.len()
+        } else {
+            cursor
+        };
+        if written != self.text()[range.clone()] {
+            self.splice(range, written, cursor, after)?;
+        }
+        Ok(after)
     }
 
     fn field_from(&self, at: usize) -> Result<DataField, EditError> {
@@ -256,4 +441,48 @@ impl Document {
         let op = DataOp::Remove { at: found.from };
         Some(self.data_field(&op).map(|(cursor, _)| cursor))
     }
+}
+
+/// What is wrong with the data, given the parameters and a JSON Schema.
+/// References in the schema to other places are never fetched.
+pub fn data_problems(setup: Option<&DataSetup>, data: &str, schema: Option<&str>) -> Vec<String> {
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(data) else {
+        return Vec::new();
+    };
+    let mut problems = Vec::new();
+    for p in setup.iter().flat_map(|s| &s.parameters) {
+        let Some(value) = data.get(&p.name).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let (fits, wanted) = match p.kind {
+            ParamType::Text => (value.is_string(), "text"),
+            ParamType::Number => (value.is_number(), "a number"),
+            ParamType::Boolean => (value.is_boolean(), "true or false"),
+            ParamType::Date => (
+                value.as_str().is_some_and(is_date),
+                "a date written as 2026-12-23",
+            ),
+        };
+        if !fits {
+            problems.push(format!("Parameter {} must be {wanted}.", p.name));
+        }
+    }
+    let Some(schema) = schema else {
+        return problems;
+    };
+    let validator = serde_json::from_str(schema)
+        .map_err(|e| e.to_string())
+        .and_then(|s| jsonschema::validator_for(&s).map_err(|e| e.to_string()));
+    match validator {
+        Ok(validator) => problems.extend(validator.iter_errors(&data).take(20).map(|e| {
+            let path = e.instance_path().to_string();
+            let place = path.trim_start_matches('/').replace('/', ".");
+            match place.is_empty() {
+                true => e.to_string(),
+                false => format!("{place}: {e}"),
+            }
+        })),
+        Err(error) => problems.push(format!("The schema cannot be used: {error}")),
+    }
+    problems
 }

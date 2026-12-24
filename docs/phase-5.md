@@ -20,8 +20,8 @@ Status: started 24 December 2026.
 
 ## Part 1
 
-- A field is written as `#data-field("customer.name")`. The function is added at
-  the top of the document and reads the JSON file, so the document also
+- A field is written as `#data-field("customer.name")`. The functions are added
+  at the top of the document and read the JSON file, so the document also
   compiles with the Typst command line tool. Data is only printed, never run.
 - On the page a field is one unit: the caret steps over it, and Backspace or
   Delete removes it whole.
@@ -38,7 +38,7 @@ Status: started 24 December 2026.
 - Fields cannot be dragged onto the page.
 - Keys containing a dot or other punctuation cannot be bound.
 - One data file per document. Switching between samples means loading another.
-- JSON Schema and typed parameters come in part 2, repeating lists in part 3.
+- Repeating lists and totals come in part 3.
 
 ### Checked
 
@@ -50,3 +50,29 @@ with the Typst command line tool.
 Not yet tried in the app: editing and saving the JSON in the panel, loading a
 JSON file, changing or removing a field with the panel buttons, search, fields
 in headers and table cells, PDF export and Save As to another folder.
+
+## Part 2
+
+- Formulas: `+ - * / %`, comparisons, `and`, `or`, `not`, and `inr`, `number`,
+  `round`, `date`, `days`, `adddays`, `if`, `default`, `upper`, `lower`, `trim`.
+  Type `{{inr(price * quantity)}}` or use the Formula box in the Data panel.
+- Only these can run. A formula is turned into calls to fixed functions.
+- `inr` gives ₹1,23,456.00, rounding halves away from zero.
+- Dates in the data are written `2026-12-23` and print as `23/12/2026`;
+  `date(due, "dd mmm yyyy")` changes that.
+- A missing value counts as zero or empty, and the result is marked `*`. The
+  mark can be turned off for each document. A plain field still prints `{{path}}`.
+- A formula that cannot be worked out, such as a division by zero, prints as
+  typed.
+- Parameters have a name, a type and a default, kept in the document. A value
+  of the same name in the data replaces the default.
+- `<name>.schema.json` beside the document checks the data. References to other
+  files or addresses are not fetched.
+
+Checked by automated tests of the formulas, formats, parameters and schema.
+Also in the running app: typing formulas, rupee and date output, the `*` mark
+and turning it off, a schema problem in the panel, saving a parameter, and
+compiling the saved file with the Typst command line tool.
+
+Not yet tried in the app: the Formula box, changing a parameter's type, loading
+a schema through the dialog, and PDF export.

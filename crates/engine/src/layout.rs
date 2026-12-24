@@ -269,6 +269,18 @@ impl Renderer {
         (pages, diagnostics)
     }
 
+    /// The value of the `metadata` that carries `label`, as text.
+    pub fn label(&mut self, text: &str, label: &str) -> Option<String> {
+        use typst::introspection::Introspector;
+        let document = self.compile(text).0?;
+        let label = typst::foundations::Label::new(typst::utils::PicoStr::intern(label))?;
+        let found = document
+            .introspector()
+            .query(&typst::foundations::Selector::Label(label));
+        let value = found.first()?.get_by_name("value").ok()?;
+        value.cast::<typst::foundations::Str>().ok().map(Into::into)
+    }
+
     pub fn pdf(&mut self, text: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
         let (document, diagnostics) = self.compile(text);
         let Some(document) = document else {

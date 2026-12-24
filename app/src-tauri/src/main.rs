@@ -979,6 +979,7 @@ fn main() {
             data::data_field,
             data::save_data,
             data::load_data,
+            data::load_schema,
             component,
             inline,
             inline_state,
