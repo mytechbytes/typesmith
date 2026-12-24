@@ -6,6 +6,8 @@ import { SourcesPanel } from "./SourcesPanel";
 import { CommentsPanel } from "./CommentsPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { NOT_TRACKED, type Tracking } from "./changes";
+import { ProofPanel } from "./ProofPanel";
+import { countDetail, countText, findingKey, parseWords, type Fix, type Report, type WordCounts } from "./proofing";
 import { today, type Comment } from "./comments";
 import { NO_SOURCES, type SourcesInfo } from "./sources";
 import { NONE, captionAt, type Contents, type References } from "./references";
@@ -70,6 +72,11 @@ export function App() {
   const [newComment, setNewComment] = useState(0);
   const [tracked, setTracked] = useState<Tracking>(NOT_TRACKED);
   const [activeChange, setActiveChange] = useState<number | null>(null);
+  const [dialect, setDialect] = useState(() => stored("dialect", "british"));
+  const [dictionary, setDictionary] = useState(() => parseWords(localStorage.getItem("dictionary")));
+  const [ignored, setIgnored] = useState<Set<string>>(() => new Set());
+  const [report, setReport] = useState<{ id: number; found: Report } | null>(null);
+  const [wordCounts, setWordCounts] = useState<WordCounts | null>(null);
   /** For callbacks that outlive a render. */
   const review = useRef({ author: "", tracked: NOT_TRACKED });
   review.current = { author, tracked };
@@ -1107,6 +1114,52 @@ export function App() {
     });
   const signed = () => ({ author: author.trim(), date: today() });
 
+  useEffect(() => localStorage.setItem("dialect", dialect), [dialect]);
+  useEffect(() => localStorage.setItem("dictionary", JSON.stringify(dictionary)), [dictionary]);
+  const checking = layout.panels.proof.visible;
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined || !checking) return setReport(null);
+    let latest = true;
+    // Waits for a pause in typing.
+    const timer = setTimeout(() => {
+      invoke<Report>("proof", { id, dialect, known: dictionary }).then(
+        (found) => latest && setReport({ id, found }),
+        (error) => latest && setNotice(String(error)),
+      );
+    }, 400);
+    return () => {
+      latest = false;
+      clearTimeout(timer);
+    };
+  }, [document?.id, document?.text, checking, dialect, dictionary]);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setWordCounts(null);
+    let latest = true;
+    const timer = setTimeout(() => {
+      const from = Math.min(anchor ?? cursor, cursor);
+      const to = Math.max(anchor ?? cursor, cursor);
+      void invoke<WordCounts>("word_counts", { id, from, to }).then((found) => latest && setWordCounts(found));
+    }, 250);
+    return () => {
+      latest = false;
+      clearTimeout(timer);
+    };
+  }, [document?.id, document?.text, anchor, cursor]);
+  // Findings of another document, or ones ignored, mark nothing.
+  const proofed = report && report.id === document?.id ? report.found : null;
+  const applyFix = (fix: Fix) =>
+    run(async () => {
+      const target = open.current;
+      if (!target) return;
+      return invoke<Snapshot>("apply", {
+        id: target.id,
+        edit: { kind: "replace", from: fix.from, to: fix.to, text: fix.text },
+        by: reviewer(),
+      });
+    });
+
   const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
   const [dataRevision, setDataRevision] = useState(0);
   useEffect(() => {
@@ -1246,6 +1299,22 @@ export function App() {
         active={activeChange}
         cleanCopy={() => command("cleanCopy")}
         disabled={!document}
+      />
+    ),
+    proof: (
+      <ProofPanel
+        report={proofed}
+        dialect={dialect}
+        setDialect={setDialect}
+        dictionary={dictionary}
+        setDictionary={setDictionary}
+        ignored={ignored}
+        ignore={(key) => setIgnored((before) => new Set(before).add(key))}
+        go={(item) => {
+          if (view === "design") select(item.from, item.to);
+          else goTo(item.from);
+        }}
+        apply={applyFix}
       />
     ),
     structure: <Structure document={document} go={goTo} />,
@@ -1500,6 +1569,14 @@ export function App() {
             level={(by) => arrange({ op: "level", by })}
             symbols={symbols}
             review={[
+              ...(proofed?.language ?? [])
+                .filter((f) => !ignored.has(findingKey(f)))
+                .map((f) => ({
+                  key: `proof ${f.from}`,
+                  kind: f.spelling ? ("misspelt" as const) : ("doubtful" as const),
+                  from: f.from,
+                  to: f.to,
+                })),
               ...comments
                 .filter((c) => !c.resolved)
                 .map((c) => ({ key: `comment ${c.id}`, kind: "commented" as const, from: c.from, to: c.to })),
@@ -1515,6 +1592,7 @@ export function App() {
             }
             openReview={(key) => {
               const [what, id] = key.split(" ");
+              if (what === "proof") return;
               setActiveComment(what === "comment" ? Number(id) : null);
               setActiveChange(what === "change" ? Number(id) : null);
               panel(what === "comment" ? "comments" : "changes", true);
@@ -1582,6 +1660,7 @@ export function App() {
         <button className="status" onClick={() => panel("diagnostics", true)}>
           {failed ? `${failed} ${failed === 1 ? "error" : "errors"}` : "Ready"}
         </button>
+        {wordCounts && <span title={countDetail(wordCounts)}>{countText(wordCounts)}</span>}
         {tracked.on && <span>Tracking text changes (formatting and objects are not tracked)</span>}
         <span>{refresh === null ? "" : `Refresh ${refresh} ms`}</span>
         <span className="end">

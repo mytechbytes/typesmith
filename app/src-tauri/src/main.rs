@@ -5,6 +5,7 @@ mod comments;
 mod data;
 mod menu;
 mod packages;
+mod proofing;
 mod sources;
 
 use std::path::{Path, PathBuf};
@@ -925,6 +926,7 @@ fn main() {
             let data = std::env::var_os("TYPESMITH_DATA_DIR")
                 .map(PathBuf::from)
                 .or_else(|| app.path().app_data_dir().ok());
+            app.manage(proofing::Proofing::default());
             app.manage(App {
                 workspace: Mutex::new(Workspace::new(data)),
                 renderer: Mutex::new(Renderer::new()),
@@ -1008,6 +1010,8 @@ fn main() {
             sources::cite,
             changes::tracking_info,
             changes::track,
+            proofing::proof,
+            proofing::word_counts,
             comments::comments_list,
             comments::comment,
             comments::save_clean_copy,

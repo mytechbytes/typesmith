@@ -93,6 +93,7 @@ export const commands: Record<string, Command> = {
   cleanCopy: { label: "Clean Copy", icon: FileDown, help: "Save a copy without comments or tracked changes", needsDocument: doc },
   track: { label: "Track Changes", icon: PencilLine, help: "Record text that is added or deleted", needsDocument: doc },
   "panel:changes": { label: "All Changes", icon: ListChecks, help: "Accept or reject changes" },
+  "panel:proof": { label: "Check Document", icon: SpellCheck, help: "Check spelling, grammar and accessibility" },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
 };
 
@@ -131,6 +132,7 @@ export const ribbon: Record<string, Group[]> = {
   Review: [
     { name: "Comments", items: ["comment", "panel:comments", "cleanCopy"] },
     { name: "Changes", items: ["track", "panel:changes"] },
+    { name: "Check", items: ["panel:proof"] },
   ],
   View: [
     { name: "Views", items: ["design", "source"] },

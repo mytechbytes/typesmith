@@ -204,5 +204,7 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .comment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .page .inserted { position: absolute; background: rgb(40 160 80 / 0.2); border-bottom: 1.5px solid rgb(25 130 60); pointer-events: none; }
 .page .deleted { position: absolute; background: rgb(210 50 40); pointer-events: none; }
+.page .misspelt { position: absolute; border-bottom: 1.5px dotted rgb(210 40 40); pointer-events: none; }
+.page .doubtful { position: absolute; border-bottom: 1.5px dotted rgb(40 100 210); pointer-events: none; }
 .page .inserted.active { background: rgb(40 160 80 / 0.42); }
 .page .deleted.active { outline: 2px solid rgb(210 50 40 / 0.45); }

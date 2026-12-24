@@ -148,3 +148,26 @@ and saved. The file held exactly the expected text.
 
 Not yet tried in the app: Backspace while tracking (covered by automated tests),
 opening a change from the page, and the notice on export.
+
+## Part 5: proofing and views
+
+Built in slices. This first one checks the document; review tools, views,
+rulers and guides, and read aloud follow.
+
+- Spelling and grammar are checked offline by Harper (English only), in a chosen
+  dialect. Only prose is read, never code, formulas or comments. A suggestion is
+  offered only where applying it would not disturb markup.
+- Doubled words are reported by our own check as well.
+- Words can be ignored until the app is closed, or added to a dictionary kept by
+  the app.
+- Accessibility: missing document title, skipped heading level, picture without a
+  description, table without a header row, link named "here".
+- Word count, for the document and the selection, is in the status bar.
+- Harper brings a machine-learning library with it, which makes the program
+  larger and the first build slower.
+
+In the running app: saw the findings and marks, applied a spelling suggestion,
+removed a doubled word and saved. The file held the expected text.
+
+Not yet tried in the app: Ignore, the dictionary, changing the dialect, and the
+count of a selection.

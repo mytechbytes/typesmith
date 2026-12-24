@@ -21,7 +21,7 @@ const arrows: Record<string, Direction> = {
 
 export interface ReviewMark {
   key: string;
-  kind: "commented" | "inserted" | "deleted";
+  kind: "commented" | "inserted" | "deleted" | "misspelt" | "doubtful";
   from: number;
   to: number;
 }

@@ -182,6 +182,7 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("panel:sources", "Sources", "")?,
             &item("panel:comments", "Comments", "")?,
             &item("panel:changes", "Changes", "")?,
+            &item("panel:proof", "Spelling and Accessibility", "")?,
             &line()?,
             &item("resetLayout", "Reset Layout", "")?,
         ],
