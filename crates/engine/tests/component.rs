@@ -26,8 +26,13 @@ fn change(document: &mut Document, from: usize, component: Component) {
         at: from,
         component: Box::new(component),
     };
-    document.component(&op).unwrap();
+    let (_, cursor) = document.component(&op).unwrap();
     renders(document.text());
+    // Its settings are still the ones shown.
+    assert_eq!(
+        component_at(document.text(), cursor).map(|(at, _)| at),
+        Some(from)
+    );
 }
 
 #[test]

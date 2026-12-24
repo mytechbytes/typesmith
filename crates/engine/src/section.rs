@@ -8,6 +8,8 @@ pub(crate) const BEGIN: &str = "// section:begin";
 pub(crate) const END: &str = "// section:end";
 const BREAK: &str = "#pagebreak(weak: true)";
 const RESTART: &str = "#counter(page).update(1)";
+/// Lets page numbers find where numbering starts again.
+const RESTARTED: &str = "#metadata(none) <page-restart>";
 /// Lets headers find the page a section starts on.
 const MARK: &str = "#metadata(none) <section>";
 
@@ -54,7 +56,7 @@ impl Section {
         lines.extend(self.rules.iter().map(String::as_str));
         lines.extend(self.header.as_deref());
         if self.restart {
-            lines.push(RESTART);
+            lines.extend([RESTART, RESTARTED]);
         }
         lines.extend([MARK, END]);
         lines.join(eol)

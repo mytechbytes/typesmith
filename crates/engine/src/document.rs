@@ -9,7 +9,7 @@ use crate::format::{FormatOp, Styles, format, styles_of};
 use crate::fragment::{Block, fragment, to_source};
 use crate::header;
 use crate::layout::{PAGE_FORMATS, page_field, page_field_before};
-use crate::paragraph::{self, ParagraphOp, paragraph_styles};
+use crate::paragraph::{self, ListKind, ParagraphOp, paragraph_styles};
 use crate::picture::{PictureOp, picture_before};
 use crate::section::{self, Section};
 use crate::styles::{self, Definition, StyleOp};
@@ -358,6 +358,13 @@ impl Document {
         if from > to {
             return Err(EditError::InvalidOffset);
         }
+        // An empty line has no paragraph to change; a list starts with its marker.
+        if let ParagraphOp::List { kind } = op
+            && from == to
+            && let Some(cursor) = self.start_list(from, *kind)
+        {
+            return Ok((cursor, cursor));
+        }
         let done = paragraph::apply(&self.source, from, to, op, self.line_ending())
             .ok_or(EditError::Protected)?;
         let changes: Vec<_> = done
@@ -367,6 +374,28 @@ impl Document {
             .collect();
         self.rewrite(&changes, to, done.selection.1)?;
         Ok(done.selection)
+    }
+
+    /// Puts a list marker on the empty line at `at`, if it is one.
+    fn start_list(&mut self, at: usize, kind: ListKind) -> Option<usize> {
+        let text = self.text();
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[at..].find(['\r', '\n']).map_or(text.len(), |i| at + i);
+        if !text[start..end].trim().is_empty() {
+            return None;
+        }
+        let marker = match kind {
+            ListKind::Bullet => "- ",
+            ListKind::Number => "+ ",
+        };
+        let cursor = start + marker.len();
+        let mut candidate = self.source.clone();
+        candidate.edit(start..end, marker);
+        if broken(&candidate) && !broken(&self.source) {
+            return None;
+        }
+        self.commit(start..end, marker.to_owned(), at, cursor, false);
+        Some(cursor)
     }
 
     /// Commits a change of formatting, which must not change what the document

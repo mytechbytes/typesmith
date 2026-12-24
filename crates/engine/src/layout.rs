@@ -490,27 +490,37 @@ impl Renderer {
     }
 }
 
-const PAGE_COUNT: &str = "#context counter(page).final().first()";
-const PAGE_NUMBER: &str = "#context counter(page).display(\"";
+// Typst's page counter, allowing for sections that restart it. A header is laid
+// out before its page's restart takes effect, so that page is known to be 1 by
+// its marker. A total covers the pages up to the next restart.
+const THIS_PAGE: &str = "if query(<page-restart>).any(m => m.location().page() == here().page()) \
+                         { 1 } else { counter(page).get().first() }";
 
 /// The formats a page number can take.
 pub(crate) const PAGE_FORMATS: [&str; 5] = ["1", "i", "I", "a", "A"];
 
 fn is_page_field(text: &str) -> bool {
-    text == PAGE_COUNT || PAGE_FORMATS.iter().any(|f| text == page_field(false, f))
+    PAGE_FORMATS
+        .iter()
+        .any(|f| text == page_field(false, f) || text == page_field(true, f))
 }
 
 pub(crate) fn page_field(count: bool, format: &str) -> String {
     if count {
-        PAGE_COUNT.to_owned()
+        format!(
+            "#context numbering(\"{format}\", {{ let next = query(<page-restart>).find(m => \
+             m.location().page() > here().page()); if next == none \
+             {{ counter(page).final().first() }} else {{ ({THIS_PAGE}) + next.location().page() \
+             - 1 - here().page() }} }})"
+        )
     } else {
-        format!("{PAGE_NUMBER}{format}\")")
+        format!("#context numbering(\"{format}\", {THIS_PAGE})")
     }
 }
 
 /// The length of a page number or count that ends `text`.
 pub(crate) fn page_field_before(text: &str) -> Option<usize> {
-    let at = text.rfind("#context counter(page)")?;
+    let at = text.rfind("#context ")?;
     let field = text[at..].strip_suffix(';').unwrap_or(&text[at..]);
     is_page_field(field).then(|| text.len() - at)
 }

@@ -158,8 +158,8 @@ stepping between matches and Replace All, with the saved source inspected.
 
 ## Exit test: a letter written in Design view
 
-Phase 2 is done when a multi-page letter can be written using only Design view. The test is
-partly run: page one is complete and page two is started.
+Phase 2 is done when a multi-page letter can be written using only Design view. The test has
+been run and passed: a two-page letter.
 
 ### Covered
 
@@ -173,12 +173,15 @@ Hindi sentence and characters that are markup in Typst (`#`, `*`, `@`, `_`, `[ ]
   Align Left could not undo it. Each paragraph now gets wrappers of its own.
 - Tab did nothing on a new, empty list item.
 
-### Still to run
+### Second run
 
-- The numbered list, correcting text, the sign-off, find and replace, undo and redo.
-- A final check of the saved source and of the page count.
+The numbered list, correcting a word, the sign-off, Replace, Replace All, undo and redo, with the
+saved source and a two-page PDF inspected. This found that a list could not be started on an empty
+line; fixed.
+
+The slices above still list features not tried in the running app.
 
 ### Noticed
 
 - At 100% an A4 page is wider than the space between the panels in the default window, and
-  there is no Fit Width.
+  there was no Fit Width. It was added in Phase 3.

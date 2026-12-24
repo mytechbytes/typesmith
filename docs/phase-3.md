@@ -107,8 +107,9 @@ it starts. A block changed by hand is left alone.
 ### Limits
 
 - A section always starts on a new page. There is no continuous section break.
-- Page Count shows the last page number of the document, so it is wrong in a section that comes
-  before one that restarts numbering, and after a restart counts only from there.
+- Page numbers and counts follow Typst's page counter for each run of numbering: a section that
+  restarts numbering is marked with `<page-restart>`, and Page Count gives the pages up to the next
+  restart. This also corrects the header of a restarted section's first page.
 - Page borders are deferred.
 
 ## Slice 3a: pictures
@@ -203,7 +204,12 @@ Each is one call (`block`, `grid`, `line`, `v`). One written differently by hand
 
 ### Not yet checked in the app
 
-- Card, spacer, every inspector setting, Remove and the Insert tab buttons.
+- Spacer, the settings other than width and padding, Remove with its text and the Insert tab
+  buttons.
+
+Checked later: inserting a card and typing in it, its width and padding, and removing it while
+keeping the text. This found that a change to a card or columns left the cursor outside it, which
+hid its settings; fixed.
 
 ### Limits
 
@@ -230,7 +236,10 @@ Decisions: a shape sits on its own line or in a line of text, like a picture; sh
 
 ### Not yet checked in the app
 
-- Square, ellipse and line, shapes in a line, the Styles tab, picking a divider and removal.
+- The Styles tab, picking a divider and removing with Delete or Backspace.
+
+Checked later: selecting an ellipse, a line and a rectangle in a line of text, and removing one
+with the bar button. Square and ellipse display correctly.
 
 ### Limits
 
@@ -263,7 +272,13 @@ Noto Color Emoji bundled, so output does not depend on the computer's emoji font
 ### Not yet checked in the app
 
 - Symbol picker, recently used, radio button, the other inspector settings, clicking an indicator
-  to select it, removal, the ribbon's sideways scrolling and PDF export of emoji.
+  to select it, removal and the ribbon's sideways scrolling.
+
+Checked later: emoji and indicators in a PDF made by Typst with the bundled fonts, the symbol
+picker and its recently used row, and selecting and choosing a radio button. The picker's Cancel
+button was out of view; it now stays at the bottom.
+
+Some symbols still show as blank blocks in the picker, where the computer has no font for them.
 
 ### Limits
 
@@ -272,3 +287,12 @@ Noto Color Emoji bundled, so output does not depend on the computer's emoji font
 - Radio buttons are not grouped: choosing one leaves the others as they are.
 - The picker shows 300 at a time; search finds the rest.
 - Emoji names and search are in English only.
+
+## Later checks
+
+In the app: selecting a picture, removing it with the bar button and undoing; page number and page
+count in a header, a section break with numbering restarted, and a PDF showing 1 of 1, then 1 of 2
+and 2 of 2.
+
+Not tried: the Delete and Backspace keys on a selected object, since the test tool could not send
+them. Inserting a picture through the file chooser, since it could not type into it.

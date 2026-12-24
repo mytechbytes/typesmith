@@ -148,4 +148,6 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .inspector .row { display: flex; flex-wrap: wrap; gap: 6px; }
 .picker { width: 560px; max-width: 90vw; max-height: 80vh; }
 .symbols { display: flex; flex-wrap: wrap; gap: 2px; }
-.symbols button { width: 34px; height: 34px; font-size: 18px; padding: 0; }
+.symbols button { width: 34px; height: 34px; font-size: 18px; padding: 0; font-family: system-ui, "Apple Symbols", "STIX Two Math", "Noto Sans Math", sans-serif; }
+/* Cancel stays in view while the list scrolls under it. */
+.picker .buttons { position: sticky; bottom: -16px; margin-bottom: -16px; padding: 8px 0 16px; background: var(--panel); }

@@ -164,3 +164,39 @@ fn a_handwritten_block_is_left_alone() {
     let mut document = Document::new(text.into());
     assert!(document.set_header(&HeaderOp::Remove, 0).is_err());
 }
+
+#[test]
+fn page_numbers_and_totals_follow_each_restart() {
+    let section = "// section:begin\n#pagebreak(weak: true)\n#counter(page).update(1)\n\
+                   #metadata(none) <page-restart>\n#metadata(none) <section>\n// section:end";
+    let mut document = Document::new(format!(
+        "#set page(header: [p  of ])\na\n#pagebreak()\nb\n#pagebreak()\nc\n{section}\nd\n\
+         #pagebreak()\ne\n"
+    ));
+    let at = document.text().find(" of ").unwrap();
+    for (at, count) in [(at + 4, true), (at, false)] {
+        document
+            .apply(&Edit::PageField {
+                at,
+                count,
+                format: "i".into(),
+            })
+            .unwrap();
+    }
+    let (pages, problems) = Renderer::new().render(document.text());
+    let pages = pages.unwrap_or_else(|| panic!("{problems:?}"));
+    // In roman numerals up to three, a number has as many glyphs as its value.
+    let from = document.text().find("[p ").unwrap();
+    let to = document.text().find("])").unwrap();
+    let count = document.text().find(" of ").unwrap() + 4;
+    let shown: Vec<(usize, usize)> = pages
+        .iter()
+        .map(|p| {
+            let header = p.glyphs.iter().filter(|g| from <= g.start && g.end <= to);
+            let number = header.clone().filter(|g| g.end - g.start > 30);
+            let total = number.clone().filter(|g| g.start >= count).count();
+            (number.count() - total, total)
+        })
+        .collect();
+    assert_eq!(shown, [(1, 3), (2, 3), (3, 3), (1, 2), (2, 2)]);
+}

@@ -560,6 +560,11 @@ impl Document {
                 let mut written = write(&next);
                 let start = found.range.start;
                 let end = start + written.len();
+                // The caret stays in the text, so the settings stay in view.
+                let inside = all(&written)
+                    .first()
+                    .and_then(|f| f.contents.last())
+                    .map(|body| start + body.end);
                 // What follows must not be read as part of the expression.
                 let joins = |c: char| c.is_alphanumeric() || "_-.([".contains(c);
                 if next.inline && self.text()[found.range.end..].starts_with(joins) {
@@ -570,7 +575,8 @@ impl Document {
                 Ok(if next.kind.is_drawn() {
                     (start, end)
                 } else {
-                    (end, end)
+                    let cursor = inside.unwrap_or(end);
+                    (cursor, cursor)
                 })
             }
             ComponentOp::Remove { at, keep } => {

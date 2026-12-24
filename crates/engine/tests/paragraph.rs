@@ -320,3 +320,17 @@ fn an_empty_list_item_changes_level() {
     assert_eq!(document.text(), "- a\n- ");
     assert_eq!(at, document.text().len());
 }
+
+#[test]
+fn a_list_starts_on_an_empty_line() {
+    let mut document = Document::new("One\n\n\n\nTwo".into());
+    let (cursor, _) = document.paragraph(5, 5, &NUMBERS).unwrap();
+    document
+        .apply(&Edit::Insert {
+            at: cursor,
+            text: "first".into(),
+        })
+        .unwrap();
+    assert_eq!(document.text(), "One\n\n+ first\n\nTwo");
+    renders(document.text());
+}
