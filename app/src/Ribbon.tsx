@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { commands, ribbon } from "./commands";
 
 const modifier = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl";
@@ -11,10 +11,13 @@ interface Props {
   run: (command: string) => void;
   /** Groups that hold more than buttons, by name. */
   custom: Record<string, ReactNode>;
+  tab: string;
+  setTab: (tab: string) => void;
+  /** Sits at the end of the tab row. */
+  search: ReactNode;
 }
 
-export function Ribbon({ collapsed, hasDocument, active, run, custom }: Props) {
-  const [tab, setTab] = useState("Home");
+export function Ribbon({ collapsed, hasDocument, active, run, custom, tab, setTab, search }: Props) {
   return (
     <div className="ribbon">
       <nav role="tablist" aria-label="Ribbon">
@@ -31,6 +34,7 @@ export function Ribbon({ collapsed, hasDocument, active, run, custom }: Props) {
             {name}
           </button>
         ))}
+        {search}
         <button className="collapse" title={collapsed ? "Expand ribbon" : "Collapse ribbon"} aria-label="Collapse or expand ribbon" onClick={() => run("ribbon")}>
           {collapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
         </button>

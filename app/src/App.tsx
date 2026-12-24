@@ -49,6 +49,8 @@ import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } 
 import { Ribbon } from "./Ribbon";
 import { SourceView } from "./SourceView";
 import { Reader } from "./Reader";
+import { CommandSearch } from "./CommandSearch";
+import type { Entry } from "./search";
 import { hush, speak } from "./speech";
 import { RulerFrame } from "./RulerFrame";
 import { CM as RULER_CM, GRID_STEPS, NO_GUIDES, parseGuides, snap as settle, type Axis, type Guides, type Marker } from "./rulers";
@@ -57,6 +59,18 @@ import { fitPage, type Presentation } from "./views";
 const stored = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
 
 const NO_HEADERS: Headers = { regions: [], sections: [] };
+
+/** A control of a ribbon group, by its label or the words beside it. */
+function findControl(group: string, name: string): HTMLElement | null {
+  const within = window.document.querySelector(`.ribbon [data-group="${group}"]`);
+  if (!within) return null;
+  const labelled = within.querySelector<HTMLElement>(`[aria-label="${name}"]`);
+  if (labelled) return labelled;
+  const starts = (element: Element) => element.textContent?.trim().startsWith(name);
+  const button = [...within.querySelectorAll("button")].find(starts);
+  const label = [...within.querySelectorAll("label")].find((l) => starts(l));
+  return button ?? label?.querySelector<HTMLElement>("input, select") ?? null;
+}
 
 /** Every request to the program passes here, where viewing mode holds changes back. */
 let viewingNow = false;
@@ -99,6 +113,10 @@ export function App() {
   const [snapping, setSnapping] = useState(() => stored("snap", "") !== "off");
   const [allGuides, setAllGuides] = useState(() => parseGuides(localStorage.getItem("guides")));
   const [speaking, setSpeaking] = useState(false);
+  const [tab, setTab] = useState("Home");
+  const searchBox = useRef<HTMLInputElement>(null);
+  /** A ribbon control waiting for its tab to be shown. */
+  const [asked, setAsked] = useState<{ group: string; control: string } | null>(null);
   const readAloud = useRef(() => {});
   // Nothing is edited while only the pages are on screen.
   viewingNow = viewing || presenting !== null;
@@ -796,6 +814,7 @@ export function App() {
         pagesAcross: () => setSideBySide((on) => !on),
         reading: () => setPresenting("reading"),
         readAloud: () => readAloud.current(),
+        searchTools: () => searchBox.current?.focus(),
         rulers: () => setRulers((on) => !on),
         grid: () => setGrid((on) => !on),
         snap: () => setSnapping((on) => !on),
@@ -1458,6 +1477,24 @@ export function App() {
   };
   const panels = { layout, setLayout, content };
 
+  /** Gives the keyboard back to the text before a command from the search acts. */
+  const runFound = (entry: Entry) => {
+    window.document.querySelector<HTMLElement>(".design textarea.caret, .source .cm-content")?.focus({ preventScroll: true });
+    if ("command" in entry.run) return command(entry.run.command);
+    setTab(entry.run.tab);
+    setRibbonClosed(false);
+    setAsked(entry.run);
+  };
+  useEffect(() => {
+    if (!asked) return;
+    setAsked(null);
+    const control = findControl(asked.group, asked.control);
+    if (!control || control.matches(":disabled")) return setNotice(`${asked.control} cannot be used here.`);
+    // Buttons and tick boxes act at once; a field is left for the value.
+    if (control instanceof HTMLButtonElement || (control instanceof HTMLInputElement && control.type === "checkbox")) control.click();
+    else control.focus();
+  }, [asked]);
+
   /** Each start or stop outdates what an earlier one was waiting for. */
   const reading = useRef(0);
   const silence = () => {
@@ -1555,6 +1592,9 @@ export function App() {
   return (
     <div className="shell">
       <Ribbon
+        tab={tab}
+        setTab={setTab}
+        search={<CommandSearch hasDocument={!!document} input={searchBox} run={runFound} />}
         collapsed={ribbonClosed}
         hasDocument={!!document}
         active={active}
@@ -1563,7 +1603,7 @@ export function App() {
           Show: (
             <label>
               Grid
-              <select value={gridStep} onChange={(e) => setGridStep(Number(e.target.value))}>
+              <select aria-label="Grid spacing" value={gridStep} onChange={(e) => setGridStep(Number(e.target.value))}>
                 {GRID_STEPS.map((step) => (
                   <option key={step} value={step}>
                     {step} cm

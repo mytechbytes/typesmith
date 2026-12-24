@@ -160,6 +160,8 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
         "View",
         true,
         &[
+            &item("searchTools", "Search Tools…", "CmdOrCtrl+Shift+P")?,
+            &line()?,
             &item("design", "Design", "CmdOrCtrl+1")?,
             &item("source", "Source", "CmdOrCtrl+2")?,
             &item("fitWidth", "Fit Width", "")?,

@@ -237,3 +237,14 @@ setting is not selectable on the page.
 In the running app: started reading, saw it finish by itself, started again and
 stopped it. The sound itself has not been checked by ear, and reading a
 selection has not been tried in the app. Windows and Linux are untried.
+
+### Tool search
+
+- A search box at the end of the tab row (also View → Search Tools, ⌘⇧P) lists up
+  to ten buttons and menu items with where each one lives, and runs the one
+  chosen. Ribbon controls such as font size are shown and focused.
+- Items that need a document, or arrive in a later phase, are listed greyed.
+
+In the running app: searched, applied a style, reached the font size control,
+ticked Keep with next on another tab, saw Print greyed, and jumped to the box
+with the shortcut. The View menu entry has not been tried.

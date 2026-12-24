@@ -264,3 +264,12 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .page .placed { position: absolute; z-index: 2; }
 .page .placed.x { inset-block: 0; width: 5px; margin-left: -2px; cursor: ew-resize; background: linear-gradient(to right, transparent 2px, #d0259a 2px 3px, transparent 3px); }
 .page .placed.y { inset-inline: 0; height: 5px; margin-top: -2px; cursor: ns-resize; background: linear-gradient(to bottom, transparent 2px, #d0259a 2px 3px, transparent 3px); }
+
+/* Searching the buttons and menus, at the end of the tab row. */
+.command-search { position: relative; margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.command-search input { width: 190px; }
+.command-search ul { position: absolute; top: 100%; right: 0; z-index: 40; width: 320px; margin: 2px 0 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px #0004; }
+.command-search li { padding: 4px 8px; border-radius: 4px; cursor: pointer; }
+.command-search li[aria-selected="true"] { background: #1a5fd0; color: white; }
+.command-search li[aria-disabled] { opacity: 0.5; cursor: default; }
+.ribbon nav .command-search + .collapse { margin-left: 4px; }
