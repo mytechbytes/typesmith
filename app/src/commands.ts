@@ -1,7 +1,7 @@
 import {
   Braces,
   Hash, PanelBottom, SeparatorHorizontal,
-  BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
+  BookMarked, PanelLeft, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, Omega, Smile, Tag, SquareCheck, CircleDot, Gauge, Dot, Star, SquareDashed, CreditCard, Circle, CircleDashed, Slash, SunMoon, Table, TableOfContents, Undo2, X,
   type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, LayoutTemplate
@@ -83,8 +83,10 @@ export const commands: Record<string, Command> = {
   footer: { label: "Footer", icon: PanelBottom, help: "Edit the footer", needsDocument: doc },
   pageNumber: { label: "Page Number", icon: Hash, help: "Number the pages", needsDocument: doc },
   sectionBreak: { label: "Section Break", icon: SeparatorHorizontal, help: "Start a section with its own page settings", needsDocument: doc },
-  contents: { label: "Contents", icon: TableOfContents, help: "Table of contents", later: 7 },
-  footnote: { label: "Footnote", icon: BookOpen, help: "Insert a footnote", later: 7 },
+  contents: { label: "Contents", icon: TableOfContents, help: "Insert a table of contents", needsDocument: doc },
+  footnote: { label: "Footnote", icon: BookOpen, help: "Insert a footnote", needsDocument: doc },
+  endnote: { label: "Endnote", icon: BookOpen, help: "Insert a note listed at the end", needsDocument: doc },
+  "panel:references": { label: "Manage", icon: PanelLeft, help: "Show or hide contents and notes" },
   comment: { label: "Comment", icon: MessageSquare, help: "Comment on the selection", later: 7 },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
 };
@@ -120,7 +122,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Indent and spacing", items: [] },
     { name: "Page", items: ["pageSetup", "columns", "breaks", "sectionBreak"] },
   ],
-  References: [{ name: "References", items: ["contents", "footnote"] }],
+  References: [{ name: "References", items: ["contents", "footnote", "endnote", "panel:references"] }],
   Review: [{ name: "Review", items: ["comment"] }],
   View: [
     { name: "Views", items: ["design", "source"] },
@@ -128,7 +130,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Code", items: ["panel:code"] },
   ],
   Window: [
-    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties", "panel:data", "panel:code"] },
+    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties", "panel:data", "panel:code", "panel:references"] },
     { name: "Layout", items: ["resetLayout"] },
   ],
   Help: [{ name: "Help", items: ["help"] }],

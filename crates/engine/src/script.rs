@@ -12,6 +12,7 @@ use typst_syntax::{LinkedNode, Source, SyntaxKind, parse};
 use crate::data;
 use crate::document::{Document, EditError};
 use crate::header;
+use crate::reference;
 use crate::settings::{self, SettingKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -175,9 +176,14 @@ pub fn code_items(text: &str) -> Vec<CodeItem> {
     let mut out = Vec::new();
     walk(&LinkedNode::new(source.root()), text, &mut out);
     // The data functions are the application's own.
-    if let Some(block) = data::block_range(text) {
+    for block in [data::block_range(text), reference::block_range(text)]
+        .into_iter()
+        .flatten()
+    {
         out.retain(|item| !block.contains(&item.from));
     }
+    // The list of endnotes is looked after with the notes.
+    out.retain(|item| !item.source.starts_with("#dc-"));
     out
 }
 

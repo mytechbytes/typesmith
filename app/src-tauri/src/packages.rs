@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
-use typesmith_engine::{CodeItem, Packages, Settings, Template};
+use typesmith_engine::{CodeItem, Packages, ReferenceOp, References, Settings, Template};
 
 use crate::{App, Snapshot, current, data, files, home, snapshot};
 
@@ -134,5 +134,25 @@ pub fn script(app: State<App>, id: u32, op: ScriptOp, cursor: usize) -> Result<S
         ScriptOp::Insert { code } => document.insert_code(cursor, code),
     }
     .map_err(|_| "That code is not complete, or cannot go here.")?;
+    Ok(snapshot(&workspace, Some(cursor)))
+}
+
+#[tauri::command]
+pub fn references(app: State<App>, id: u32) -> Result<References, String> {
+    Ok(typesmith_engine::references(&contents(&app, id)?.0))
+}
+
+#[tauri::command]
+pub fn reference(
+    app: State<App>,
+    id: u32,
+    op: ReferenceOp,
+    cursor: usize,
+) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let document = &mut workspace.tab_mut(id).map_err(|e| e.to_string())?.document;
+    let cursor = document
+        .reference(&op, cursor)
+        .map_err(|_| "That cannot go here.")?;
     Ok(snapshot(&workspace, Some(cursor)))
 }

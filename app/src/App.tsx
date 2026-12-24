@@ -1,6 +1,8 @@
 import { PackageBar } from "./PackageBar";
 import { TemplateDialog } from "./TemplateDialog";
 import { CodePanel } from "./CodePanel";
+import { ReferencesPanel } from "./ReferencesPanel";
+import { NONE, type Contents, type References } from "./references";
 import type { CodeItem } from "./script";
 import { TemplateSettings } from "./TemplateSettings";
 import type { Settings } from "./settings";
@@ -777,6 +779,9 @@ export function App() {
         },
         source: () => setView("source"),
         properties: () => panel("properties", true),
+        contents: () => addContents("headings"),
+        footnote: () => addNote("foot"),
+        endnote: () => addNote("end"),
         ribbon: () => setRibbonClosed((closed) => !closed),
         theme: () =>
           setTheme((t) => {
@@ -950,6 +955,37 @@ export function App() {
       }),
     );
 
+  const [found, setFound] = useState<References>(NONE);
+  const [noteFocus, setNoteFocus] = useState<number | null>(null);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setFound(NONE);
+    let latest = true;
+    void invoke<References>("references", { id }).then((now) => latest && setFound(now));
+    return () => {
+      latest = false;
+    };
+  }, [document?.id, document?.text]);
+
+  /** `make` is given the caret, after any typing still on its way. */
+  const reference = (make: (at: number) => object, then?: (cursor: number) => void) =>
+    run(async () => {
+      const target = open.current;
+      if (!target) return;
+      const cursor = cursors.current.get(target.id)!;
+      const next = await invoke<Snapshot>("reference", { id: target.id, op: make(cursor), cursor });
+      then?.(next.document!.cursor!);
+      return next;
+    });
+  const addContents = (kind: Contents["kind"]) => {
+    panel("references", true);
+    reference((at) => ({ op: "insertContents", at, kind }));
+  };
+  const addNote = (kind: "foot" | "end") => {
+    panel("references", true);
+    reference((at) => ({ op: "insertNote", at, kind, text: "" }), setNoteFocus);
+  };
+
   const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
   const [dataRevision, setDataRevision] = useState(0);
   useEffect(() => {
@@ -1012,6 +1048,23 @@ export function App() {
         change={(at, code) => script({ op: "change", at, code })}
         setField={(at, name, value) => void script({ op: "field", at, name, value })}
         insert={(code) => script({ op: "insert", code })}
+        go={(at) => {
+          setView("source");
+          goTo(at);
+        }}
+        disabled={!document}
+      />
+    ),
+    references: (
+      <ReferencesPanel
+        key={document?.id}
+        found={found}
+        focus={noteFocus}
+        change={(op) => {
+          setNoteFocus(null);
+          reference(() => op);
+        }}
+        addContents={addContents}
         go={(at) => {
           setView("source");
           goTo(at);

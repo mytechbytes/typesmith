@@ -992,6 +992,8 @@ fn main() {
             packages::set_setting,
             packages::code_items,
             packages::script,
+            packages::references,
+            packages::reference,
             packages::new_from_template,
             data::save_data,
             data::load_data,
