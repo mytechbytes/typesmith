@@ -3,7 +3,7 @@ import type { Edit, Page, Placed, PlacedCell, TableOp } from "./api";
 import type { TableAction } from "./TableSettings";
 import { area as areaOf, cellAt, cellIn, cellOf, columnEdges, inArea, rowHeight, within } from "./tables";
 import { caretAt, hit, move, pastEnd, type Direction } from "./caret";
-import { fromHtml, toHtml, toText, type Block } from "./clipboard";
+import { cellsToPaste, clipHtml, clipText, fromHtml, toHtml, toText, type Block, type TableClip } from "./clipboard";
 import { dragged, pictureAt, selectable } from "./pictures";
 import { boxes, everything, marks, paragraphAt, wordAt, wordMove, type Range } from "./selection";
 
@@ -50,11 +50,15 @@ interface Props {
   /** Tab and Enter in a table cell. */
   cellKey: (key: "next" | "previous" | "down") => void;
   changeTable: (change: TableAction) => void;
+  /** The cells from one offset to another, for the clipboard. */
+  copyCells: (at: number, to: number) => Promise<TableClip | null>;
+  /** The Paste command of the right-click menu. */
+  pasteMenu: () => void;
   /** A column or row border was dragged. */
   resizeTable: (op: TableOp) => void;
 }
 
-export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize, cellKey, changeTable, resizeTable, percent }: Props) {
+export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize, cellKey, changeTable, resizeTable, percent, copyCells, pasteMenu }: Props) {
   /** How far a corner is being dragged, in points. */
   const [sizing, setSizing] = useState<{ dx: number; dy: number } | null>(null);
   const [composing, setComposing] = useState(false);
@@ -62,6 +66,11 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const dragging = useRef(false);
   /** Content of the current selection, ready before a copy asks for it. */
   const copied = useRef<{ range: Range; blocks: Block[] } | null>(null);
+  const copiedCells = useRef<{ key: string; clip: TableClip } | null>(null);
+  /** Whole cells are picked with Esc, and arrows move between them. */
+  const [picked, setPicked] = useState(false);
+  /** Where the right-click menu is open. */
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const caret = caretAt(pages, source, cursor);
   const scale = (SCALE * zoom) / 100;
   const selected =
@@ -71,6 +80,12 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const far = anchor === null ? undefined : cellOf(pages, anchor);
   /** The block of cells selected, when the selection leaves a cell. */
   const block = cell && far && far.table === cell.table && far.from !== cell.from ? areaOf(pages, far, cell) : null;
+  /** Set while whole cells are selected, one or many. */
+  const whole = !!cell && (!!block || picked);
+  /** The cells shown as selected. */
+  const marked = block ?? (picked && cell ? areaOf(pages, cell, cell) : null);
+  /** Both ends of the selected cells, to tell one selection from another. */
+  const ends = whole ? `${cursor} ${anchor ?? cursor}` : "";
   /** How far a table border is being dragged, in points. */
   const [shift, setShift] = useState<{ x: number; y: number; dx: number; dy: number } | null>(null);
 
@@ -100,10 +115,26 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     field?.scrollIntoView({ block: "nearest" });
     if (!field || composing) return;
     // The system only offers Copy and Cut when the field has a selection.
-    field.value = selected ? " " : "";
-    if (selected) field.select();
+    field.value = selected || picked ? " " : "";
+    if (selected || picked) field.select();
     // `source` returns the keyboard here after a ribbon control has changed the text.
-  }, [locked, caret.page, caret.x, caret.y, zoom, selected?.from, selected?.to, source]);
+  }, [locked, caret.page, caret.x, caret.y, zoom, selected?.from, selected?.to, source, picked]);
+
+  useEffect(() => {
+    copiedCells.current = null;
+    if (!ends) return;
+    let current = true;
+    void copyCells(cursor, anchor ?? cursor).then((clip) => {
+      if (current && clip) copiedCells.current = { key: ends, clip };
+    });
+    return () => {
+      current = false;
+    };
+  }, [ends, source, copyCells]);
+
+  useEffect(() => {
+    if (!cell) setPicked(false);
+  }, [cell]);
 
   useEffect(() => {
     copied.current = null;
@@ -130,8 +161,17 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     // Typing with cells selected goes into the last of them.
     if (block) {
       if (!text) return;
+      setPicked(false);
       select(null, cursor);
       return edit((at) => ({ kind: "insert", at, text }));
+    }
+    // As in a spreadsheet, typing over a picked cell replaces what it holds.
+    if (picked && cell) {
+      if (!text) return;
+      setPicked(false);
+      select(null, cell.to);
+      if (cell.from === cell.to) return edit((at) => ({ kind: "insert", at, text }));
+      return edit(() => ({ kind: "replace", from: cell.from, to: cell.to, text }));
     }
     edit((at, range) => (range ? { kind: "replace", ...range, text } : { kind: "insert", at, text }));
   };
@@ -183,7 +223,33 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     const word = mac ? altKey : ctrlKey;
     const line = mac && metaKey;
 
-    if (block && !metaKey && !ctrlKey && (key === "Backspace" || key === "Delete")) {
+    if (menu && key === "Escape") {
+      event.preventDefault();
+      return setMenu(null);
+    }
+    if (cell && picked && !metaKey && !ctrlKey) {
+      if (key in arrows && key !== "Home" && key !== "End") {
+        event.preventDefault();
+        const next = beside(cell, arrows[key]);
+        if (next) select(shiftKey ? (anchor ?? cursor) : null, next.to);
+        return;
+      }
+      if (key === "Escape" || key === "F2" || (key === "Enter" && !shiftKey && !altKey)) {
+        event.preventDefault();
+        setPicked(false);
+        return select(null, cell.to);
+      }
+      if (key === "Enter" && shiftKey) {
+        event.preventDefault();
+        return select(null, beside(cell, "up")?.to ?? cursor);
+      }
+    } else if (cell && key === "Escape" && !block) {
+      event.preventDefault();
+      setPicked(true);
+      return select(null, cell.to);
+    }
+
+    if (whole && !metaKey && !ctrlKey && (key === "Backspace" || key === "Delete")) {
       event.preventDefault();
       changeTable({ op: "clear" });
       return;
@@ -260,8 +326,13 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const copy = (event: ClipboardEvent) => {
     const ready = copied.current;
     event.preventDefault();
-    // Copying a block of cells comes with the clipboard work.
-    if (block) return false;
+    if (whole) {
+      const cells = copiedCells.current;
+      if (!cells || cells.key !== ends) return false;
+      event.clipboardData.setData("text/plain", clipText(cells.clip));
+      event.clipboardData.setData("text/html", clipHtml(cells.clip));
+      return true;
+    }
     if (!ready || !selected || ready.range.from !== selected.from || ready.range.to !== selected.to) return false;
     event.clipboardData.setData("text/plain", toText(ready.blocks));
     event.clipboardData.setData("text/html", toHtml(ready.blocks));
@@ -271,8 +342,10 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const paste = (event: ClipboardEvent) => {
     event.preventDefault();
     const html = event.clipboardData.getData("text/html");
-    const blocks = html ? fromHtml(html) : [];
     const text = event.clipboardData.getData("text/plain");
+    const cells = cellsToPaste(html, text, whole);
+    if (cells) return changeTable({ op: "paste", clip: cells });
+    const blocks = html ? fromHtml(html) : [];
     if (block) select(null, cursor);
     if (blocks.length) edit((at, range) => ({ kind: "paste", ...(range ?? { from: at, to: at }), blocks }));
     else if (text) type(text);
@@ -289,7 +362,9 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
 
   const mouseDown = (event: MouseEvent<HTMLDivElement>, index: number) => {
     event.preventDefault();
+    setMenu(null);
     if (locked || event.button !== 0) return;
+    setPicked(false);
     if (event.detail === 2) {
       const box = event.currentTarget.getBoundingClientRect();
       if (doubleClick(index, (event.clientX - box.left) / scale, (event.clientY - box.top) / scale)) return;
@@ -316,6 +391,40 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     if (!dragging.current || locked) return;
     const offset = at(event.currentTarget, event, index);
     if (offset !== null && offset !== cursor) goTo(offset, true);
+  };
+
+  const contextMenu = (event: MouseEvent<HTMLDivElement>, index: number) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const found = cellAt(pages[index], (event.clientX - box.left) / scale, (event.clientY - box.top) / scale);
+    if (locked || !found) return;
+    event.preventDefault();
+    input.current?.focus({ preventScroll: true });
+    // A click inside the selected cells keeps them.
+    if (!(marked && inArea(found, cell!.table, marked))) {
+      setPicked(true);
+      select(null, found.to);
+    }
+    setMenu({ x: event.clientX, y: event.clientY });
+  };
+
+  const menuItems = (): [string, () => void, boolean?][] => {
+    // Cut and Copy need the cells picked for the system to offer them.
+    const clipboard = (command: "cut" | "copy") => () => void window.document.execCommand(command);
+    const merged = !!cell && (cell.rows > 1 || cell.columns > 1);
+    return [
+      ["Cut", clipboard("cut")],
+      ["Copy", clipboard("copy")],
+      ["Paste", pasteMenu],
+      ["Clear contents", () => changeTable({ op: "clear" })],
+      ["Insert row above", () => changeTable({ op: "insertRow", below: false })],
+      ["Insert row below", () => changeTable({ op: "insertRow", below: true })],
+      ["Insert column left", () => changeTable({ op: "insertColumn", right: false })],
+      ["Insert column right", () => changeTable({ op: "insertColumn", right: true })],
+      ["Delete row", () => changeTable({ op: "deleteRow" })],
+      ["Delete column", () => changeTable({ op: "deleteColumn" })],
+      ["Merge cells", () => changeTable({ op: "merge" }), !block],
+      ["Split cell", () => changeTable({ op: "split" }), !merged],
+    ];
   };
 
   /** Follows a drag of a table border, and reports it where it is let go. */
@@ -437,6 +546,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
           style={{ width: page.width * scale, height: page.height * scale }}
           onMouseDown={(event) => mouseDown(event, index)}
           onMouseMove={(event) => mouseMove(event, index)}
+          onContextMenu={(event) => contextMenu(event, index)}
         >
           <img src={pictures.get(page.hash)} alt={`Page ${index + 1}`} draggable={false} />
           {!locked && band?.page === index && (
@@ -472,9 +582,9 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
                 );
               })}
           {!locked &&
-            block &&
+            marked &&
             page.cells
-              .filter((c) => inArea(c, cell!.table, block))
+              .filter((c) => inArea(c, cell!.table, marked))
               .map((c) => (
                 <span
                   key={`cell ${c.from}`}
@@ -491,7 +601,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
           )}
           {!locked &&
             selected &&
-            !block &&
+            !marked &&
             !picture &&
             boxes(page, selected).map((box) => (
               <span
@@ -543,6 +653,31 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
           )}
         </div>
       ))}
+      {menu && cell && (
+        <ul
+          className="context-menu"
+          role="menu"
+          aria-label="Table cell"
+          style={{ left: menu.x, top: menu.y }}
+          // The keyboard stays on the page, so that Cut and Copy reach it.
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {menuItems().map(([label, run, disabled]) => (
+            <li key={label} role="none">
+              <button
+                role="menuitem"
+                disabled={disabled}
+                onClick={() => {
+                  setMenu(null);
+                  run();
+                }}
+              >
+                {label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </main>
   );
 }

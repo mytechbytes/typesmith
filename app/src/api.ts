@@ -1,5 +1,5 @@
 import type { Glyph } from "./caret";
-import type { Block } from "./clipboard";
+import type { Block, TableClip } from "./clipboard";
 
 export interface Tab {
   id: number;
@@ -242,6 +242,7 @@ export type Edges = Partial<Record<Edge, Line | null>>;
 export type TableLook = "grid" | "noBorders" | "shadedHeader";
 
 export type TableOp =
+  | { op: "paste"; at: number; to: number; clip: TableClip }
   | { op: "style"; at: number; to: number; fill?: string; align?: string; vertical?: string; padding?: string }
   | { op: "borders"; at: number; to: number; edges: Edges }
   | { op: "band"; at: number; color: string | null }

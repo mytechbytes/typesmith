@@ -98,6 +98,8 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .font-controls button { display: flex; align-items: center; padding: 3px 5px; }
 .font-controls select { font: inherit; height: 22px; max-width: 78px; }
 .font-controls select.family { width: 120px; max-width: none; }
+.context-menu { position: fixed; z-index: 30; margin: 0; padding: 4px; list-style: none; min-width: 180px; max-height: 80vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
+.context-menu button { display: block; width: 100%; text-align: left; }
 .colour { width: 24px; height: 22px; padding: 0; border: 0; background: none; outline: 1px solid var(--line); outline-offset: -1px; }
 .overline { text-decoration: overline; min-width: 25px; justify-content: center; }
 .tools:empty { display: none; }

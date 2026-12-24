@@ -10,10 +10,13 @@ use typst_syntax::ast;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
 use crate::component::{self, Kind};
-use crate::document::{Document, EditError};
+use crate::document::{Document, Edit, EditError};
 use crate::format::{FormatOp, styles_of};
 use crate::header;
 use crate::picture::measure;
+
+mod clip;
+pub use clip::{ClipCell, TableClip, table_copy};
 
 #[derive(Debug, Clone, PartialEq)]
 struct Cell {
@@ -129,7 +132,7 @@ pub struct TableState {
 }
 
 /// A line along a cell's edge.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     /// In points.
     pub width: f64,
@@ -139,7 +142,7 @@ pub struct Line {
 }
 
 /// An edge of a selection of cells, or the lines between them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Edge {
     Top,
@@ -271,6 +274,13 @@ pub enum TableOp {
     Band {
         at: usize,
         color: Option<String>,
+    },
+    /// Pastes cells over those from `at` to `to`, or as a new table where
+    /// `at` is not in one.
+    Paste {
+        at: usize,
+        to: usize,
+        clip: TableClip,
     },
     /// Formats all the text of the cells from `at` to `to`.
     Format {
@@ -1111,7 +1121,8 @@ impl Document {
             | TableOp::Style { at, .. }
             | TableOp::Borders { at, .. }
             | TableOp::Band { at, .. }
-            | TableOp::Format { at, .. } => at,
+            | TableOp::Format { at, .. }
+            | TableOp::Paste { at, .. } => at,
         };
         if self.text().get(at..).is_none() {
             return Err(EditError::InvalidOffset);
@@ -1169,30 +1180,34 @@ impl Document {
                 ..Table::default()
             };
             table.fill();
-            let mut written = table.write(eol);
-            if (1..100).contains(&percent) {
-                written = format!("#block(width: {percent}%)[{written}]");
+            return self.put_table(&table, at, percent);
+        }
+        if let TableOp::Paste { clip, .. } = op
+            && locate(self.text(), at).is_none()
+        {
+            if let Some(region) = header::region_at(self.text(), at, at) {
+                let start = region.start;
+                let inner = TableOp::Paste {
+                    at: at - start,
+                    to: at - start,
+                    clip: clip.clone(),
+                };
+                return self
+                    .within(region, at, false, |sub| {
+                        let (a, b) = sub.table(&inner)?;
+                        Ok(((a, b), b))
+                    })
+                    .map(|(a, b)| (a + start, b + start));
             }
-            let before = self.text()[..at].trim_end().len();
-            let after = self.text().len() - self.text()[at..].trim_start().len();
-            let gap = eol.repeat(2);
-            if before > 0 {
-                written.insert_str(0, &gap);
-            }
-            written.push_str(&gap);
-            let first = all(&written)
-                .first()
-                .and_then(|f| f.cells().next())
-                .map(|c| before + c.body.start)
-                .ok_or(EditError::Protected)?;
-            self.splice(before..after.max(before), written, at, first)?;
-            return Ok((first, first));
+            return self.put_table(&clip.table(eol)?, at, 100);
         }
         let (found, index) = locate(self.text(), at).ok_or(EditError::Protected)?;
         let mut table = found.table.clone();
         let (row, column) = (table.cells[index].row, table.cells[index].column);
         // The cell the caret goes to afterwards.
         let mut target = (row, column);
+        // The first and last cell pasted, which stay selected.
+        let mut pasted = None;
         // The number of the cell at another offset of the same table.
         let other = |at: usize| {
             locate(self.text(), at)
@@ -1484,6 +1499,12 @@ impl Document {
                 }
                 table.band = color.clone();
             }
+            TableOp::Paste { to, clip, .. } => {
+                let end = other(*to)?;
+                let (first, last) = table.paste(index, end, clip, eol)?;
+                pasted = Some((first, last));
+                target = last;
+            }
             TableOp::Format { to, format, .. } => {
                 let end = other(*to)?;
                 return self.format_cells(&found, index, end, at, format);
@@ -1528,11 +1549,46 @@ impl Document {
             self.splice(found.range, written, at, cursor)?;
             return Ok((cursor, cursor));
         }
+        let first = pasted.and_then(|(first, _): (clip::Slot, clip::Slot)| {
+            let index = new.table.covering(first.0, first.1)?;
+            Some(start + new.table.cells[index].source.as_ref()?.end)
+        });
         self.splice(found.range, written, at, cursor)?;
+        if let Some(first) = first {
+            return Ok((first, cursor));
+        }
         Ok(match op {
             TableOp::Move { .. } => (start + cell.start, cursor),
             _ => (cursor, cursor),
         })
+    }
+
+    /// Writes a new table at `at`, in a paragraph of its own.
+    fn put_table(
+        &mut self,
+        table: &Table,
+        at: usize,
+        percent: u32,
+    ) -> Result<(usize, usize), EditError> {
+        let eol = self.line_ending();
+        let mut written = table.write(eol);
+        if (1..100).contains(&percent) {
+            written = format!("#block(width: {percent}%)[{written}]");
+        }
+        let before = self.text()[..at].trim_end().len();
+        let after = self.text().len() - self.text()[at..].trim_start().len();
+        let gap = eol.repeat(2);
+        if before > 0 {
+            written.insert_str(0, &gap);
+        }
+        written.push_str(&gap);
+        let first = all(&written)
+            .first()
+            .and_then(|f| f.cells().next())
+            .map(|c| before + c.body.start)
+            .ok_or(EditError::Protected)?;
+        self.splice(before..after.max(before), written, at, first)?;
+        Ok((first, first))
     }
 
     /// Formats the text of each cell of an area, as one undo step.

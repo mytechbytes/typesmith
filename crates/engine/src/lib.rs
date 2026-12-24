@@ -34,4 +34,6 @@ pub use section::section_at;
 pub use structure::{Heading, Properties, outline, properties};
 pub use styles::{StyleInfo, StyleOp, style_list};
 pub use symbols::{Named, symbols};
-pub use table::{CellMove, Edge, Line, TableLook, TableOp, TableState, table_at};
+pub use table::{
+    CellMove, ClipCell, Edge, Line, TableClip, TableLook, TableOp, TableState, table_at, table_copy,
+};

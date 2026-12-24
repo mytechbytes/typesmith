@@ -55,6 +55,8 @@ function show(cursor: number, anchor: number | null = null) {
         picture={undefined}
         resize={() => {}}
         resizeTable={() => {}}
+        copyCells={async () => null}
+        pasteMenu={() => {}}
         percent={100}
         {...spies}
       />,
@@ -100,5 +102,31 @@ describe("keys in a table", () => {
     view.press("Delete");
     expect(view.changeTable).toHaveBeenCalledWith({ op: "clear" });
     expect(view.edit).not.toHaveBeenCalled();
+  });
+});
+
+describe("cells picked with Esc", () => {
+  it("moves between cells with the arrows and goes back to the text with Enter", () => {
+    const view = show(11);
+    view.press("Escape");
+    expect(view.select).toHaveBeenLastCalledWith(null, 12);
+    view.press("ArrowRight");
+    expect(view.select).toHaveBeenLastCalledWith(null, 22);
+    view.press("Delete");
+    expect(view.changeTable).toHaveBeenLastCalledWith({ op: "clear" });
+    view.press("Enter");
+    expect(view.cellKey).not.toHaveBeenCalled();
+  });
+
+  it("opens a menu of cell commands on a right click", () => {
+    const view = show(11);
+    act(() => {
+      view.host.querySelector(".page")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    const items = [...view.host.querySelectorAll<HTMLButtonElement>("[role=menuitem]")];
+    expect(items.map((i) => i.textContent)).toContain("Insert row below");
+    act(() => items.find((i) => i.textContent === "Insert row below")!.click());
+    expect(view.changeTable).toHaveBeenLastCalledWith({ op: "insertRow", below: true });
+    expect(view.host.querySelector("[role=menu]")).toBeNull();
   });
 });

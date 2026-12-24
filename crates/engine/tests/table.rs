@@ -1,5 +1,6 @@
 use typesmith_engine::{
-    CellMove, Document, Edge, Edit, FormatOp, Line, Renderer, TableLook, TableOp, table_at,
+    Block, CellMove, ClipCell, Document, Edge, Edit, FormatOp, Line, Renderer, Run, TableClip,
+    TableLook, TableOp, table_at, table_copy,
 };
 
 fn renders(text: &str) {
@@ -455,4 +456,76 @@ fn text_of_several_cells_is_formatted_as_one_step() {
     );
     document.undo();
     assert_eq!(document.text(), before);
+}
+
+#[test]
+fn cells_are_copied_with_their_looks_and_pasted_growing_the_table() {
+    let (mut document, at) = table(2, 2);
+    type_at(&mut document, at, "Head");
+    let at = at + 4;
+    let clip = table_copy(document.text(), at, at).unwrap();
+    assert_eq!((clip.rows, clip.columns), (1, 1));
+    assert_eq!(clip.cells[0].blocks[0].runs[0].text, "Head");
+    assert_eq!(clip.cells[0].fill.as_deref(), Some("#eeeeee"));
+
+    let whole = table_copy(
+        document.text(),
+        at,
+        document.text().rfind("[]").unwrap() + 1,
+    )
+    .unwrap();
+    let last = document.text().rfind("[]").unwrap() + 1;
+    let (from, to) = run(
+        &mut document,
+        TableOp::Paste {
+            at: last,
+            to: last,
+            clip: whole,
+        },
+    );
+    assert_ne!(from, to);
+    let state = table_at(document.text(), to).unwrap();
+    assert_eq!((state.rows, state.columns), (3, 3));
+    assert_eq!(document.text().matches("[Head]").count(), 2);
+}
+
+#[test]
+fn a_block_of_cells_pasted_into_text_makes_a_table() {
+    let cell = |row, column, text: &str| ClipCell {
+        row,
+        column,
+        rows: 1,
+        columns: 1,
+        blocks: vec![Block {
+            runs: vec![Run {
+                text: text.into(),
+                bold: row == 0,
+                ..Run::default()
+            }],
+            ..Block::default()
+        }],
+        fill: (row == 0).then(|| "#ff0000".into()),
+        ..ClipCell::default()
+    };
+    let clip = TableClip {
+        rows: 2,
+        columns: 2,
+        widths: vec![1.0, 3.0],
+        cells: vec![
+            cell(0, 0, "a"),
+            cell(0, 1, "#b"),
+            cell(1, 0, "c"),
+            cell(1, 1, "d"),
+        ],
+    };
+    let mut document = Document::new("Text\n".into());
+    run(&mut document, TableOp::Paste { at: 4, to: 4, clip });
+    let text = document.text();
+    assert!(text.contains("columns: (0.5fr, 1.5fr)"), "{text}");
+    assert!(
+        text.contains("table.cell(fill: rgb(\"#ff0000\"))[*a*]"),
+        "{text}"
+    );
+    assert!(text.contains("[*\\#b*]"), "{text}");
+    assert!(text.contains("[c], [d],"), "{text}");
 }

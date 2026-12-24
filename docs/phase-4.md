@@ -86,9 +86,27 @@ Limits:
 - A border on a cell next to a longer merged cell draws only along the shorter
   cell.
 
+## Part 4
+
+- Copy, cut and paste blocks of cells, with merged cells, fills, alignment,
+  borders, column widths and bold, italic, underline, strike-through and text
+  colour. Fonts and number formats stay behind: the displayed value is pasted.
+- A block pasted over a table grows it where it does not fit, above the footer.
+  One copied cell fills every selected cell.
+- Cells pasted into ordinary text become a table. A single cell, or Paste without
+  formatting, stays text.
+- Esc picks the whole cell: arrows move, Shift extends, typing replaces, Enter,
+  F2 or Esc goes back to the text.
+- Right-click opens the cell commands.
+
+Checked by automated tests, including HTML written by LibreOffice Calc, and in
+the running app: picking a cell with Esc, moving with the arrows and extending
+with Shift. Not yet tried in the running app: copy, cut and paste, and the
+right-click menu. Excel has not been tried.
+
 ## Parts 1 and 2 limits
 
 - A row split across two pages can only be clicked on its first page.
 - Clicking a repeated header on a later page puts the caret in the first one.
-- Copying a block of cells comes in part 4.
+- A table is at most 20 columns, so a wider paste is refused.
 - Borders can be dragged only in the table holding the caret.

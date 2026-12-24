@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles, TableState } from "./api";
-import { fromHtml, type Block } from "./clipboard";
+import { fromHtml, type Block, cellsToPaste, type TableClip } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
 import { FontControls, stepSize } from "./FontControls";
@@ -244,18 +244,28 @@ export function App() {
     [],
   );
 
+  /** Set once the table commands exist. */
+  const pasteCells = useRef<(html: string, text: string) => boolean>(() => false);
+  const copyCells = useCallback(
+    (at: number, to: number) => invoke<TableClip | null>("copy_cells", { id: open.current?.id ?? 0, at, to }),
+    [],
+  );
+
   const pasteFromClipboard = useCallback(
     async (plain: boolean) => {
       try {
         let blocks: Block[] = [];
         let text = "";
+        let html = "";
         if (plain) text = await navigator.clipboard.readText();
         else {
           for (const item of await navigator.clipboard.read()) {
-            if (item.types.includes("text/html")) blocks = fromHtml(await (await item.getType("text/html")).text());
+            if (item.types.includes("text/html")) html = await (await item.getType("text/html")).text();
             if (item.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
           }
         }
+        if (!plain && pasteCells.current(html, text)) return;
+        if (html) blocks = fromHtml(html);
         if (!blocks.length && !text) return;
         edit((at, range) => {
           const target = range ?? { from: at, to: at };
@@ -465,6 +475,11 @@ export function App() {
     [run],
   );
 
+  pasteCells.current = (html, text) => {
+    const clip = cellsToPaste(html, text, across.current);
+    if (clip) changeTable({ op: "paste", clip });
+    return !!clip;
+  };
   formatCells.current = (format) => changeTable({ op: "format", format });
   alignCells.current = (align) => changeTable({ op: "style", align });
 
@@ -1044,6 +1059,8 @@ export function App() {
             leave={region ? () => leave() : null}
             picture={picture}
             cellKey={cellKey}
+            copyCells={copyCells}
+            pasteMenu={() => void pasteFromClipboard(false)}
             percent={table?.percent ?? 100}
             changeTable={changeTable}
             resizeTable={(op) => onDocument("table", { op })}

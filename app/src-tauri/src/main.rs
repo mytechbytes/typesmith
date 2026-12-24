@@ -15,8 +15,8 @@ use typesmith_engine::{
     Block, Component, ComponentOp, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp,
     Heading, Inline, InlineOp, Named, Page, PageSetup, ParagraphOp, PictureOp, PlacedCell,
     PlacedMark, PlacedPicture, PlacedShape, Properties, Query, Region, Renderer, StyleInfo,
-    StyleOp, Styles, TableOp, TableState, component_at, find, inline_at, outline, paragraph_styles,
-    properties, section_at, style_list, styles_of, symbols, table_at,
+    StyleOp, Styles, TableClip, TableOp, TableState, component_at, find, inline_at, outline,
+    paragraph_styles, properties, section_at, style_list, styles_of, symbols, table_at, table_copy,
 };
 use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
 
@@ -470,6 +470,13 @@ fn table(app: State<App>, id: u32, op: TableOp) -> Result<Snapshot, String> {
         document.anchor = (from != to).then_some(from);
     }
     Ok(next)
+}
+
+#[tauri::command]
+fn copy_cells(app: State<App>, id: u32, at: usize, to: usize) -> Result<Option<TableClip>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(table_copy(tab.document.text(), at, to))
 }
 
 #[tauri::command]
@@ -967,6 +974,7 @@ fn main() {
             component_state,
             table,
             table_state,
+            copy_cells,
             header,
             set_page_setup,
             render,
