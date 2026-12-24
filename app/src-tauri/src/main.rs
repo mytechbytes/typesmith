@@ -978,6 +978,8 @@ fn main() {
             insert_picture,
             data::data_info,
             data::data_field,
+            data::block_condition,
+            data::set_watermark,
             data::save_data,
             data::load_data,
             data::load_schema,

@@ -3,6 +3,8 @@ import type { Component, ComponentState, Inline, InlineState, FontFamily, Format
 import { TableSettings, type TableAction } from "./TableSettings";
 import { RepeatSettings } from "./RepeatSettings";
 import type { DataList } from "./data";
+import { BlockConditions, TableConditions, WatermarkSettings } from "./Conditions";
+import type { Condition, Watermark } from "./api";
 import type { Scope } from "./tables";
 import type { TableState } from "./api";
 import { ParagraphLayout } from "./ParagraphControls";
@@ -35,6 +37,14 @@ interface Props {
   table: TableState | null;
   changeTable: (change: TableAction) => void;
   lists: DataList[];
+  /** The values a condition can look at. */
+  conditionFields: string[];
+  conditions: Condition[];
+  addCondition: (when: string) => void;
+  changeCondition: (at: number, when: string) => void;
+  removeCondition: (at: number) => void;
+  watermark: Watermark | null;
+  setWatermark: (mark: Watermark | null) => void;
   selectCells: (scope: Scope) => void;
   /** Title and author. */
   document: ReactNode;
@@ -175,6 +185,9 @@ export function Inspector(props: Props) {
       </div>
       {!picture && table && tab === "design" && <TableSettings table={table} change={changeTable} select={selectCells} />}
       {!picture && table && tab === "design" && <RepeatSettings table={table} lists={lists} change={changeTable} />}
+      {!picture && table && tab === "design" && (
+        <TableConditions table={table} fields={props.conditionFields} change={changeTable} />
+      )}
       {!picture && inline && tab === "design" && (
         <InlineSettings item={inline.item} change={restyleInline} remove={removeInline} />
       )}
@@ -194,6 +207,20 @@ export function Inspector(props: Props) {
             pick={(value) => arrange({ op: "set", style: "align", value })}
           />
           <ParagraphLayout styles={paragraph} disabled={false} apply={arrange} />
+          <hr />
+          {!table && (
+            <>
+              <BlockConditions
+                conditions={props.conditions}
+                fields={props.conditionFields}
+                add={props.addCondition}
+                edit={props.changeCondition}
+                remove={props.removeCondition}
+              />
+              <hr />
+            </>
+          )}
+          <WatermarkSettings mark={props.watermark} fields={props.conditionFields} set={props.setWatermark} />
           <hr />
           <strong>Document</strong>
           {props.document}

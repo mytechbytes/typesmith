@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { inRow, lists, lookup, missingValues, parseData, rows } from "./data";
+import { comparison, conditionFields, inRow, lists, lookup, missingValues, parseData, rows } from "./data";
 
 const data = { customer: { name: "Asha" }, items: [{ price: 10 }], paid: false, "a.b": 1 };
 
@@ -38,4 +38,13 @@ it("finds the lists to repeat over and names an item of one within its row", () 
   expect(inRow("order.lines.0.qty", "order.lines")).toBe("item.qty");
   expect(inRow("total", "order.lines")).toBe("total");
   expect(missingValues(data, ["items"], [])).toEqual([]);
+});
+
+it("writes a condition from a field, a comparison and a value", () => {
+  expect(comparison("status", "=", "paid")).toBe('status = "paid"');
+  expect(comparison("total", ">", " 1000 ")).toBe("total > 1000");
+  expect(comparison("paid", "=", "No")).toBe("paid = false");
+  expect(comparison("note", "empty", "")).toBe('default(note, "") = ""');
+  expect(comparison("size", "=", '6" pipe')).toBe("size = '6\" pipe'");
+  expect(conditionFields({ total: 1, lines: [{ qty: 2 }] }, ["rate"], "lines")).toEqual(["item.qty", "index", "total", "rate"]);
 });

@@ -17,6 +17,23 @@ export interface Parameter {
   default: string;
 }
 
+export interface Rule {
+  when: string;
+  colour: string;
+}
+
+export interface Condition {
+  from: number;
+  to: number;
+  when: string;
+  preview: string;
+}
+
+export interface Watermark {
+  text: string;
+  when: string | null;
+}
+
 export interface Group {
   by: string;
   head: boolean;
@@ -44,6 +61,8 @@ export interface DataInfo {
   setup: DataSetup | null;
   schema: string | null;
   problems: string[];
+  conditions: Condition[];
+  watermark: Watermark | null;
 }
 
 export interface Tab {
@@ -271,6 +290,11 @@ export interface TableState {
   vertical: string | null;
   padding: string | null;
   repeat: Repeat | null;
+  repeatFooter: boolean;
+  textWhen: Rule | null;
+  fillWhen: Rule | null;
+  hiddenWhen: string | null;
+  hiddenRows: { row: number; when: string }[];
 }
 
 export interface Line {
@@ -288,6 +312,9 @@ export type Edges = Partial<Record<Edge, Line | null>>;
 export type TableLook = "grid" | "noBorders" | "shadedHeader";
 
 export type TableOp =
+  | { op: "when"; at: number; to: number; wholeRow: boolean; when: string | null; colour: string | null; fill: string | null; hide: boolean; file: string }
+  | { op: "unhide"; at: number; row: number }
+  | { op: "repeatFooter"; at: number; on: boolean }
   | { op: "rows"; at: number; list: string | null; groups: Group[]; empty: string; file: string }
   | { op: "paste"; at: number; to: number; clip: TableClip }
   | { op: "style"; at: number; to: number; fill?: string; align?: string; vertical?: string; padding?: string }

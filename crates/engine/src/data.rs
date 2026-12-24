@@ -16,7 +16,10 @@ const BEGIN: &str = "// data:begin";
 const END: &str = "// data:end";
 const RUNTIME: &str = include_str!("data/runtime.typ");
 /// Earlier forms of the functions, still recognised and replaced when needed.
-const EARLIER: [&str; 1] = [include_str!("data/runtime-v1.typ")];
+const EARLIER: [&str; 2] = [
+    include_str!("data/runtime-v1.typ"),
+    include_str!("data/runtime-v2.typ"),
+];
 const FIELD: &str = "#data-field(";
 const FORMULA: &str = "#data-calc(";
 
@@ -220,6 +223,11 @@ pub(crate) fn definition_end(text: &str) -> usize {
             .find('\n')
             .map_or(text.len(), |i| range.end + i + 1)
     })
+}
+
+/// The calls a formula stands for.
+pub(crate) fn compiled(formula: &str) -> Option<String> {
+    formula::compile(formula)
 }
 
 /// The source of a path or formula, `None` if it is neither.

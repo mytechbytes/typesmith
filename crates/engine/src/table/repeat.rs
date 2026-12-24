@@ -10,6 +10,7 @@ use super::{Cell, Table, cell};
 use crate::data::is_path;
 use crate::picture::quoted;
 
+const LAMBDA: &str = "(data-field, dc-get, dc-agg) => ";
 const PARAMS: &str = "(data-field, dc-get, dc-agg) => (";
 
 /// One row of the block, in the order they are written.
@@ -103,6 +104,12 @@ impl Repeat {
         self.start..self.start + self.parts.len()
     }
 
+    /// The table row that repeats for each item.
+    pub(super) fn detail_row(&self) -> usize {
+        let detail = self.parts.iter().position(|p| *p == Part::Row);
+        self.start + detail.unwrap_or(0)
+    }
+
     pub(super) fn state(&self, row: usize) -> RepeatState {
         RepeatState {
             list: self.list.clone(),
@@ -128,17 +135,18 @@ impl Repeat {
     }
 
     /// The number of rows the block comes to, as Typst, for shading.
-    pub(super) fn count(&self) -> String {
+    pub(super) fn count(&self, hidden: Option<&str>) -> String {
         let per = |level: u8| {
             usize::from(self.parts.contains(&Part::Head(level)))
                 + usize::from(self.parts.contains(&Part::foot(level)))
         };
         format!(
-            "dc-count({}, {}, ({}, {}))",
+            "dc-count({}, {}, ({}, {}){})",
             quoted(&self.list),
             self.by_list(),
             per(1),
-            per(2)
+            per(2),
+            hidden.map_or(String::new(), |test| format!(", hidden: dc-get => {test}"))
         )
     }
 
@@ -153,6 +161,13 @@ impl Repeat {
         lines.push(format!("    columns: {columns},"));
         lines.push(format!("    empty: [{}],", self.empty));
         for (part, cells) in self.parts.iter().zip(rows) {
+            // A row that may be left out is already one call.
+            if let [only] = cells.as_slice()
+                && let Some(call) = only.strip_prefix("..")
+            {
+                lines.push(format!("    {}: {LAMBDA}{call}", part.name()));
+                continue;
+            }
             lines.push(format!("    {}: {PARAMS}", part.name()));
             lines.push(format!("      {}", cells.join(" ")));
             lines.push("    ),".to_owned());
@@ -203,13 +218,21 @@ pub(super) fn read(node: &LinkedNode, text: &str) -> Option<(Repeat, Vec<Vec<Cel
                     }
                     name => {
                         let part = Part::named(name)?;
+                        if !text[value.range()].starts_with(LAMBDA) {
+                            return None;
+                        }
+                        // The array or call is the last thing in the function.
+                        let body = value.children().next_back()?;
+                        if body.kind() == SyntaxKind::FuncCall {
+                            repeat.parts.push(part);
+                            rows.push(super::hidden_call(&body, text)?);
+                            continue;
+                        }
                         if !text[value.range()].starts_with(PARAMS) {
                             return None;
                         }
-                        // The array is the last thing in the function.
-                        let array = value.children().next_back()?;
                         let mut cells = Vec::new();
-                        for item in array.children() {
+                        for item in body.children() {
                             match item.kind() {
                                 SyntaxKind::LeftParen
                                 | SyntaxKind::RightParen

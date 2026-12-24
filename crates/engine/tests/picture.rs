@@ -4,8 +4,12 @@ const DOT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="
 
 fn renderer() -> Renderer {
     let folder = std::env::temp_dir().join("typesmith-picture-test/assets");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("dot.svg"), DOT).unwrap();
+    // Written once: tests run side by side and would read it half written.
+    static WRITTEN: std::sync::Once = std::sync::Once::new();
+    WRITTEN.call_once(|| {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("dot.svg"), DOT).unwrap();
+    });
     let mut renderer = Renderer::new();
     renderer.set_root(folder.parent().map(Into::into));
     renderer

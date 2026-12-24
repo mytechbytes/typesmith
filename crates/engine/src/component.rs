@@ -422,6 +422,7 @@ pub(crate) fn content_at(text: &str, from: usize, to: usize) -> Option<Range<usi
                 .iter()
                 .flat_map(|found| found.cells().map(|c| c.body).collect::<Vec<_>>()),
         )
+        .chain(crate::condition::contents(text))
         .filter(|r| r.start <= from && to <= r.end)
         .max_by_key(|r| r.len())
 }

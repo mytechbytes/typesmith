@@ -119,3 +119,51 @@ saved file with the Typst command line tool.
 
 Not yet tried in the app: a second grouping level, a custom empty message,
 `count`, `avg`, `min`, `max` and `running`, a multi-page list and PDF export.
+
+## Part 4
+
+- A condition is a formula that comes to yes, such as `status = "paid"`. It is
+  chosen from lists (field, comparison, value) or typed.
+- In a table: colour the text or fill the background of selected cells or whole
+  rows, or leave a row out. In repeating rows it is worked out for each item.
+  Rows left out are listed in the inspector with "Always show".
+- Elsewhere: "Show only when" applies to whole paragraphs, including one that
+  holds a component. The list under it changes or removes a condition, also
+  while the paragraph is not showing.
+- Watermark: large faint text across every page, always or only when a
+  condition holds.
+- A table footer now prints once, after the last row. "Repeat footer" prints it
+  on every page. Tables written by earlier builds still repeat it until the
+  switch is turned off.
+
+### Report bands
+
+| Band | In TypeSmith |
+| --- | --- |
+| Title, summary | Content before and after the tables; a footer printed once |
+| Page header and footer | Headers and footers |
+| Column header and footer | Table header, table footer with "Repeat footer" |
+| Detail, group header and footer | Repeating rows |
+| Background | Watermark, page fill |
+| No data | The empty message of repeating rows |
+
+### Limits
+
+- One colouring condition and one "leave out" condition per cell or row.
+- Header rows cannot be left out, nor rows joined to others by merged cells.
+- Copying a cell keeps its fill condition but not its text colour condition.
+- Headers and footers of the page cannot hold conditions.
+- There is one watermark, with fixed size, angle and colour.
+
+### Checked
+
+Automated tests of colouring, rows left out (plain and repeating), shading with
+them, the footer on several pages, conditional paragraphs and the watermark. In
+the running app: showing a paragraph only when a value matches, leaving out a
+zero discount row, red text for large amounts in repeating rows, the watermark,
+save and reopen, "Always show" with undo, and compiling the saved file with the
+Typst command line tool.
+
+Not yet tried in the app: fill colour, applying to selected cells only,
+"Always show" for a row, "Repeat footer", a watermark with a condition,
+changing a paragraph's condition and PDF export.

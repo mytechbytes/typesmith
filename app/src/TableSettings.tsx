@@ -40,6 +40,7 @@ export function TableBar({ table, change, selection }: Props & { selection: bool
       {toggle("Header row", header, { op: "header", on: !header })}
       {toggle("Footer row", footer, { op: "footer", on: !footer })}
       {table.headerRows > 0 && toggle("Repeat header", table.repeatHeader, { op: "repeat", on: !table.repeatHeader })}
+      {table.footerRows > 0 && toggle("Repeat footer", table.repeatFooter, { op: "repeatFooter", on: !table.repeatFooter })}
       {button("Delete table", { op: "delete" })}
     </div>
   );

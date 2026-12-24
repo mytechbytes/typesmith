@@ -10,6 +10,7 @@ use typst_syntax::ast;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
 use crate::component::{self, Kind};
+use crate::condition;
 use crate::document::{Document, Edit, EditError};
 use crate::format::{FormatOp, styles_of};
 use crate::header;
@@ -32,6 +33,10 @@ struct Cell {
     args: Vec<String>,
     /// Where the body is, or `None` for a slot the source leaves empty.
     source: Option<Range<usize>>,
+    /// The text colour it takes under a condition.
+    colour: Option<Rule>,
+    /// The condition under which its row is left out.
+    hide: Option<String>,
 }
 
 impl Cell {
@@ -44,6 +49,8 @@ impl Cell {
             body: String::new(),
             args: Vec::new(),
             source: None,
+            colour: None,
+            hide: None,
         }
     }
 
@@ -141,6 +148,17 @@ pub struct TableState {
     pub vertical: Option<String>,
     pub padding: Option<String>,
     pub repeat: Option<RepeatState>,
+    pub repeat_footer: bool,
+    pub text_when: Option<Rule>,
+    pub fill_when: Option<Rule>,
+    pub hidden_when: Option<String>,
+    pub hidden_rows: Vec<HiddenRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HiddenRow {
+    pub row: usize,
+    pub when: String,
 }
 
 /// A line along a cell's edge.
@@ -303,6 +321,28 @@ pub enum TableOp {
         empty: String,
         file: String,
     },
+    /// Colours the cells from `at` to `to`, or leaves their rows out, when a
+    /// formula holds. With no formula, takes the conditions away.
+    When {
+        at: usize,
+        to: usize,
+        whole_row: bool,
+        when: Option<String>,
+        colour: Option<String>,
+        fill: Option<String>,
+        hide: bool,
+        file: String,
+    },
+    /// Shows a row again, which cannot be clicked while it is left out.
+    Unhide {
+        at: usize,
+        row: usize,
+    },
+    /// Prints the footer on every page, or only after the last row.
+    RepeatFooter {
+        at: usize,
+        on: bool,
+    },
     /// Formats all the text of the cells from `at` to `to`.
     Format {
         at: usize,
@@ -320,6 +360,111 @@ pub enum TableLook {
 }
 
 const NO_REPEAT: &str = "repeat: false";
+const COLOUR: &str = "#set text(fill: rgb(\"";
+const HIDE: &str = "dc-hide(";
+
+/// A colour a cell takes when a formula holds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rule {
+    pub when: String,
+    pub colour: String,
+}
+
+/// The rule written at the start of a cell, and its length.
+fn colour_rule(body: &str) -> Option<(Rule, usize)> {
+    let rest = body.strip_prefix(COLOUR)?;
+    let colour = rest.get(..rest.find('"')?)?;
+    let rest = rest[colour.len()..].strip_prefix("\")) if ")?;
+    let (when, used) = condition::read_test(rest)?;
+    rest[used..].strip_prefix(';')?;
+    let rule = Rule {
+        when,
+        colour: colour.to_owned(),
+    };
+    let written = colour_prefix(&rule)?;
+    (is_colour(colour) && body.starts_with(&written)).then_some((rule, written.len()))
+}
+
+fn colour_prefix(rule: &Rule) -> Option<String> {
+    let test = condition::test(&rule.when)?;
+    Some(format!("{COLOUR}{}\")) if {test};", rule.colour))
+}
+
+/// A conditional fill, over the fill the cell has otherwise.
+fn fill_rule(value: &str) -> Option<(Rule, &str)> {
+    let rest = value.strip_prefix("if ")?;
+    let (when, used) = condition::read_test(rest)?;
+    let rest = rest[used..].strip_prefix(" { rgb(\"")?;
+    let colour = rest.get(..rest.find('"')?)?;
+    let other = rest[colour.len()..]
+        .strip_prefix("\") } else { ")?
+        .strip_suffix(" }")?;
+    let rule = Rule {
+        when,
+        colour: colour.to_owned(),
+    };
+    Some((rule, other))
+}
+
+fn set_fill_rule(args: &mut Vec<String>, rule: Option<&Rule>) -> Option<()> {
+    let current = setting(args, "fill").map(str::to_owned);
+    let other = match current.as_deref() {
+        Some(value) => fill_rule(value)
+            .map_or(value, |(_, other)| other)
+            .to_owned(),
+        None => "auto".to_owned(),
+    };
+    let value = match rule {
+        Some(rule) => {
+            let test = condition::test(&rule.when)?;
+            let colour = &rule.colour;
+            Some(format!(
+                "if {test} {{ rgb(\"{colour}\") }} else {{ {other} }}"
+            ))
+        }
+        None => Some(other).filter(|o| o != "auto"),
+    };
+    set(args, "fill", value);
+    Some(())
+}
+
+/// Reads `..dc-hide(test, (cells))`, the cells of rows that may be left out.
+fn hidden(node: &LinkedNode, text: &str) -> Option<Vec<Cell>> {
+    let call = node
+        .children()
+        .find(|c| c.kind() == SyntaxKind::FuncCall && text[c.range()].starts_with(HIDE))?;
+    hidden_call(&call, text)
+}
+
+fn hidden_call(call: &LinkedNode, text: &str) -> Option<Vec<Cell>> {
+    let rest = text[call.range()].strip_prefix(HIDE)?;
+    let (when, _) = condition::read_test(rest)?;
+    let array = call
+        .children()
+        .find(|c| c.kind() == SyntaxKind::Args)?
+        .children()
+        .find(|c| c.kind() == SyntaxKind::Array)?;
+    let mut cells = Vec::new();
+    for item in array.children() {
+        match item.kind() {
+            SyntaxKind::LeftParen | SyntaxKind::RightParen => {}
+            SyntaxKind::Comma | SyntaxKind::Space | SyntaxKind::Parbreak => {}
+            _ => {
+                let mut found = cell(&item, text)?;
+                found.hide = Some(when.clone());
+                cells.push(found);
+            }
+        }
+    }
+    Some(cells)
+}
+
+fn hide_test(cells: &[&Cell]) -> Option<String> {
+    cells
+        .iter()
+        .find_map(|c| c.hide.as_deref())
+        .and_then(condition::test)
+}
 
 /// A selection of slots, the far edges not included.
 #[derive(Debug, Clone, Copy)]
@@ -500,9 +645,32 @@ impl Table {
         let rgb = |c: &str| format!("{{ rgb(\"{c}\") }}");
         let [_, first, end, _] = self.sections();
         // With repeating rows the body's length is only known when printed.
+        // Rows left out shorten the body.
+        let mut gone = String::new();
+        for row in first..end {
+            if self
+                .repeat
+                .as_ref()
+                .is_some_and(|r| r.rows().contains(&row))
+            {
+                continue;
+            }
+            let cells: Vec<_> = self.cells.iter().filter(|c| c.row == row).collect();
+            if let Some(test) = hide_test(&cells) {
+                gone.push_str(&format!(" - int({test})"));
+            }
+        }
         let end = match &self.repeat {
-            Some(repeat) => format!("{} + {}", end - repeat.parts.len(), repeat.count()),
-            None => end.to_string(),
+            Some(repeat) => {
+                let detail = repeat.detail_row();
+                let cells: Vec<_> = self.cells.iter().filter(|c| c.row == detail).collect();
+                format!(
+                    "{} + {}{gone}",
+                    end - repeat.parts.len(),
+                    repeat.count(hide_test(&cells).as_deref())
+                )
+            }
+            None => format!("{end}{gone}"),
         };
         let mut branches = Vec::new();
         if let Some(band) = &self.band {
@@ -763,7 +931,15 @@ impl Table {
                 .windows(2)
                 .any(|s| c.row >= s[0] && c.row + c.rows <= s[1])
         });
-        whole && self.repeat_sound()
+        // A row can only be left out if nothing reaches into or out of it.
+        let apart = self.cells.iter().filter(|c| c.hide.is_some()).all(|h| {
+            h.row >= self.header
+                && self
+                    .cells
+                    .iter()
+                    .all(|c| !(c.row..c.row + c.rows).contains(&h.row) || c.rows == 1)
+        });
+        whole && apart && self.repeat_sound()
     }
 
     fn write(&self, eol: &str) -> String {
@@ -794,10 +970,15 @@ impl Table {
                 args.push(format!("rowspan: {}", c.rows));
             }
             args.extend(c.args.iter().cloned());
+            let rule = c
+                .colour
+                .as_ref()
+                .and_then(colour_prefix)
+                .unwrap_or_default();
             if args.is_empty() {
-                format!("[{}],", c.body)
+                format!("[{rule}{}],", c.body)
             } else {
-                format!("table.cell({})[{}],", args.join(", "), c.body)
+                format!("table.cell({})[{rule}{}],", args.join(", "), c.body)
             }
         };
         let sections = self.sections();
@@ -818,11 +999,12 @@ impl Table {
             }
             for row in rows {
                 let written = |row: usize| -> Vec<String> {
-                    self.cells
-                        .iter()
-                        .filter(|c| c.row == row)
-                        .map(cell)
-                        .collect()
+                    let cells: Vec<_> = self.cells.iter().filter(|c| c.row == row).collect();
+                    let written: Vec<_> = cells.iter().map(|c| cell(c)).collect();
+                    match hide_test(&cells) {
+                        Some(test) => vec![format!("..{HIDE}{test}, ({})),", written.join(" "))],
+                        None => written,
+                    }
                 };
                 if let Some(repeat) = &self.repeat
                     && repeat.rows().contains(&row)
@@ -857,8 +1039,13 @@ fn has_comment(node: &LinkedNode) -> bool {
 }
 
 fn body(node: &LinkedNode, text: &str) -> Cell {
-    let inner = node.offset() + 1..node.range().end - 1;
+    let mut inner = node.offset() + 1..node.range().end - 1;
+    let colour = colour_rule(&text[inner.clone()]).map(|(rule, used)| {
+        inner.start += used;
+        rule
+    });
     Cell {
+        colour,
         body: text[inner.clone()].to_owned(),
         source: Some(inner),
         ..Cell::empty(0, 0)
@@ -991,6 +1178,7 @@ fn read(node: &LinkedNode, text: &str) -> Option<Table> {
                         SyntaxKind::Named => group_args.push(text[item.range()].to_owned()),
                         SyntaxKind::LeftParen | SyntaxKind::RightParen => {}
                         SyntaxKind::Comma | SyntaxKind::Space | SyntaxKind::Parbreak => {}
+                        SyntaxKind::Spread => group_cells.extend(hidden(&item, text)?),
                         _ => group_cells.push(cell(&item, text)?),
                     }
                 }
@@ -1005,9 +1193,12 @@ fn read(node: &LinkedNode, text: &str) -> Option<Table> {
                     None => plain.push(cell(&child, text)?),
                 }
             }
-            SyntaxKind::Spread if block.is_none() && footer.is_empty() => {
-                block = Some(repeat::read(&child, text)?);
-            }
+            SyntaxKind::Spread if footer.is_empty() => match hidden(&child, text) {
+                Some(cells) if block.is_some() => after.extend(cells),
+                Some(cells) => plain.extend(cells),
+                None if block.is_none() => block = Some(repeat::read(&child, text)?),
+                None => return None,
+            },
             SyntaxKind::LeftParen
             | SyntaxKind::RightParen
             | SyntaxKind::Comma
@@ -1155,6 +1346,18 @@ pub fn table_at(text: &str, at: usize) -> Option<TableState> {
         vertical: axis(setting(&cell.args, "align"), &VERTICAL).map(str::to_owned),
         padding: setting(&cell.args, "inset").map(str::to_owned),
         repeat: table.repeat.as_ref().map(|r| r.state(cell.row)),
+        repeat_footer: !table.footer_args.iter().any(|a| a == NO_REPEAT),
+        text_when: cell.colour.clone(),
+        fill_when: setting(&cell.args, "fill")
+            .and_then(fill_rule)
+            .map(|(rule, _)| rule),
+        hidden_when: cell.hide.clone(),
+        hidden_rows: (0..table.height())
+            .filter_map(|row| {
+                let when = table.cells.iter().find(|c| c.row == row)?.hide.clone()?;
+                Some(HiddenRow { row, when })
+            })
+            .collect(),
     })
 }
 
@@ -1199,6 +1402,9 @@ impl Document {
             | TableOp::Borders { at, .. }
             | TableOp::Band { at, .. }
             | TableOp::Rows { at, .. }
+            | TableOp::When { at, .. }
+            | TableOp::RepeatFooter { at, .. }
+            | TableOp::Unhide { at, .. }
             | TableOp::Format { at, .. }
             | TableOp::Paste { at, .. } => at,
         };
@@ -1254,6 +1460,12 @@ impl Document {
                 args,
                 header,
                 footer: footer_rows.min(rows - header),
+                // Printed once, after the last row.
+                footer_args: if footer_rows.min(rows - header) > 0 {
+                    vec![NO_REPEAT.to_owned()]
+                } else {
+                    Vec::new()
+                },
                 shade: (look == TableLook::ShadedHeader).then(|| "#eeeeee".to_owned()),
                 ..Table::default()
             };
@@ -1425,8 +1637,70 @@ impl Document {
                 table.header = header;
                 table.footer = table.footer.min(table.height() - header);
             }
+            TableOp::Unhide { row, .. } => {
+                for c in table.cells.iter_mut().filter(|c| c.row == *row) {
+                    c.hide = None;
+                }
+            }
+            TableOp::RepeatFooter { on, .. } => {
+                table.footer_args.retain(|a| !a.starts_with("repeat:"));
+                if !on {
+                    table.footer_args.push(NO_REPEAT.to_owned());
+                }
+            }
+            TableOp::When {
+                to,
+                whole_row,
+                when,
+                colour,
+                fill,
+                hide,
+                ..
+            } => {
+                // The functions are defined at the top of the document.
+                if header::region_at(self.text(), found.range.start, found.range.start).is_some() {
+                    return Err(EditError::Protected);
+                }
+                let when = when.as_deref().map(str::trim);
+                if when.is_some_and(|w| condition::test(w).is_none()) {
+                    return Err(EditError::Protected);
+                }
+                if [colour, fill]
+                    .iter()
+                    .any(|c| c.as_deref().is_some_and(|c| !is_colour(c)))
+                {
+                    return Err(EditError::Protected);
+                }
+                let area = table.area(index, other(*to)?);
+                let rows = *whole_row || *hide;
+                let rule = |colour: &Option<String>| {
+                    Some(Rule {
+                        when: when?.to_owned(),
+                        colour: colour.clone()?,
+                    })
+                };
+                for c in &mut table.cells {
+                    let in_rows = (area.top..area.bottom).contains(&c.row);
+                    if !in_rows || !rows && !(area.left..area.right).contains(&c.column) {
+                        continue;
+                    }
+                    if *hide && when.is_some() {
+                        c.hide = when.map(str::to_owned);
+                        continue;
+                    }
+                    if when.is_none() {
+                        c.hide = None;
+                    }
+                    c.colour = rule(colour);
+                    set_fill_rule(&mut c.args, rule(fill).as_ref()).ok_or(EditError::Protected)?;
+                }
+            }
             TableOp::Footer { on, .. } => {
                 let end = table.height();
+                // A new footer is printed once, after the last row.
+                if *on && table.footer == 0 {
+                    table.footer_args = vec![NO_REPEAT.to_owned()];
+                }
                 let mut start = if *on {
                     row
                 } else {
@@ -1653,7 +1927,9 @@ impl Document {
         let start = found.range.start;
         let cursor = start + cell.end;
         // Changes of looks keep the caret and selection where they were.
-        if let TableOp::Style { to, .. } | TableOp::Borders { to, .. } = op {
+        if let TableOp::Style { to, .. } | TableOp::Borders { to, .. } | TableOp::When { to, .. } =
+            op
+        {
             let end = other(*to)?;
             let place = |number: usize, was: usize| {
                 let old = &found.table.cells[number];
@@ -1666,7 +1942,28 @@ impl Document {
             let (Some(anchor), Some(cursor)) = selected else {
                 return Err(EditError::Protected);
             };
+            let steps = self.undo_steps();
             self.splice(found.range.clone(), written, at, cursor)?;
+            if let TableOp::When {
+                when: Some(_),
+                file,
+                ..
+            } = op
+            {
+                let before = self.text().len();
+                return match self.ensure_data(cursor, file) {
+                    Ok(moved) => {
+                        self.join_from(steps);
+                        // The functions go in above both.
+                        let added = self.text().len() - before;
+                        Ok((anchor + added, moved))
+                    }
+                    Err(error) => {
+                        self.roll_back(steps);
+                        Err(error)
+                    }
+                };
+            }
             return Ok((anchor, cursor));
         }
         if let TableOp::Band { .. } = op {

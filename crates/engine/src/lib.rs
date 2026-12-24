@@ -2,6 +2,7 @@
 //! compiled for display and export, and visual edits are small patches to it.
 
 mod component;
+mod condition;
 mod data;
 mod document;
 mod find;
@@ -20,6 +21,7 @@ mod symbols;
 mod table;
 
 pub use component::{Component, ComponentOp, Kind, component_at};
+pub use condition::{BlockOp, Condition, Watermark, conditions, watermark};
 pub use data::{
     DataField, DataOp, DataSetup, ParamType, Parameter, data_fields, data_file, data_problems,
     data_setup, is_date, is_path, typed_field,
@@ -40,6 +42,6 @@ pub use structure::{Heading, Properties, outline, properties};
 pub use styles::{StyleInfo, StyleOp, style_list};
 pub use symbols::{Named, symbols};
 pub use table::{
-    CellMove, ClipCell, Edge, Group, GroupState, Line, RepeatState, TableClip, TableLook, TableOp,
-    TableState, table_at, table_copy,
+    CellMove, ClipCell, Edge, Group, GroupState, HiddenRow, Line, RepeatState, Rule, TableClip,
+    TableLook, TableOp, TableState, table_at, table_copy,
 };

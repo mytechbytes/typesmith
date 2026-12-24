@@ -179,7 +179,7 @@ fn managed<'a>(
 
 /// Where the first section's new block goes: after the page setup, or else the
 /// styles.
-fn insertion(text: &str) -> usize {
+pub(crate) fn insertion(text: &str) -> usize {
     let after_line = |at: usize| at + text[at..].find('\n').map_or(text.len() - at, |i| i + 1);
     let styles = text.find("// styles:end").map(after_line).unwrap_or(0);
     let mut styles = styles.max(crate::data::definition_end(text));

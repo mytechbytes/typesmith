@@ -76,6 +76,44 @@ export function inRow(path: string, list: string): string {
   return /^\d+$/.test(index) && rest.length ? `item.${rest.join(".")}` : path;
 }
 
+/** How one value is compared in a condition made from lists. */
+export const COMPARISONS: [string, string][] = [
+  ["=", "is"],
+  ["!=", "is not"],
+  [">", "is more than"],
+  ["<", "is less than"],
+  [">=", "is at least"],
+  ["<=", "is at most"],
+  ["empty", "is empty"],
+  ["filled", "is not empty"],
+];
+
+/** The formula for a field compared with a typed value. */
+export function comparison(field: string, how: string, value: string): string {
+  if (how === "empty" || how === "filled") return `default(${field}, "") ${how === "empty" ? "=" : "!="} ""`;
+  const text = value.trim();
+  const word = text.toLowerCase();
+  const literal = /^-?\d+(\.\d+)?$/.test(text)
+    ? text
+    : ["yes", "true"].includes(word)
+      ? "true"
+      : ["no", "false"].includes(word)
+        ? "false"
+        : text.includes('"')
+          ? `'${text}'`
+          : `"${text}"`;
+  return `${field} ${how} ${literal}`;
+}
+
+/** The values a condition can look at: of the data, the parameters and, in a repeating row, the item. */
+export function conditionFields(data: unknown, parameters: string[], list: string | null): string[] {
+  const single = rows(data)
+    .filter((r) => r.value !== null && !/\.\d+(\.|$)/.test(r.path))
+    .map((r) => r.path);
+  const item = list ? (lists(data).find((l) => l.path === list)?.keys ?? []).map((k) => `item.${k}`) : [];
+  return [...new Set([...item, ...(list ? ["index"] : []), ...single, ...parameters])];
+}
+
 export function parseData(text: string | null): { data: unknown; error: string | null } {
   if (text === null) return { data: {}, error: null };
   try {

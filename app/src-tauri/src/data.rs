@@ -5,8 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use typesmith_engine::{
-    DataField, DataOp, DataSetup, Edit, TableOp, data_fields, data_file, data_problems, data_setup,
-    typed_field,
+    BlockOp, Condition, DataField, DataOp, DataSetup, Edit, TableOp, Watermark, conditions,
+    data_fields, data_file, data_problems, data_setup, typed_field, watermark,
 };
 use typesmith_workspace::{Tab, write_safely};
 
@@ -24,6 +24,8 @@ pub struct DataInfo {
     /// The JSON Schema file, if there is one.
     schema: Option<String>,
     problems: Vec<String>,
+    conditions: Vec<Condition>,
+    watermark: Option<Watermark>,
 }
 
 /// Only a plain file beside the document is ever read or written.
@@ -92,6 +94,8 @@ pub fn data_info(app: State<App>, id: u32) -> Result<DataInfo, String> {
         setup,
         schema: schema.filter(|_| rules.is_some()),
         problems,
+        conditions: conditions(tab.document.text()),
+        watermark: watermark(tab.document.text()),
     })
 }
 
@@ -197,14 +201,73 @@ pub fn prepare(tab: &Tab, op: &mut TableOp) -> Result<(), String> {
         list: Some(_),
         file,
         ..
+    }
+    | TableOp::When {
+        when: Some(_),
+        file,
+        ..
     } = op
     {
-        *file = name_of(tab).ok_or("Save the document and give it data first.")?;
-        if beside(tab, file).is_some_and(|path| !path.exists()) {
-            store(tab, "{}\n")?;
-        }
+        *file = ensure_file(tab)?;
     }
     Ok(())
+}
+
+/// The name of the data file, which is made if it is not there.
+fn ensure_file(tab: &Tab) -> Result<String, String> {
+    let file = name_of(tab).ok_or("Save the document first.")?;
+    // A document that names a missing file cannot be laid out.
+    if beside(tab, &file).is_some_and(|path| !path.exists()) {
+        store(tab, "{}\n")?;
+    }
+    Ok(file)
+}
+
+/// Shows paragraphs only when a formula holds, or changes or stops that.
+#[tauri::command]
+pub async fn block_condition(
+    handle: AppHandle,
+    id: u32,
+    mut op: BlockOp,
+) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    if matches!(op, BlockOp::Add { .. }) && !saved(&handle, id)? {
+        return Ok(current(&app, None));
+    }
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    if let BlockOp::Add { file, .. } = &mut op {
+        *file = ensure_file(tab)?;
+    }
+    let (_, to) = tab
+        .document
+        .condition(&op)
+        .map_err(|_| "Check the condition, and choose paragraphs of the page itself.")?;
+    Ok(snapshot(&workspace, Some(to)))
+}
+
+#[tauri::command]
+pub async fn set_watermark(
+    handle: AppHandle,
+    id: u32,
+    mark: Option<Watermark>,
+) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    let conditional = mark.as_ref().is_some_and(|m| m.when.is_some());
+    if conditional && !saved(&handle, id)? {
+        return Ok(current(&app, None));
+    }
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let file = if conditional {
+        ensure_file(tab)?
+    } else {
+        String::new()
+    };
+    tab.document
+        .set_watermark(mark.as_ref(), &file)
+        .map_err(|_| "Check the watermark text and its condition.")?;
+    Ok(snapshot(&workspace, None))
 }
 
 /// Turns `{{path}}`, typed or pasted, into a field. Each is its own undo step,

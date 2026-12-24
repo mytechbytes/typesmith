@@ -25,7 +25,7 @@ import { DesignView, SCALE } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
 import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
 import { DataPanel } from "./DataPanel";
-import { inRow, lists, parseData } from "./data";
+import { conditionFields, inRow, lists, parseData } from "./data";
 import { DockColumn, FloatingPanels } from "./Panels";
 import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } from "./layout";
 import { Ribbon } from "./Ribbon";
@@ -922,6 +922,22 @@ export function App() {
         changeTable={changeTable}
         selectCells={selectCells}
         lists={lists(parseData(dataInfo?.text ?? null).data)}
+        conditionFields={conditionFields(
+          parseData(dataInfo?.text ?? null).data,
+          dataInfo?.setup?.parameters.map((p) => p.name) ?? [],
+          table?.repeat?.part ? table.repeat.list : null,
+        )}
+        conditions={dataInfo?.conditions ?? []}
+        addCondition={(when) => {
+          const other = anchor ?? cursor;
+          onDocument("block_condition", {
+            op: { op: "add", from: Math.min(cursor, other), to: Math.max(cursor, other), when, file: "" },
+          });
+        }}
+        changeCondition={(at, when) => onDocument("block_condition", { op: { op: "change", at, when } })}
+        removeCondition={(at) => onDocument("block_condition", { op: { op: "remove", at } })}
+        watermark={dataInfo?.watermark ?? null}
+        setWatermark={(mark) => onDocument("set_watermark", { mark })}
         inline={inline}
         restyleInline={(item) => inline && onDocument("inline", { op: { op: "change", at: inline.from, item } })}
         removeInline={(keep) => inline && onDocument("inline", { op: { op: "remove", at: inline.from, keep } })}

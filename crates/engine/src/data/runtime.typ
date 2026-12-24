@@ -199,10 +199,13 @@
   cells
 }
 // How many rows those are, for shading every other one.
-#let dc-count(list, by, extra) = {
+#let dc-count(list, by, extra, hidden: none) = {
   let items = dc-look(list)
   if type(items) != array or items.len() == 0 { return 1 }
   let count = items.len()
+  if hidden != none {
+    count -= items.filter(item => hidden(path => dc-wrap(dc-within((item: item, index: none, group: none, parent: none), path)))).len()
+  }
   if by.len() > 0 {
     let outer = dc-grouped-by(items, by.at(0))
     count += outer.len() * extra.at(0)
@@ -212,3 +215,7 @@
   }
   count
 }
+// Conditions: a formula that must come to yes.
+#let dc-when(formula, result) = result.at(0) == true
+#let dc-hide(hidden, cells) = if hidden { () } else { cells }
+#let dc-only(shown, body) = if shown { body }

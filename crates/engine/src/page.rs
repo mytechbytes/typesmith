@@ -53,6 +53,8 @@ fn rule<'a>(root: &LinkedNode<'a>, root_text: &str, target: &str) -> Option<Link
             )
         })
         .filter(|node| !header::inside_block(root_text, node.offset()))
+        // A watermark has a rule of its own.
+        .filter(|node| !root_text[node.offset()..].starts_with("set page(background:"))
         .find(|node| {
             node.get()
                 .cast::<ast::SetRule>()
