@@ -10,7 +10,7 @@ describe("viewing mode", () => {
   });
 
   it("allows reading, saving and exporting", () => {
-    for (const command of ["render", "save", "export_pdf", "find_text", "comments_list"]) {
+    for (const command of ["render", "save", "export_document", "print_document", "find_text", "comments_list"]) {
       expect(refused(command, true), command).toBe(false);
     }
   });

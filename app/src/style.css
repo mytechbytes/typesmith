@@ -273,3 +273,9 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .command-search li[aria-selected="true"] { background: #1a5fd0; color: white; }
 .command-search li[aria-disabled] { opacity: 0.5; cursor: default; }
 .ribbon nav .command-search + .collapse { margin-left: 4px; }
+
+.dialog.help { width: 480px; }
+.dialog.help ul { margin: 4px 0; padding-left: 18px; }
+.dialog.help dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; }
+.dialog.help dl div { display: flex; justify-content: space-between; gap: 8px; }
+.dialog.help dd { margin: 0; opacity: 0.7; }

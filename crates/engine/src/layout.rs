@@ -342,7 +342,7 @@ impl Renderer {
             .map_err(|errors| errors.iter().map(|e| self.diagnostic(e)).collect())
     }
 
-    fn compile(&mut self, text: &str) -> (Option<PagedDocument>, Vec<Diagnostic>) {
+    pub(crate) fn compile(&mut self, text: &str) -> (Option<PagedDocument>, Vec<Diagnostic>) {
         // `replace` reparses only the changed part, which keeps compiles incremental.
         self.main.replace(text);
         self.time.reset();

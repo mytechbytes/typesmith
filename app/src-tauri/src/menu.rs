@@ -30,7 +30,8 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("saveAs", "Save As…", "CmdOrCtrl+Shift+S")?,
             &item("saveAll", "Save All", "CmdOrCtrl+Alt+S")?,
             &line()?,
-            &item("exportPdf", "Export PDF…", "CmdOrCtrl+E")?,
+            &item("exportPdf", "Export…", "CmdOrCtrl+E")?,
+            &item("print", "Print…", "CmdOrCtrl+P")?,
             &item("properties", "Document Properties", "")?,
             &line()?,
             &item("close", "Close", "CmdOrCtrl+W")?,
@@ -200,8 +201,14 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("resetLayout", "Reset Layout", "")?,
         ],
     )?;
+    let help = Submenu::with_items(
+        handle,
+        "Help",
+        true,
+        &[&item("help", "Getting Started", "")?],
+    )?;
     Menu::with_items(
         handle,
-        &[&app, &file, &edit, &format, &table, &view, &window],
+        &[&app, &file, &edit, &format, &table, &view, &window, &help],
     )
 }

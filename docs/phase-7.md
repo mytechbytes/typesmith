@@ -248,3 +248,38 @@ selection has not been tried in the app. Windows and Linux are untried.
 In the running app: searched, applied a style, reached the font size control,
 ticked Keep with next on another tab, saw Print greyed, and jumped to the box
 with the shortcut. The View menu entry has not been tried.
+
+## Part 6: output and help
+
+- File → Export (⌘E) writes PDF, PDF/A-2b, PDF/A-3b, PNG, JPEG or SVG, for all
+  pages or some (`1-3, 5`). PNG and JPEG are 72, 150 or 300 dots per inch.
+  Several page pictures become numbered files, or one ZIP. Numbered files never
+  overwrite existing ones.
+- Print (⌘P) writes a PDF to the app's cache and opens it in the system's viewer.
+- Help → Getting Started is a built-in guide with the keyboard shortcuts.
+- Review data is not printed, so no output carries it; tracked changes appear as
+  accepted.
+
+A PDF of selected pages has no accessibility tags. A document that PDF/A does not
+allow is refused with Typst's message.
+
+In the running app: exported pages 2–3 as PNG at 150 dpi, exported PDF/A-2b,
+opened the guide and printed to Preview. Covered only by automated tests: JPEG,
+SVG, ZIP, PDF/A-3b and page selection in a PDF. The PDF/A files have not been
+checked with a validator. Windows and Linux are untried.
+
+### HTML, DOCX and XLSX: investigation
+
+Tried with Typst 0.15.1 (HTML export is marked incomplete) and LibreOffice.
+
+- HTML keeps headings, contents, text styles, lists, tables, footnotes,
+  references and equations. It drops page setup, headers, footers, page breaks,
+  alignment, grids, spacing, shapes, placed items and, in the test, text colour.
+  The GST invoice keeps its text and tables but not its layout or QR code.
+- DOCX has no route in Typst. Converting that HTML with LibreOffice kept one
+  table and some headings, and lost footnotes and equations.
+- XLSX has no route in Typst. Converting the HTML puts the whole document into
+  a sheet; a useful export would write chosen tables or data instead.
+
+All three are deferred: HTML is left out for now, DOCX goes with the editable
+DOCX work in Phase 12, and XLSX will later export chosen tables or data.

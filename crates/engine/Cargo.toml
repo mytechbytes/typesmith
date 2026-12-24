@@ -9,6 +9,9 @@ rust-version.workspace = true
 typst = "0.15.1"
 typst-pdf = "0.15.1"
 typst-svg = "0.15.1"
+typst-render = "0.15.1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+zip = { version = "8", default-features = false, features = ["deflate"] }
 typst-syntax = "0.15.1"
 typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "system-packages", "system-downloader", "datetime"] }
 typst-layout = "0.15.1"

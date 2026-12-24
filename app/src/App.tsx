@@ -50,6 +50,8 @@ import { Ribbon } from "./Ribbon";
 import { SourceView } from "./SourceView";
 import { Reader } from "./Reader";
 import { CommandSearch } from "./CommandSearch";
+import { ExportDialog, type ExportChoice } from "./ExportDialog";
+import { HelpDialog } from "./HelpDialog";
 import type { Entry } from "./search";
 import { hush, speak } from "./speech";
 import { RulerFrame } from "./RulerFrame";
@@ -567,6 +569,21 @@ export function App() {
   const [table, setTable] = useState<TableState | null>(null);
   const [newTable, setNewTable] = useState(false);
   const [templates, setTemplates] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [help, setHelp] = useState(false);
+  /** Says that output carries tracked changes as if accepted. */
+  const noteAccepted = () => {
+    const waiting = review.current.tracked.changes.length;
+    if (waiting) {
+      setNotice(`${waiting} tracked ${waiting === 1 ? "change is" : "changes are"} waiting. The output shows the text with them accepted.`);
+    }
+  };
+  const exportAs = (choice: ExportChoice) =>
+    run(async () => {
+      if (!open.current) return;
+      noteAccepted();
+      return invoke("export_document", { id: open.current.id, options: choice, zip: choice.zip });
+    });
   const tableState = useRef(table);
   tableState.current = table;
 
@@ -872,15 +889,16 @@ export function App() {
             return invoke<Snapshot>("track", { id: target.id, op: { op: "switch", on }, cursor });
           });
         },
-        exportPdf: () =>
+        exportPdf: () => {
+          if (open.current) setExporting(true);
+        },
+        print: () =>
           run(async () => {
             if (!open.current) return;
-            const waiting = review.current.tracked.changes.length;
-            if (waiting) {
-              setNotice(`${waiting} tracked ${waiting === 1 ? "change is" : "changes are"} waiting. The PDF shows the text with them accepted.`);
-            }
-            return invoke("export_pdf", { id: open.current.id });
+            noteAccepted();
+            return invoke("print_document", { id: open.current.id });
           }),
+        help: () => setHelp(true),
         close: () => onDocument("close", { which: "one" }),
         closeOthers: () => onDocument("close", { which: "others" }),
         closeAll: () => onDocument("close", { which: "all" }),
@@ -1692,6 +1710,8 @@ export function App() {
       )}
       {newTable && document && <TableDialog insert={insertTable} close={() => setNewTable(false)} />}
       {templates && <TemplateDialog create={createFromTemplate} close={() => setTemplates(false)} />}
+      {exporting && document && <ExportDialog choose={exportAs} close={() => setExporting(false)} />}
+      {help && <HelpDialog close={() => setHelp(false)} />}
 
       {setup && document && (
         <PageSetupDialog

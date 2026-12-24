@@ -8,6 +8,7 @@ mod component;
 mod condition;
 mod data;
 mod document;
+mod export;
 mod find;
 mod format;
 mod fragment;
@@ -41,6 +42,7 @@ pub use data::{
     data_setup, is_date, is_path, typed_field,
 };
 pub use document::{Document, Edit, EditError, Replaced};
+pub use export::{ExportFormat, ExportOptions, Exported, page_numbers, zip};
 pub use find::{Query, find};
 pub use format::{Case, FormatOp, Styles, styles_of};
 pub use fragment::{Block, BlockKind, Run, fragment};

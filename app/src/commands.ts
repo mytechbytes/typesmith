@@ -37,7 +37,7 @@ export const commands: Record<string, Command> = {
   save: { label: "Save", icon: Save, keys: "Mod+S", help: "Save this document", needsDocument: doc },
   saveAs: { label: "Save As", icon: FileText, keys: "Mod+Shift+S", help: "Save under another name", needsDocument: doc },
   saveAll: { label: "Save All", icon: SaveAll, help: "Save every changed document", needsDocument: doc },
-  exportPdf: { label: "Export PDF", icon: FileDown, keys: "Mod+E", help: "Export a PDF copy", needsDocument: doc },
+  exportPdf: { label: "Export", icon: FileDown, keys: "Mod+E", help: "Export as PDF, PDF/A, PNG, JPEG, SVG or ZIP", needsDocument: doc },
   properties: { label: "Properties", icon: Settings2, help: "Edit the document title and author", needsDocument: doc },
   close: { label: "Close", icon: X, keys: "Mod+W", help: "Close this document", needsDocument: doc },
   undo: { label: "Undo", icon: Undo2, keys: "Mod+Z", help: "Undo the last change", needsDocument: doc },
@@ -53,7 +53,7 @@ export const commands: Record<string, Command> = {
   "panel:code": { label: "Code", icon: Braces, help: "Show or hide the document's rules, variables and code" },
   resetLayout: { label: "Reset Layout", icon: RotateCcw, help: "Restore the default panels" },
 
-  print: { label: "Print", icon: Printer, help: "Print the document", later: 7 },
+  print: { label: "Print", icon: Printer, keys: "Mod+P", help: "Print the document from your PDF viewer", needsDocument: doc },
   templates: { label: "Templates", icon: BookMarked, help: "Create from a template", later: 6 },
   publish: { label: "Publish", icon: FileDown, help: "Publish to TypeSmith Server", later: 8 },
   cut: { label: "Cut", icon: Scissors, keys: "Mod+X", help: "Cut the selection", needsDocument: doc },
@@ -117,7 +117,7 @@ export const commands: Record<string, Command> = {
   clearGuides: { label: "Clear Guides", icon: Eraser, help: "Remove every guide of this document", needsDocument: doc },
   readAloud: { label: "Read Aloud", icon: Volume2, help: "Read the selection or the document aloud", needsDocument: doc },
   "panel:proof": { label: "Check Document", icon: SpellCheck, help: "Check spelling, grammar and accessibility" },
-  help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
+  help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts" },
 };
 
 export interface Group {

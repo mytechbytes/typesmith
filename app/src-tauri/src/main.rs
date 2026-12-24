@@ -4,6 +4,7 @@ mod changes;
 mod comments;
 mod data;
 mod menu;
+mod output;
 mod packages;
 mod proofing;
 mod sources;
@@ -25,7 +26,7 @@ use typesmith_engine::{
     outline, paragraph_styles, properties, section_at, style_list, styles_of, symbols, table_at,
     table_copy,
 };
-use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
+use typesmith_workspace::{Error, Workspace, add_asset};
 
 /// The workspace and renderer are locked separately so that typing is not
 /// blocked while a page is being laid out.
@@ -345,40 +346,6 @@ async fn close(handle: AppHandle, id: u32, which: String) -> Result<Snapshot, St
         }
     }
     Ok(current(&app, None))
-}
-
-#[tauri::command]
-async fn export_pdf(handle: AppHandle, id: u32) -> Result<(), String> {
-    let app = handle.state::<App>();
-    let (text, name, root) = {
-        let workspace = app.workspace.lock().unwrap();
-        let tab = workspace.tab(id).map_err(|e| e.to_string())?;
-        let root = tab.path().and_then(Path::parent).map(Path::to_owned);
-        (tab.document.text().to_owned(), tab.name(), root)
-    };
-    let name = Path::new(&name).with_extension("pdf");
-    let mut dialog = files(&handle)
-        .add_filter("PDF", &["pdf"])
-        .set_file_name(name.to_string_lossy());
-    if let Some(folder) = root.clone().or_else(|| home(&handle)) {
-        dialog = dialog.set_directory(folder);
-    }
-    let Some(file) = dialog.blocking_save_file() else {
-        return Ok(());
-    };
-    let path = file.into_path().map_err(|e| e.to_string())?;
-    let pdf = {
-        let mut renderer = app.renderer.lock().unwrap();
-        renderer.set_root(root);
-        renderer.pdf(&text)
-    };
-    let pdf = pdf.map_err(|errors| {
-        let first = errors
-            .first()
-            .map_or("unknown error", |e| e.message.as_str());
-        format!("Could not export: {first}")
-    })?;
-    write_safely(&path, &pdf).map_err(|e| format!("Could not export to {}: {e}", path.display()))
 }
 
 #[tauri::command]
@@ -973,7 +940,8 @@ fn main() {
             save,
             save_all,
             close,
-            export_pdf,
+            output::export_document,
+            output::print_document,
             apply,
             fragment,
             format,
