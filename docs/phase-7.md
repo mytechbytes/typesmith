@@ -16,8 +16,7 @@ note removes all of it.
 
 Limits: only calls written this way are listed, so a `footnote` or `outline`
 with other settings stays in Source view. Endnotes are listed once, at the end
-of the document, or wherever `#dc-endnotes()` is moved to. Lists of figures and
-tables stay empty until captions arrive in the next slice.
+of the document, or wherever `#dc-endnotes()` is moved to.
 
 ### Checked
 
@@ -29,3 +28,31 @@ endnote, undoing, saving and compiling with the command line tool.
 
 Not yet tried in the app: lists of figures and tables, choosing heading levels,
 removing a note with Backspace, and a report of several pages.
+
+## Part 1, slice 2: captions, bookmarks, cross-references and numbering
+
+A table gets a caption in its settings; pictures already had one. The References
+panel adds a bookmark at the caret, renames it with every reference to it, and
+removes it with them. A cross-reference points to a heading, captioned figure or
+table, or bookmark, and shows its number, page or title; a bookmark has only a
+page. Labels are made when something is first referred to. Headings can be
+numbered, and figures and tables counted through the document or by chapter.
+Referring to a heading's number turns heading numbering on. A captioned table is
+a `figure` written around the table, and is allowed to break across pages.
+
+Limits: the page is written with the English word "page". References whose label
+is gone are marked in the panel, and the page does not update until they are
+removed or the label restored. Equations cannot be referred to. A figure written
+by hand that is neither a picture nor a table can be referred to only if it is
+not wrapped in other calls.
+
+### Checked
+
+Automated tests of captions, the three kinds of reference across chapters,
+turning numbering on and off, renaming, removing, and labelled pictures. In the
+running app: captioning a table, referring to its number, numbering by chapter,
+adding a bookmark, saving and compiling with the command line tool.
+
+Not yet tried in the app: page and title references, renaming and removing a
+bookmark, a captioned picture, a broken reference, and a table long enough to
+break across pages.

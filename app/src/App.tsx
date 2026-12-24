@@ -2,7 +2,7 @@ import { PackageBar } from "./PackageBar";
 import { TemplateDialog } from "./TemplateDialog";
 import { CodePanel } from "./CodePanel";
 import { ReferencesPanel } from "./ReferencesPanel";
-import { NONE, type Contents, type References } from "./references";
+import { NONE, captionAt, type Contents, type References } from "./references";
 import type { CodeItem } from "./script";
 import { TemplateSettings } from "./TemplateSettings";
 import type { Settings } from "./settings";
@@ -25,7 +25,8 @@ import { TableDialog, type NewTable } from "./TableDialog";
 import { TableBar, type TableAction } from "./TableSettings";
 import { cellOf, scopeCells, type Scope } from "./tables";
 import { PictureBar } from "./PictureBar";
-import { CM, dragged, reshaped, resized, withPictures } from "./pictures";
+import { CM, dragged, escapeMarkup, plainText, reshaped, resized, withPictures } from "./pictures";
+import { Field } from "./fields";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
 import { caretAt, hit } from "./caret";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
@@ -1065,6 +1066,7 @@ export function App() {
           reference(() => op);
         }}
         addContents={addContents}
+        atCaret={(op) => reference((at) => ({ ...op, at }))}
         go={(at) => {
           setView("source");
           goTo(at);
@@ -1076,6 +1078,16 @@ export function App() {
     diagnostics: <Diagnostics found={diagnostics} go={goToProblem} />,
     properties: (
       <Inspector
+        tableCaption={
+          table && (
+            <Field
+              key={captionAt(found.targets, cursor)?.from}
+              label="Caption"
+              value={plainText(captionAt(found.targets, cursor)?.title ?? "")}
+              commit={(value) => reference((at) => ({ op: "caption", at, text: value ? escapeMarkup(value) : null }))}
+            />
+          )
+        }
         picture={picture && ("picture" in picture || "code" in picture) ? picture : undefined}
         change={(next) => picture && changePicture({ op: "change", at: picture.from, picture: next })}
         paragraph={paragraph}

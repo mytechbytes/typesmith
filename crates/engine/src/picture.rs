@@ -36,6 +36,8 @@ pub struct Picture {
     pub alt: Option<String>,
     /// Markup, as written between the brackets.
     pub caption: Option<String>,
+    /// What cross-references call a captioned picture.
+    pub label: Option<String>,
     /// `left`, `center` or `right`; `None` leaves Typst's own.
     pub align: Option<String>,
     /// Sits inside a line of text.
@@ -122,6 +124,10 @@ pub(crate) fn write(picture: &Picture) -> String {
     let mut body = frame(picture, image(picture));
     if let Some(caption) = &picture.caption {
         body = format!("figure({body}, caption: [{caption}])");
+        // Inside brackets the label stays with the figure, however wrapped.
+        if let Some(label) = &picture.label {
+            body = format!("[#{body} <{label}>]");
+        }
     }
     if picture.inline {
         return format!("#box({body})");
@@ -197,6 +203,18 @@ pub(crate) fn read_stroke(expr: ast::Expr) -> Option<Stroke> {
 }
 
 fn read_call(expr: ast::Expr, picture: &mut Picture) -> Option<()> {
+    if let ast::Expr::ContentBlock(block) = expr {
+        let mut figure = None;
+        for part in block.body().exprs() {
+            match part {
+                ast::Expr::FuncCall(_) => figure = Some(part),
+                ast::Expr::Label(label) => picture.label = Some(label.get().to_owned()),
+                ast::Expr::Space(_) => {}
+                _ => return None,
+            }
+        }
+        return read_call(figure?, picture);
+    }
     let ast::Expr::FuncCall(call) = expr else {
         return None;
     };

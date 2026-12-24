@@ -108,6 +108,7 @@ fn a_frame_and_spacing_are_written_read_back_and_rendered() {
     let mut document = Document::new("#image(\"assets/dot.svg\")".into());
     let some = |v: &str| Some(v.to_owned());
     let picture = Picture {
+        label: None,
         path: "assets/dot.svg".into(),
         width: some("50%"),
         height: some("1in"),

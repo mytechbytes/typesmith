@@ -45,7 +45,10 @@ pub use packages::{Packages, Template, templates};
 pub use page::{PageSetup, page_setup};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};
 pub use picture::{Picture, PictureOp, picture_at};
-pub use reference::{Contents, ContentsKind, Note, NoteKind, ReferenceOp, References, references};
+pub use reference::{
+    Contents, ContentsKind, Link, Note, NoteKind, Numbering, ReferenceOp, References, Show, Target,
+    TargetKind, references,
+};
 pub use sample::{GST_INVOICE_DATA, gst_invoice};
 pub use script::{CodeField, CodeItem, CodeItemKind, code_items};
 pub use section::section_at;

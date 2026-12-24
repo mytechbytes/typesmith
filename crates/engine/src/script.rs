@@ -182,6 +182,13 @@ pub fn code_items(text: &str) -> Vec<CodeItem> {
     {
         out.retain(|item| !block.contains(&item.from));
     }
+    let found = reference::references(text);
+    let numbering = reference::numbering_range(text);
+    out.retain(|item| {
+        !found.links.iter().any(|l| l.from == item.from)
+            && !found.targets.iter().any(|t| t.from == item.from)
+            && !numbering.as_ref().is_some_and(|r| r.contains(&item.from))
+    });
     // The list of endnotes is looked after with the notes.
     out.retain(|item| !item.source.starts_with("#dc-"));
     out

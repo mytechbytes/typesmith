@@ -6,7 +6,7 @@ import {
 
 const picture = {
   height: null, border: null, borderColor: null, borderStyle: null, radius: null, fill: null, padding: null,
-  above: null, below: null, path: "a.png", width: null, alt: null, caption: null, align: null, inline: false,
+  above: null, below: null, path: "a.png", width: null, alt: null, caption: null, label: null, align: null, inline: false,
 };
 const page: Page = {
   width: 595,

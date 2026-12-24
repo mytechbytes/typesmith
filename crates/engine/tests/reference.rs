@@ -1,5 +1,6 @@
 use typesmith_engine::{
-    ContentsKind, Document, Edit, NoteKind, ReferenceOp, Renderer, code_items, references,
+    ContentsKind, Document, Edit, NoteKind, ReferenceOp, Renderer, Show, TargetKind, code_items,
+    picture_at, references,
 };
 
 const TEXT: &str = "= One\n\nFirst words.\n\n== Two\n\nMore words.\n";
@@ -19,7 +20,9 @@ fn at(document: &Document, after: &str) -> usize {
 }
 
 fn run(document: &mut Document, op: ReferenceOp) -> usize {
-    document.reference(&op, 0).unwrap()
+    document
+        .reference(&op, 0)
+        .unwrap_or_else(|e| panic!("{e:?} {op:?}\n{}", document.text()))
 }
 
 #[test]
@@ -125,4 +128,225 @@ fn the_first_endnote_brings_its_list_and_the_last_takes_it_away() {
     document.undo();
     document.undo();
     assert_eq!(document.text(), written);
+}
+
+/// What is printed, read back from a PDF-free layout by the command line tool.
+fn printed(document: &Document) -> String {
+    let dir = std::env::temp_dir().join(format!("typesmith-ref-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = format!("{:?}.typ", std::thread::current().id()).replace(['(', ')'], "");
+    std::fs::write(dir.join(&name), document.text()).unwrap();
+    let out = std::process::Command::new("typst")
+        .args(["compile", "--format", "html", "--features", "html"])
+        .arg(dir.join(&name))
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        document.text()
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+const TABLE: &str = "#table(\n  columns: 2,\n  [a], [b],\n)";
+
+fn target(document: &Document, kind: TargetKind, nth: usize) -> usize {
+    references(document.text())
+        .targets
+        .into_iter()
+        .filter(|t| t.kind == kind)
+        .nth(nth)
+        .unwrap()
+        .from
+}
+
+#[test]
+fn captions_are_put_around_tables_and_taken_away() {
+    let start = format!("Words.\n\n{TABLE}\n\nAfter.\n");
+    let mut document = Document::new(start.clone());
+    let here = at(&document, "[a");
+    let caption = |text: Option<&str>, at: usize| ReferenceOp::Caption {
+        at,
+        text: text.map(str::to_owned),
+    };
+    run(&mut document, caption(Some("Sales"), here));
+    assert!(
+        document
+            .text()
+            .contains(&format!("#figure(caption: [Sales])[\n{TABLE}\n]\n")),
+        "{}",
+        document.text()
+    );
+    words(&document);
+    let here = at(&document, "[a");
+    assert!(typesmith_engine::table_at(document.text(), here).is_some());
+    run(&mut document, caption(Some("Sales in all"), here));
+    assert_eq!(references(document.text()).targets[0].title, "Sales in all");
+    let here = at(&document, "[a");
+    run(&mut document, caption(None, here));
+    assert_eq!(document.text(), start);
+}
+
+#[test]
+fn references_print_numbers_pages_and_titles_by_chapter() {
+    let mut document = Document::new(format!(
+        "See here.\n\n= One\n\ntext\n\n= Two\n\n#figure(caption: [Sales])[\n{TABLE}\n]\n"
+    ));
+    run(
+        &mut document,
+        ReferenceOp::Numbering {
+            headings: false,
+            chapters: true,
+        },
+    );
+    for (kind, nth, show) in [
+        (TargetKind::Table, 0, Show::Number),
+        (TargetKind::Table, 0, Show::Title),
+        (TargetKind::Heading, 1, Show::Title),
+        (TargetKind::Heading, 1, Show::Page),
+    ] {
+        let target = target(&document, kind, nth);
+        let here = at(&document, "See here");
+        run(
+            &mut document,
+            ReferenceOp::Link {
+                at: here,
+                target,
+                show,
+            },
+        );
+    }
+    let page = printed(&document);
+    let first = &page[..page.find("<h2").unwrap()];
+    // The number is that of the table's chapter, not of the reference's.
+    assert!(first.contains("2.1"), "{first}");
+    assert!(
+        first.contains("Sales") && first.contains("Two") && first.contains("page"),
+        "{first}"
+    );
+    let found = references(document.text());
+    assert_eq!(found.links.len(), 4);
+    assert!(found.links.iter().all(|l| !l.broken));
+    assert!(
+        code_items(document.text()).is_empty(),
+        "{:#?}",
+        code_items(document.text())
+    );
+}
+
+#[test]
+fn a_heading_number_turns_numbering_on_and_labels_can_be_renamed() {
+    let mut document = Document::new(TEXT.into());
+    let here = at(&document, "More words");
+    let to = target(&document, TargetKind::Heading, 0);
+    run(
+        &mut document,
+        ReferenceOp::Link {
+            at: here,
+            target: to,
+            show: Show::Number,
+        },
+    );
+    assert!(references(document.text()).numbering.headings);
+    assert!(document.text().contains("= One <sec-one>"));
+    assert!(document.text().contains("More words#ref(<sec-one>);."));
+    words(&document);
+    run(
+        &mut document,
+        ReferenceOp::Rename {
+            name: "sec-one".into(),
+            to: "start".into(),
+        },
+    );
+    assert!(document.text().contains("= One <start>") && document.text().contains("#ref(<start>)"));
+    words(&document);
+    let off = ReferenceOp::Numbering {
+        headings: false,
+        chapters: false,
+    };
+    assert!(document.reference(&off, 0).is_err());
+    let link = references(document.text()).links[0].from;
+    run(&mut document, ReferenceOp::Remove { at: link });
+    document.reference(&off, 0).unwrap();
+    assert!(
+        !document.text().contains("numbering"),
+        "{}",
+        document.text()
+    );
+}
+
+#[test]
+fn bookmarks_go_with_their_references_and_broken_ones_are_told() {
+    let mut document = Document::new(TEXT.into());
+    let here = at(&document, "First");
+    run(
+        &mut document,
+        ReferenceOp::Bookmark {
+            at: here,
+            name: "key-point".into(),
+        },
+    );
+    for name in ["key-point", "two words", ""] {
+        let again = ReferenceOp::Bookmark {
+            at: 0,
+            name: name.into(),
+        };
+        assert!(document.reference(&again, 0).is_err(), "{name}");
+    }
+    let to = target(&document, TargetKind::Bookmark, 0);
+    let here = at(&document, "More words");
+    let number = ReferenceOp::Link {
+        at: here,
+        target: to,
+        show: Show::Number,
+    };
+    assert!(document.reference(&number, 0).is_err());
+    run(
+        &mut document,
+        ReferenceOp::Link {
+            at: here,
+            target: to,
+            show: Show::Page,
+        },
+    );
+    words(&document);
+    run(
+        &mut document,
+        ReferenceOp::RemoveBookmark {
+            name: "key-point".into(),
+        },
+    );
+    assert_eq!(document.text(), TEXT);
+    let broken = Document::new("See @nothing.\n".into());
+    assert!(references(broken.text()).links[0].broken);
+}
+
+#[test]
+fn a_captioned_picture_keeps_its_label_however_wrapped() {
+    let mut document = Document::new(
+        "Look.\n\n#align(center, figure(image(\"a.png\"), caption: [Plan]))\n".into(),
+    );
+    let to = target(&document, TargetKind::Figure, 0);
+    let here = at(&document, "Look");
+    run(
+        &mut document,
+        ReferenceOp::Link {
+            at: here,
+            target: to,
+            show: Show::Number,
+        },
+    );
+    assert!(
+        document
+            .text()
+            .contains("#align(center, [#figure(image(\"a.png\"), caption: [Plan]) <fig-1>])"),
+        "{}",
+        document.text()
+    );
+    let from = document.text().find("#align").unwrap();
+    let (_, picture) = picture_at(document.text(), from).unwrap();
+    assert_eq!(picture.label.as_deref(), Some("fig-1"));
 }

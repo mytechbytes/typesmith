@@ -156,6 +156,7 @@ export interface Picture {
   below: string | null;
   alt: string | null;
   caption: string | null;
+  label: string | null;
   align: string | null;
   inline: boolean;
 }

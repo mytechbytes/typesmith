@@ -191,3 +191,7 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .code-panel textarea { font: 11px ui-monospace, monospace; resize: vertical; }
 .code-panel .code-buttons { display: flex; gap: 6px; }
 .code-panel textarea.note-text { font: inherit; }
+.code-panel .reference-row { display: flex; align-items: center; gap: 6px; }
+.code-panel .reference-row > :first-child { flex: 1; min-width: 0; }
+.code-panel code.broken { color: #c0392b; }
+.code-panel label > input[type="checkbox"] { flex: none; width: auto; min-width: auto; }

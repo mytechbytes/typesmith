@@ -49,6 +49,8 @@ interface Props {
   changeCode: (at: number, code: Code) => void;
   /** The form for the document's template, if it has one. */
   settings: ReactNode;
+  /** The caption of the table at the caret. */
+  tableCaption: ReactNode;
   removeCode: (at: number) => void;
   selectCells: (scope: Scope) => void;
   /** Title and author. */
@@ -196,6 +198,7 @@ export function Inspector(props: Props) {
       </div>
       {!picture && !table && !inline && !component && tab === "design" && props.settings}
       {!picture && table && tab === "design" && <TableSettings table={table} change={changeTable} select={selectCells} />}
+      {!picture && table && tab === "design" && props.tableCaption}
       {!picture && table && tab === "design" && <RepeatSettings table={table} lists={lists} change={changeTable} />}
       {!picture && table && tab === "design" && (
         <TableConditions table={table} fields={props.conditionFields} change={changeTable} />

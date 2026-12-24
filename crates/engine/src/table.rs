@@ -15,6 +15,7 @@ use crate::document::{Document, Edit, EditError};
 use crate::format::{FormatOp, styles_of};
 use crate::header;
 use crate::picture::measure;
+use crate::reference;
 
 mod clip;
 mod repeat;
@@ -1318,6 +1319,13 @@ fn wrapper(text: &str, table: &Range<usize>) -> Option<(Range<usize>, u32)> {
     })
 }
 
+/// The innermost table with a cell holding `at`, with the box that sets its
+/// width if it has one.
+pub(crate) fn range_at(text: &str, at: usize) -> Option<Range<usize>> {
+    let (found, _) = locate(text, at)?;
+    Some(wrapper(text, &found.range).map_or(found.range, |w| w.0))
+}
+
 /// Where the caret is, if it is in a table's cell.
 pub fn table_at(text: &str, at: usize) -> Option<TableState> {
     let (found, index) = locate(text, at)?;
@@ -2116,6 +2124,10 @@ impl Document {
     ) -> Result<(usize, usize), EditError> {
         if let Some((around, _)) = wrapper(self.text(), &range) {
             range = around;
+        }
+        // The caption goes with its table.
+        if let Some(around) = reference::figure_around(self.text(), &range) {
+            range = around.range;
         }
         let text = self.text();
         let before = text[..range.start].trim_end().len();
