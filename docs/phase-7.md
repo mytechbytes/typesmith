@@ -188,3 +188,18 @@ unchanged.
 
 Not yet tried in the app: Previous, and accepting one author's changes (covered
 by an automated test).
+
+### Reading and page views
+
+- Reading view shows the finished pages in one column; print preview shows whole
+  pages side by side with their numbers. Neither has editing tools, nothing can
+  be changed while they are open, and Escape closes them.
+- Fit Page shows a whole page. Side by Side places pages next to each other while
+  editing, as many as fit at the current zoom.
+- The navigation pane is the Document Structure panel, now also on the View tab.
+
+In the running app: fitted a page, showed three pages side by side, opened print
+preview and reading view and closed them.
+
+Not yet tried in the app: the Structure button, the size buttons inside the two
+views, typing with pages side by side, and the View menu entries.

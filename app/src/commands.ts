@@ -1,4 +1,7 @@
 import {
+  Maximize,
+  FileSearch,
+  BookOpenText,
   Highlighter,
   ChevronDown,
   ChevronUp,
@@ -100,6 +103,10 @@ export const commands: Record<string, Command> = {
   nextComment: { label: "Next", icon: ChevronDown, help: "Go to the comment after", needsDocument: doc },
   markup: { label: "Show Markup", icon: Highlighter, help: "Show or hide comment and change marks on the page" },
   viewing: { label: "Viewing", icon: Eye, help: "Read without being able to change the document" },
+  reading: { label: "Reading", icon: BookOpenText, help: "Read the pages with nothing else on screen", needsDocument: doc },
+  printPreview: { label: "Print Preview", icon: FileSearch, help: "Look over whole pages as they will print", needsDocument: doc },
+  fitPage: { label: "Fit Page", icon: Maximize, help: "Show a whole page", needsDocument: doc },
+  pagesAcross: { label: "Side by Side", icon: Columns3, help: "Show pages next to each other" },
   "panel:proof": { label: "Check Document", icon: SpellCheck, help: "Check spelling, grammar and accessibility" },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
 };
@@ -143,7 +150,8 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Mode", items: ["markup", "viewing"] },
   ],
   View: [
-    { name: "Views", items: ["design", "source"] },
+    { name: "Views", items: ["design", "source", "reading", "printPreview"] },
+    { name: "Pages", items: ["fitPage", "pagesAcross", "panel:structure"] },
     { name: "Appearance", items: ["ribbon", "theme"] },
     { name: "Code", items: ["panel:code"] },
   ],

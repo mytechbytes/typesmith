@@ -208,3 +208,21 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .page .doubtful { position: absolute; border-bottom: 1.5px dotted rgb(40 100 210); pointer-events: none; }
 .page .inserted.active { background: rgb(40 160 80 / 0.42); }
 .page .deleted.active { outline: 2px solid rgb(210 50 40 / 0.45); }
+
+/* Reading view and print preview cover the whole window. */
+.reader { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: var(--canvas); outline: 0; }
+.reader header { display: flex; gap: 12px; align-items: center; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.reader header .end { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.reader .leaves { flex: 1; overflow: auto; padding: 24px; display: flex; gap: 16px; }
+.reader figure { margin: 0; flex: none; text-align: center; }
+.reader img { display: block; background: white; box-shadow: 0 1px 6px #0004; }
+.reader.reading .leaves { flex-direction: column; }
+.reader.reading figure { margin-inline: auto; width: calc(min(100%, 860px) * var(--zoom)); }
+.reader.reading img { width: 100%; }
+.reader.preview .leaves { flex-wrap: wrap; justify-content: safe center; align-content: flex-start; }
+.reader.preview img { height: calc((100vh - 130px) * var(--zoom)); width: auto; }
+
+/* Pages side by side while editing. */
+.work.across .design { flex-direction: row; flex-wrap: wrap; justify-content: safe center; align-content: flex-start; }
+.work.across .design .page { margin-inline: 0; }
+.work.across .design .notice { flex-basis: 100%; }

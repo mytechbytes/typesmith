@@ -48,6 +48,8 @@ import { DockColumn, FloatingPanels } from "./Panels";
 import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } from "./layout";
 import { Ribbon } from "./Ribbon";
 import { SourceView } from "./SourceView";
+import { Reader } from "./Reader";
+import { fitPage, type Presentation } from "./views";
 
 const stored = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
 
@@ -86,7 +88,10 @@ export function App() {
   const [wordCounts, setWordCounts] = useState<WordCounts | null>(null);
   const [showMarkup, setShowMarkup] = useState(() => stored("markup", "") !== "hidden");
   const [viewing, setViewing] = useState(false);
-  viewingNow = viewing;
+  const [presenting, setPresenting] = useState<Presentation | null>(null);
+  const [sideBySide, setSideBySide] = useState(() => stored("pages", "") === "across");
+  // Nothing is edited while only the pages are on screen.
+  viewingNow = viewing || presenting !== null;
   /** Whose comments and changes are shown; "" is everyone. */
   const [from, setFrom] = useState("");
   const stepping = useRef((_forward: boolean) => {});
@@ -772,6 +777,14 @@ export function App() {
           // The padding on both sides of the page.
           if (area && page) setZoom(clamp(Math.floor(((area.clientWidth - 48) / (page.width * SCALE)) * 100), 25, 400));
         },
+        fitPage: () => {
+          const area = window.document.querySelector(".design");
+          const page = shown.current[0];
+          if (area && page) setZoom(fitPage({ width: area.clientWidth, height: area.clientHeight }, page, SCALE));
+        },
+        pagesAcross: () => setSideBySide((on) => !on),
+        reading: () => setPresenting("reading"),
+        printPreview: () => setPresenting("preview"),
         header: () => enter("header", caretPage.current),
         footer: () => enter("footer", caretPage.current),
         pageNumber: () => number(false, "1"),
@@ -962,6 +975,7 @@ export function App() {
 
   useEffect(() => localStorage.setItem("layout", JSON.stringify(layout)), [layout]);
   useEffect(() => localStorage.setItem("zoom", String(zoom)), [zoom]);
+  useEffect(() => localStorage.setItem("pages", sideBySide ? "across" : ""), [sideBySide]);
   useEffect(() => localStorage.setItem("ribbon", ribbonClosed ? "closed" : ""), [ribbonClosed]);
   useEffect(() => {
     localStorage.setItem("theme", theme);
@@ -1422,7 +1436,7 @@ export function App() {
     ),
   };
   const panels = { layout, setLayout, content };
-  const active = [view, ...(tracked.on ? ["track"] : []), ...(showMarkup ? ["markup"] : []), ...(viewing ? ["viewing"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
+  const active = [view, ...(sideBySide ? ["pagesAcross"] : []), ...(tracked.on ? ["track"] : []), ...(showMarkup ? ["markup"] : []), ...(viewing ? ["viewing"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
 
   return (
     <div className="shell">
@@ -1501,6 +1515,15 @@ export function App() {
         />
       )}
 
+      {presenting && document && (
+        <Reader
+          mode={presenting}
+          title={snapshot.tabs.find((t) => t.id === document.id)?.name ?? "Untitled"}
+          pages={laid}
+          pictures={pictures.current}
+          close={() => setPresenting(null)}
+        />
+      )}
       {newTable && document && <TableDialog insert={insertTable} close={() => setNewTable(false)} />}
       {templates && <TemplateDialog create={createFromTemplate} close={() => setTemplates(false)} />}
 
@@ -1575,7 +1598,7 @@ export function App() {
         />
       )}
 
-      <div className="work">
+      <div className={sideBySide ? "work across" : "work"}>
         <DockColumn side="left" {...panels} />
         {!document ? (
           <main className="welcome">
