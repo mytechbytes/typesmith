@@ -10,7 +10,7 @@ typst = "0.15.1"
 typst-pdf = "0.15.1"
 typst-svg = "0.15.1"
 typst-syntax = "0.15.1"
-typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts"] }
+typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "system-packages", "system-downloader", "datetime"] }
 typst-layout = "0.15.1"
 comemo = "0.5"
 serde = { version = "1", features = ["derive"] }

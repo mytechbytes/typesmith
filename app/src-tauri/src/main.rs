@@ -2,6 +2,7 @@
 
 mod data;
 mod menu;
+mod packages;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -985,6 +986,8 @@ fn main() {
             data::set_watermark,
             data::code,
             data::sample_invoice,
+            packages::missing_packages,
+            packages::download_packages,
             data::save_data,
             data::load_data,
             data::load_schema,

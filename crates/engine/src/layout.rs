@@ -2,13 +2,14 @@ use crate::code::{self, CODE_FOLDER, Code, DocumentCode, code_files};
 use crate::component::{self, Component};
 use crate::data;
 use crate::inline::{self, Inline};
+use crate::packages::Packages;
 use crate::picture::{self, Picture};
 use crate::table;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
+use typst::diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::introspection::Tag;
 use typst::layout::FrameKind;
@@ -21,6 +22,7 @@ use typst::text::{Font, FontBook, FontInfo, TextItem};
 use typst::utils::LazyHash;
 use typst::visualize::Geometry;
 use typst::{Library, LibraryExt, World, WorldExt};
+use typst_kit::datetime::Time;
 use typst_kit::fonts::FontStore;
 use typst_layout::PagedDocument;
 
@@ -173,6 +175,8 @@ pub struct Renderer {
     fonts: FontStore,
     main: Source,
     root: Option<PathBuf>,
+    packages: Packages,
+    time: Time,
 }
 
 impl Renderer {
@@ -188,6 +192,8 @@ impl Renderer {
             fonts,
             main: Source::new(id, String::new()),
             root: None,
+            packages: Packages::default(),
+            time: Time::system(),
         }
     }
 
@@ -205,6 +211,10 @@ impl Renderer {
                 name: name.to_owned(),
             })
             .collect()
+    }
+
+    pub fn set_packages(&mut self, packages: Packages) {
+        self.packages = packages;
     }
 
     pub fn set_root(&mut self, root: Option<PathBuf>) {
@@ -335,6 +345,7 @@ impl Renderer {
     fn compile(&mut self, text: &str) -> (Option<PagedDocument>, Vec<Diagnostic>) {
         // `replace` reparses only the changed part, which keeps compiles incremental.
         self.main.replace(text);
+        self.time.reset();
         let result = typst::compile::<PagedDocument>(self);
         let mut diagnostics: Vec<_> = result.warnings.iter().map(|w| self.diagnostic(w)).collect();
         match result.output {
@@ -858,11 +869,12 @@ impl World for Renderer {
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         let path = id.get();
-        // Packages are not supported yet.
-        if !matches!(path.root(), VirtualRoot::Project) {
-            return Err(FileError::Other(Some(
-                "packages are not supported yet".into(),
-            )));
+        if let VirtualRoot::Package(spec) = path.root() {
+            let folder = self
+                .packages
+                .find(spec)
+                .ok_or_else(|| PackageError::NotFound(spec.clone()))?;
+            return read(&folder, path.vpath());
         }
         let root = self.root.as_ref().ok_or(FileError::AccessDenied)?;
         // The drawing package is carried by the engine, for a folder not there.
@@ -875,31 +887,31 @@ impl World for Renderer {
         {
             return Ok(Bytes::new(bytes));
         }
-        let file = path
-            .vpath()
-            .realize(root)
-            .map_err(|_| FileError::AccessDenied)?;
-        // Refuse links that lead outside the document's folder.
-        let real = file
-            .canonicalize()
-            .map_err(|e| FileError::from_io(e, &file))?;
-        let root = root
-            .canonicalize()
-            .map_err(|e| FileError::from_io(e, root))?;
-        if !real.starts_with(root) {
-            return Err(FileError::AccessDenied);
-        }
-        std::fs::read(&real)
-            .map(Bytes::new)
-            .map_err(|e| FileError::from_io(e, &real))
+        read(root, path.vpath())
     }
 
     fn font(&self, index: usize) -> Option<Font> {
         self.fonts.font(index)
     }
 
-    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
-        // Output must not depend on when it is rendered.
-        None
+    fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
+        self.time.today(offset)
     }
+}
+
+/// Reads a file of a folder, refusing links that lead outside it.
+fn read(root: &Path, path: &VirtualPath) -> FileResult<Bytes> {
+    let file = path.realize(root).map_err(|_| FileError::AccessDenied)?;
+    let real = file
+        .canonicalize()
+        .map_err(|e| FileError::from_io(e, &file))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| FileError::from_io(e, root))?;
+    if !real.starts_with(root) {
+        return Err(FileError::AccessDenied);
+    }
+    std::fs::read(&real)
+        .map(Bytes::new)
+        .map_err(|e| FileError::from_io(e, &real))
 }

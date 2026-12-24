@@ -1,3 +1,4 @@
+import { PackageBar } from "./PackageBar";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
@@ -102,6 +103,10 @@ export function App() {
     [],
   );
 
+  /** Packages the open document needs that are not installed. */
+  const [missing, setMissing] = useState<string[]>([]);
+  const [downloading, setDownloading] = useState(false);
+
   /** Lays out the open document. Requests made meanwhile are merged. */
   const render = useCallback(
     async (since: number) => {
@@ -120,6 +125,9 @@ export function App() {
         // The user may have switched documents while this one was laid out.
         if (!output || open.current?.id !== target) continue;
         setDiagnostics(output.diagnostics);
+        const needed = output.pages ? [] : await invoke<string[]>("missing_packages", { id: target }).catch(() => []);
+        if (open.current?.id !== target) continue;
+        setMissing(needed);
         if (!output.pages) continue;
         const next = new Map<string, string>();
         const decoded: Promise<unknown>[] = [];
@@ -187,7 +195,10 @@ export function App() {
         selection.current = now.anchor;
         setAnchor(now.anchor);
       }
-      if (switched) setDiagnostics([]);
+      if (switched) {
+        setDiagnostics([]);
+        setMissing([]);
+      }
       if (!fromEditorView && typing.current === 0) setRevision((r) => r + 1);
       if (switched || before?.text !== now.text) void render(since);
     },
@@ -387,6 +398,19 @@ export function App() {
       }),
     [run],
   );
+
+  const downloadPackages = () => {
+    const target = open.current?.id;
+    if (!target) return;
+    setDownloading(true);
+    invoke<string[]>("download_packages", { id: target })
+      .then((fetched) => setNotice(`Downloaded ${fetched.join(", ")}.`))
+      .catch((error) => setNotice(String(error)))
+      .finally(() => {
+        setDownloading(false);
+        void render(performance.now());
+      });
+  };
 
   caretPage.current = pages.length ? caretAt(pages, source, cursor).page : 0;
   /** The picture that is selected, if the selection is exactly one. */
@@ -1085,6 +1109,10 @@ export function App() {
       )}
 
       {table && view === "design" && !picture && <TableBar table={table} change={changeTable} selection={across.current} />}
+
+      {missing.length > 0 && document && (
+        <PackageBar missing={missing} busy={downloading} download={downloadPackages} />
+      )}
 
       {region && document && (
         <HeaderBar

@@ -171,3 +171,5 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .page .guide.column { inset-block: 0; border-left: 1px dashed #1a5fd0; }
 .page .guide.row { inset-inline: 0; border-top: 1px dashed #1a5fd0; }
 .inspector .buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+.package-bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.package-bar button { flex: none; display: flex; align-items: center; gap: 4px; }
