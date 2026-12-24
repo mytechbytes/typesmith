@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { comparison, conditionFields, inRow, lists, lookup, missingValues, parseData, rows } from "./data";
+import { comparison, conditionFields, inRow, lists, lookup, missingValues, parseData, rows, codeContent, codeValue } from "./data";
 
 const data = { customer: { name: "Asha" }, items: [{ price: 10 }], paid: false, "a.b": 1 };
 
@@ -47,4 +47,11 @@ it("writes a condition from a field, a comparison and a value", () => {
   expect(comparison("note", "empty", "")).toBe('default(note, "") = ""');
   expect(comparison("size", "=", '6" pipe')).toBe("size = '6\" pipe'");
   expect(conditionFields({ total: 1, lines: [{ qty: 2 }] }, ["rate"], "lines")).toEqual(["item.qty", "index", "total", "rate"]);
+});
+
+it("fixed text in a code is kept apart from a formula", () => {
+  for (const text of ['say "hi" \\ bye', "https://example.com"]) {
+    expect(codeContent(codeValue(text, false))).toEqual({ text, formula: false });
+  }
+  expect(codeContent('"a" + b + "c"')).toEqual({ text: '"a" + b + "c"', formula: true });
 });

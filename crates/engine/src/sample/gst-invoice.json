@@ -1,0 +1,23 @@
+{
+  "seller": {
+    "name": "Sample Traders",
+    "address": "12 Example Road, Pune 411001",
+    "gstin": "27AAAAA0000A1Z5",
+    "state": "Maharashtra",
+    "upi": "sample.traders@example"
+  },
+  "buyer": {
+    "name": "Demo Retail",
+    "address": "45 Test Street, Nashik 422001",
+    "gstin": "27BBBBB1111B1Z5",
+    "state": "Maharashtra"
+  },
+  "invoice": { "number": "INV-2026-0001", "date": "2026-12-24", "due": "2027-01-08" },
+  "items": [
+    { "name": "Laptop", "hsn": "8471", "qty": 2, "rate": 45250.5, "gst": 18 },
+    { "name": "Monitor", "hsn": "8528", "qty": 3, "rate": 8999.99, "gst": 18 },
+    { "name": "Office chair", "hsn": "9401", "qty": 4, "rate": 3333.33, "gst": 12 },
+    { "name": "Printed manual", "hsn": "4901", "qty": 10, "rate": 125.25, "gst": 5 },
+    { "name": "Keyboard", "hsn": "8471", "qty": 5, "rate": 799.95, "gst": 18 }
+  ]
+}

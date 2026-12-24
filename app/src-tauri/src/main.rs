@@ -748,6 +748,7 @@ struct PageUpdate {
     pictures: Vec<PlacedPicture>,
     shapes: Vec<PlacedShape>,
     marks: Vec<PlacedMark>,
+    codes: Vec<typesmith_engine::PlacedCode>,
     cells: Vec<PlacedCell>,
 }
 
@@ -831,6 +832,7 @@ async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rend
             pictures,
             shapes,
             marks,
+            codes,
             cells,
         } = page;
         PageUpdate {
@@ -843,6 +845,7 @@ async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rend
             pictures,
             shapes,
             marks,
+            codes,
             cells,
         }
     };
@@ -980,6 +983,8 @@ fn main() {
             data::data_field,
             data::block_condition,
             data::set_watermark,
+            data::code,
+            data::sample_invoice,
             data::save_data,
             data::load_data,
             data::load_schema,

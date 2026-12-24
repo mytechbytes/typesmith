@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  DataInfo, Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles, TableState } from "./api";
+  DataInfo, Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Code, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles, TableState } from "./api";
 import { fromHtml, type Block, cellsToPaste, type TableClip } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
@@ -17,7 +17,7 @@ import { TableDialog, type NewTable } from "./TableDialog";
 import { TableBar, type TableAction } from "./TableSettings";
 import { cellOf, scopeCells, type Scope } from "./tables";
 import { PictureBar } from "./PictureBar";
-import { dragged, reshaped, resized, withPictures } from "./pictures";
+import { CM, dragged, reshaped, resized, withPictures } from "./pictures";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
 import { caretAt, hit } from "./caret";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
@@ -394,7 +394,7 @@ export function App() {
     anchor === null
       ? undefined
       : pages
-          .flatMap((p): Placed[] => [...p.pictures, ...p.shapes, ...p.marks])
+          .flatMap((p): Placed[] => [...p.pictures, ...p.shapes, ...p.marks, ...p.codes])
           .find((p) => p.from === Math.min(anchor, cursor) && p.to === Math.max(anchor, cursor));
   const chosen = useRef(picture);
   chosen.current = picture;
@@ -406,6 +406,19 @@ export function App() {
 
   const changePicture = useCallback(
     (op: PictureOp) => onDocument("picture", { op }),
+    [onDocument],
+  );
+
+  const insertCode = useCallback(
+    (kind: Code["kind"]) => {
+      if (current.current.view !== "design") return setNotice("Codes can be inserted in Design view.");
+      const code: Code =
+        kind === "qr"
+          ? { kind, value: '"TypeSmith"', width: 3, height: 3 }
+          : { kind, value: '"TYPESMITH"', width: 6, height: 2 };
+      const at = cursors.current.get(open.current?.id ?? -1);
+      if (at !== undefined) onDocument("code", { op: { op: "insert", from: at, to: at, code, file: "" } });
+    },
     [onDocument],
   );
 
@@ -636,6 +649,9 @@ export function App() {
           if (current.current.view !== "design") setNotice("Tables can be inserted in Design view.");
           else setNewTable(true);
         },
+        qrCode: () => insertCode("qr"),
+        barcode: () => insertCode("code128"),
+        sampleInvoice: () => call("sample_invoice"),
         picture: () => insertPicture(false),
         pictureInline: () => insertPicture(true),
         container: () => insertComponent("container"),
@@ -908,7 +924,7 @@ export function App() {
     diagnostics: <Diagnostics found={diagnostics} go={goToProblem} />,
     properties: (
       <Inspector
-        picture={picture && "picture" in picture ? picture : undefined}
+        picture={picture && ("picture" in picture || "code" in picture) ? picture : undefined}
         change={(next) => picture && changePicture({ op: "change", at: picture.from, picture: next })}
         paragraph={paragraph}
         arrange={arrange}
@@ -938,6 +954,8 @@ export function App() {
         removeCondition={(at) => onDocument("block_condition", { op: { op: "remove", at } })}
         watermark={dataInfo?.watermark ?? null}
         setWatermark={(mark) => onDocument("set_watermark", { mark })}
+        changeCode={(at, code) => onDocument("code", { op: { op: "change", at, code } })}
+        removeCode={(at) => onDocument("code", { op: { op: "remove", at } })}
         inline={inline}
         restyleInline={(item) => inline && onDocument("inline", { op: { op: "change", at: inline.from, item } })}
         removeInline={(keep) => inline && onDocument("inline", { op: { op: "remove", at: inline.from, keep } })}
@@ -1104,7 +1122,8 @@ export function App() {
             <h1>No document is open</h1>
             <p>
               <button onClick={() => command("new")}>New document</button>{" "}
-              <button onClick={() => command("open")}>Open…</button>
+              <button onClick={() => command("open")}>Open…</button>{" "}
+              <button onClick={() => command("sampleInvoice")}>Sample GST invoice…</button>
             </p>
             {snapshot.recent.length > 0 && <h2>Recent</h2>}
             {snapshot.recent.map((path) => (
@@ -1142,6 +1161,12 @@ export function App() {
               if (!picture) return;
               if ("shape" in picture) {
                 return void changeShape(picture.from, reshaped(picture.shape, picture.width, picture.height, dx, dy, max));
+              }
+              if ("code" in picture) {
+                const cm = (points: number) => Math.min(25, Math.max(0.5, Math.round((points / CM) * 10) / 10));
+                const width = cm(dragged(picture.width, dx, max));
+                const height = picture.code.kind === "qr" ? width : cm(dragged(picture.height, dy, max));
+                return void onDocument("code", { op: { op: "change", at: picture.from, code: { ...picture.code, width, height } } });
               }
               if (!("picture" in picture)) return;
               changePicture({

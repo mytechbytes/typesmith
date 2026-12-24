@@ -1,3 +1,4 @@
+use crate::code::{self, CODE_FOLDER, Code, DocumentCode, code_files};
 use crate::component::{self, Component};
 use crate::data;
 use crate::inline::{self, Inline};
@@ -72,6 +73,18 @@ pub struct PlacedMark {
     pub mark: Inline,
 }
 
+/// A QR code or barcode drawn on a page.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlacedCode {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub from: usize,
+    pub to: usize,
+    pub code: Code,
+}
+
 /// A table cell on a page.
 #[derive(Debug, Serialize)]
 pub struct PlacedCell {
@@ -103,6 +116,7 @@ pub struct Page {
     pub pictures: Vec<PlacedPicture>,
     pub shapes: Vec<PlacedShape>,
     pub marks: Vec<PlacedMark>,
+    pub codes: Vec<PlacedCode>,
     pub cells: Vec<PlacedCell>,
 }
 
@@ -204,6 +218,7 @@ impl Renderer {
         drawn.retain(|f| f.component.kind.is_drawn());
         let mut indicators = inline::all(self.main.text());
         indicators.retain(|f| f.item.kind.is_drawn());
+        let coded = code::codes(self.main.text());
         let written: Vec<_> = table::all(self.main.text())
             .iter()
             .flat_map(|t| t.cells().collect::<Vec<_>>())
@@ -250,6 +265,8 @@ impl Renderer {
                     let mut cells = Vec::new();
                     self.collect_cells(&page.frame, Transform::identity(), &written, &mut cells);
                     self.fill_empty(&cells, &mut glyphs);
+                    let mut placed = Vec::new();
+                    self.collect_codes(&page.frame, Transform::identity(), &coded, &mut placed);
                     Page {
                         width: page.frame.width().to_pt(),
                         height: page.frame.height().to_pt(),
@@ -259,6 +276,7 @@ impl Renderer {
                         pictures,
                         shapes,
                         marks,
+                        codes: placed,
                         cells,
                         section: starts.iter().filter(|s| **s <= number).count(),
                     }
@@ -495,6 +513,48 @@ impl Renderer {
                             mark: found.item.clone(),
                         }),
                     }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A code puts a marker at its top left corner.
+    fn collect_codes(
+        &self,
+        frame: &Frame,
+        transform: Transform,
+        coded: &[DocumentCode],
+        out: &mut Vec<PlacedCode>,
+    ) {
+        for (position, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(position.x, position.y));
+            match item {
+                FrameItem::Group(group) => {
+                    let inner = local.pre_concat(group.transform);
+                    self.collect_codes(&group.frame, inner, coded, out)
+                }
+                FrameItem::Tag(Tag::Start(content, _)) if content.elem().name() == "metadata" => {
+                    let Some(range) = WorldExt::range(self, content.span()) else {
+                        continue;
+                    };
+                    let Some(found) = code::range_at(coded, range.start) else {
+                        continue;
+                    };
+                    let Some(found) = coded.iter().find(|c| c.from == found.start) else {
+                        continue;
+                    };
+                    let origin = Point::zero().transform(local);
+                    let points = |cm: f64| cm * 72.0 / 2.54;
+                    out.push(PlacedCode {
+                        x: origin.x.to_pt(),
+                        y: origin.y.to_pt(),
+                        width: points(found.code.width),
+                        height: points(found.code.height),
+                        from: found.from,
+                        to: found.to,
+                        code: found.code.clone(),
+                    });
                 }
                 _ => {}
             }
@@ -805,6 +865,16 @@ impl World for Renderer {
             )));
         }
         let root = self.root.as_ref().ok_or(FileError::AccessDenied)?;
+        // The drawing package is carried by the engine, for a folder not there.
+        let wanted = path.vpath().get_without_slash();
+        if let Some(name) = wanted.strip_prefix(CODE_FOLDER)
+            && !root.join(CODE_FOLDER).exists()
+            && let Some((_, bytes)) = code_files()
+                .into_iter()
+                .find(|(file, _)| name.strip_prefix('/') == Some(*file))
+        {
+            return Ok(Bytes::new(bytes));
+        }
         let file = path
             .vpath()
             .realize(root)

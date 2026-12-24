@@ -16,7 +16,7 @@ const page: Page = {
   glyphs: [],
   section: 0,
   shapes: [],
-  marks: [],
+  marks: [], codes: [],
   cells: [],
   pictures: [{ x: 70, y: 80, width: 100, height: 50, from: 4, to: 20, picture }],
 };

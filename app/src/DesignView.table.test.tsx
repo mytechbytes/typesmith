@@ -23,7 +23,7 @@ const cell = (column: number): PlacedCell => ({
   columns: 1,
 });
 const glyphs = [10, 11, 20, 21].map((start, i) => ({ x: (i < 2 ? 5 : 105) + (i % 2) * 6, y: 14, width: 6, size: 11, start, end: start + 1 }));
-const page = { width: 200, height: 100, hash: "h", svg: null, glyphs, pictures: [], shapes: [], marks: [], cells: [cell(0), cell(1)], section: 0 } as Page;
+const page = { width: 200, height: 100, hash: "h", svg: null, glyphs, pictures: [], shapes: [], marks: [], codes: [], cells: [cell(0), cell(1)], section: 0 } as Page;
 
 let unmount = () => {};
 afterEach(() => unmount());

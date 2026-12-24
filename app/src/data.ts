@@ -122,3 +122,12 @@ export function parseData(text: string | null): { data: unknown; error: string |
     return { data: {}, error: String(error) };
   }
 }
+
+/** Fixed text is written as a quoted string; anything else is a formula. */
+export function codeContent(value: string): { text: string; formula: boolean } {
+  return /^"(?:[^"\\]|\\.)*"$/.test(value)
+    ? { text: value.slice(1, -1).replace(/\\(.)/g, "$1"), formula: false }
+    : { text: value, formula: true };
+}
+
+export const codeValue = (text: string, formula: boolean) => (formula ? text : `"${text.replace(/["\\]/g, "\\$&")}"`);

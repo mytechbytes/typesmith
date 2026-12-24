@@ -167,3 +167,40 @@ Typst command line tool.
 Not yet tried in the app: fill colour, applying to selected cells only,
 "Always show" for a row, "Repeat footer", a watermark with a condition,
 changing a paragraph's condition and PDF export.
+
+## Part 5
+
+**Codes.** Insert › QR code or Barcode (Code 128) puts a code at the caret. In
+the inspector it holds fixed text, or a field or formula, and has a size in
+centimetres; its corners can be dragged. Codes are drawn by the open-source
+package tiaoma 0.4.0 (MIT and BSD-3-Clause, built on Zint), which the engine
+carries in `crates/engine/vendor/tiaoma`. A `tiaoma` folder is written beside a
+document that uses a code, so the Typst command line tool compiles it too.
+Where the value is empty, over 1000 characters, or not fit for Code 128, a
+dashed box stands in its place.
+
+**Formulas.** `words(amount)` writes an amount in the Indian way, and
+`tax(items, taxable, rate, parts)` adds up tax worked out on each rate's total
+and rounded to the paisa.
+
+**Sample.** "Sample GST invoice" saves an invoice, its data and the drawing
+package where you choose. All names, numbers and the UPI ID are made up. CGST
+and SGST apply when the two states match, IGST otherwise; the total is rounded
+to the rupee with a round-off line. It has amount in words, a UPI payment QR
+code and a summary by HSN code and rate.
+
+Limits: the HSN summary rounds tax row by row, so its sum can differ from the
+invoice's tax by a few paise. Copy and paste does not carry a code. The states
+are compared as text, so they must be spelt the same.
+
+### Checked
+
+Automated tests of placing, changing and removing codes, amounts in words, tax
+per rate, and the invoice's figures against totals worked out separately, both
+within a state and across states. In the running app: making the sample,
+resizing its QR code, inserting, selecting and deleting a barcode, and compiling
+the saved file with the Typst command line tool.
+
+Not yet tried: scanning the codes with a phone, dragging a code's corners,
+editing what a code holds in the inspector, the invoice across states in the app
+and PDF export.

@@ -4,6 +4,7 @@ use serde::Deserialize;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::code;
 use crate::data;
 use crate::find::{Query, search};
 use crate::format::{FormatOp, Styles, format, styles_of};
@@ -1337,7 +1338,10 @@ fn collect(
             .any(|c| c.kind() == SyntaxKind::Markup && covers(&c.range()));
     // A selected data field goes as a whole, with its `#`.
     if kind == SyntaxKind::FuncCall
-        && data::parse(&format!("#{}", node.get().full_text())).is_some()
+        && {
+            let call = format!("#{}", node.get().full_text());
+            data::parse(&call).is_some() || code::parse(&call).is_some()
+        }
         && range.start < own.start
         && own.end <= range.end
     {

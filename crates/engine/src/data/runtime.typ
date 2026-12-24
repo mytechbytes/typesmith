@@ -219,3 +219,78 @@
 #let dc-when(formula, result) = result.at(0) == true
 #let dc-hide(hidden, cells) = if hidden { () } else { cells }
 #let dc-only(shown, body) = if shown { body }
+// QR codes and barcodes, drawn by the package in the tiaoma folder.
+#let dc-code(marker, kind, formula, result, width, height) = {
+  import "tiaoma/lib.typ": code128, qrcode
+  let value = dc-str(result.at(0))
+  let usable = value != none and value != "" and value.len() <= 1000 and (kind != "code128" or value.match(regex("^[ -~]{1,80}$")) != none)
+  box(width: width, height: height, {
+    place(top + left, marker)
+    place(top + left, if not usable {
+      rect(width: width, height: height, stroke: (paint: gray, dash: "dashed"))
+    } else if kind == "qr" {
+      qrcode(value, width: width, height: height, fit: "contain")
+    } else {
+      code128(value, width: width, height: height, fit: "stretch")
+    })
+  })
+}
+// An amount written out in the Indian way.
+#let dc-spell(n) = {
+  let ones = ("", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen")
+  let tens = ("", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety")
+  let words = ()
+  if n >= 10000000 {
+    words.push(dc-spell(calc.quo(n, 10000000)) + " Crore")
+    n = calc.rem(n, 10000000)
+  }
+  for (size, name) in ((100000, " Lakh"), (1000, " Thousand"), (100, " Hundred")) {
+    if n >= size {
+      words.push(dc-spell(calc.quo(n, size)) + name)
+      n = calc.rem(n, size)
+    }
+  }
+  if n >= 20 {
+    words.push(tens.at(calc.quo(n, 10)))
+    n = calc.rem(n, 10)
+  }
+  if n > 0 { words.push(ones.at(n)) }
+  words.join(" ")
+}
+#let dc-words(a) = {
+  let x = dc-num(a.at(0))
+  let paise = if x != none and x >= 0 { dc-units(x, 2) }
+  if paise == none { return (none, a.at(1)) }
+  let (rupees, rest) = (calc.quo(paise, 100), calc.rem(paise, 100))
+  let out = (if rupees == 0 { "Zero" } else { dc-spell(rupees) }) + " Rupees"
+  if rest > 0 { out += " and " + dc-spell(rest) + " Paise" }
+  (out + " Only", a.at(1))
+}
+// Tax worked out on the total of each rate, rounded to the paisa, then added.
+// `parts` is 2 for each half of CGST and SGST, and 1 for IGST.
+#let dc-tax(list, taxable, rate, parts) = {
+  let items = dc-look(list)
+  if items == none { return (auto, true) }
+  if type(items) != array { return (none, false) }
+  let (rates, sums, missing) = ((), (), false)
+  for item in items {
+    let get = path => dc-wrap(dc-within((item: item, index: none, group: none, parent: none), path))
+    let (value, percent) = (taxable(get), rate(get))
+    missing = missing or value.at(1) or percent.at(1)
+    let (value, percent) = (dc-num(value.at(0)), dc-num(percent.at(0)))
+    if value == none or percent == none { return (none, missing) }
+    let at = rates.position(r => r == percent)
+    if at == none {
+      rates.push(percent)
+      sums.push(value)
+    } else { sums.at(at) += value }
+  }
+  let share = dc-num(parts.at(0))
+  if share == none or share == 0 { return (none, missing) }
+  let paise = 0
+  for (percent, sum) in rates.zip(sums) {
+    let tax = sum * percent / 100 / share
+    paise += dc-units(tax, 2) * if tax < 0 { -1 } else { 1 }
+  }
+  (paise / 100, missing)
+}

@@ -5,8 +5,9 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use typesmith_engine::{
-    BlockOp, Condition, DataField, DataOp, DataSetup, Edit, TableOp, Watermark, conditions,
-    data_fields, data_file, data_problems, data_setup, typed_field, watermark,
+    BlockOp, CODE_FOLDER, CodeOp, Condition, DataField, DataOp, DataSetup, Edit, GST_INVOICE_DATA,
+    TableOp, Watermark, code_files, codes, conditions, data_fields, data_file, data_problems,
+    data_setup, gst_invoice, typed_field, watermark,
 };
 use typesmith_workspace::{Tab, write_safely};
 
@@ -270,6 +271,86 @@ pub async fn set_watermark(
     Ok(snapshot(&workspace, None))
 }
 
+/// Writes what of the drawing package is not already beside the document, so
+/// that the Typst command line tool finds it too.
+fn keep_package(folder: &Path) -> Result<(), String> {
+    let folder = folder.join(CODE_FOLDER);
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("Could not make {}: {e}", folder.display()))?;
+    for (name, bytes) in code_files() {
+        let path = folder.join(name);
+        if !path.exists() {
+            write_safely(&path, bytes)
+                .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Inserts, changes or removes a QR code or barcode.
+#[tauri::command]
+pub async fn code(handle: AppHandle, id: u32, mut op: CodeOp) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    if matches!(op, CodeOp::Insert { .. }) && !saved(&handle, id)? {
+        return Ok(current(&app, None));
+    }
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    if let CodeOp::Insert { file, .. } = &mut op {
+        *file = ensure_file(tab)?;
+    }
+    if !matches!(op, CodeOp::Remove { .. })
+        && let Some(folder) = tab.path().and_then(Path::parent)
+    {
+        keep_package(folder)?;
+    }
+    let (_, to) = tab
+        .document
+        .code(&op)
+        .map_err(|_| "Check the text or formula and the size, or choose another place.")?;
+    Ok(snapshot(&workspace, Some(to)))
+}
+
+/// Saves a sample invoice and its data where chosen, and opens it.
+#[tauri::command]
+pub async fn sample_invoice(handle: AppHandle) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    let mut dialog = files(&handle)
+        .add_filter("Typst", &["typ"])
+        .set_file_name("gst-invoice.typ");
+    if let Some(home) = home(&handle) {
+        dialog = dialog.set_directory(home);
+    }
+    let Some(file) = dialog.blocking_save_file() else {
+        return Ok(current(&app, None));
+    };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    write_sample(&path)?;
+    let mut workspace = app.workspace.lock().unwrap();
+    workspace.open(&path).map_err(|e| e.to_string())?;
+    Ok(snapshot(&workspace, Some(0)))
+}
+
+/// Data already there is never written over.
+fn write_sample(path: &Path) -> Result<(), String> {
+    let (Some(folder), Some(stem)) = (path.parent(), path.file_stem()) else {
+        return Err("Choose a file name for the invoice.".into());
+    };
+    let data = format!("{}.data.json", stem.to_string_lossy());
+    let text = gst_invoice(&data).ok_or("The sample could not be made.")?;
+    if folder.join(&data).exists() {
+        return Err(format!(
+            "{data} is already in that folder. Choose another name for the invoice."
+        ));
+    }
+    let save = |path: &Path, bytes: &[u8]| {
+        write_safely(path, bytes).map_err(|e| format!("Could not save {}: {e}", path.display()))
+    };
+    save(&folder.join(data), GST_INVOICE_DATA.as_bytes())?;
+    keep_package(folder)?;
+    save(path, text.as_bytes())
+}
+
 /// Turns `{{path}}`, typed or pasted, into a field. Each is its own undo step,
 /// so that undo gives the braces back. An unsaved document keeps the text.
 pub fn bind_typed(tab: &mut Tab, edit: &Edit, cursor: usize) -> usize {
@@ -320,6 +401,12 @@ pub fn carry(app: &App, id: u32, before: Option<&Path>, chosen: &Path) {
     let Some(file) = data_file(tab.document.text()) else {
         return;
     };
+    if !codes(tab.document.text()).is_empty()
+        && let Some(folder) = chosen.parent()
+    {
+        // The document still draws its codes without it.
+        let _ = keep_package(folder);
+    }
     for file in [schema_of(&file), file] {
         if let (Some(before), Some(target)) = (before, beside(tab, &file))
             && chosen.parent() != Some(before)
@@ -341,6 +428,18 @@ mod tests {
             .into_iter()
             .map(|f| f.path)
             .collect()
+    }
+
+    #[test]
+    fn the_sample_is_written_whole_and_keeps_data_already_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("bill.typ");
+        write_sample(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(data_file(&text).as_deref(), Some("bill.data.json"));
+        assert!(folder.path().join("tiaoma/lib.typ").exists());
+        std::fs::write(folder.path().join("bill.data.json"), "{}").unwrap();
+        assert!(write_sample(&path).is_err());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
+use crate::code::{CodeOp, codes};
 use crate::document::{Document, Edit, EditError};
 use crate::header;
 use crate::picture::quoted;
@@ -16,9 +17,10 @@ const BEGIN: &str = "// data:begin";
 const END: &str = "// data:end";
 const RUNTIME: &str = include_str!("data/runtime.typ");
 /// Earlier forms of the functions, still recognised and replaced when needed.
-const EARLIER: [&str; 2] = [
+const EARLIER: [&str; 3] = [
     include_str!("data/runtime-v1.typ"),
     include_str!("data/runtime-v2.typ"),
+    include_str!("data/runtime-v3.typ"),
 ];
 const FIELD: &str = "#data-field(";
 const FORMULA: &str = "#data-calc(";
@@ -225,13 +227,18 @@ pub(crate) fn definition_end(text: &str) -> usize {
     })
 }
 
+/// The values a formula reads.
+pub(crate) fn uses(formula: &str) -> Vec<String> {
+    formula::paths(formula)
+}
+
 /// The calls a formula stands for.
 pub(crate) fn compiled(formula: &str) -> Option<String> {
     formula::compile(formula)
 }
 
 /// The source of a path or formula, `None` if it is neither.
-fn write(expression: &str) -> Option<String> {
+pub(crate) fn write(expression: &str) -> Option<String> {
     if expression != expression.trim() {
         return None;
     }
@@ -415,7 +422,11 @@ impl Document {
     }
 
     /// Writes or rewrites the block and returns where `cursor` has moved to.
-    fn put_setup(&mut self, cursor: usize, setup: &DataSetup) -> Result<usize, EditError> {
+    pub(crate) fn put_setup(
+        &mut self,
+        cursor: usize,
+        setup: &DataSetup,
+    ) -> Result<usize, EditError> {
         let eol = self.line_ending();
         let mut written = block(setup, RUNTIME, eol).ok_or(EditError::Protected)?;
         let range = match definition(self.text()) {
@@ -450,13 +461,20 @@ impl Document {
         backward: bool,
     ) -> Option<Result<usize, EditError>> {
         let text = self.text();
-        let found = data_fields(text).into_iter().find(|f| {
+        let meets = |from: usize, to: usize| {
             if backward {
-                f.to == at || f.to + 1 == at && text[f.to..].starts_with(';')
+                to == at || to + 1 == at && text[to..].starts_with(';')
             } else {
-                f.from == at
+                from == at
             }
-        })?;
+        };
+        if let Some(code) = codes(text).into_iter().find(|c| meets(c.from, c.to)) {
+            let op = CodeOp::Remove { at: code.from };
+            return Some(self.code(&op).map(|(cursor, _)| cursor));
+        }
+        let found = data_fields(text)
+            .into_iter()
+            .find(|f| meets(f.from, f.to))?;
         let op = DataOp::Remove { at: found.from };
         Some(self.data_field(&op).map(|(cursor, _)| cursor))
     }

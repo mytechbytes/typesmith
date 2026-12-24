@@ -251,7 +251,26 @@ export interface Named {
 }
 
 /** Something on a page that is selected as a whole. */
-export type Placed = PlacedPicture | PlacedShape | PlacedMark;
+export interface Code {
+  kind: "qr" | "code128";
+  /** The formula whose result is encoded. */
+  value: string;
+  /** Centimetres. */
+  width: number;
+  height: number;
+}
+
+export interface PlacedCode {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  from: number;
+  to: number;
+  code: Code;
+}
+
+export type Placed = PlacedPicture | PlacedShape | PlacedMark | PlacedCode;
 
 /** A table cell on a page, in points, and the source inside its brackets. */
 export interface PlacedCell {
@@ -339,6 +358,7 @@ export interface Page {
   pictures: PlacedPicture[];
   shapes: PlacedShape[];
   marks: PlacedMark[];
+  codes: PlacedCode[];
   width: number;
   height: number;
   hash: string;

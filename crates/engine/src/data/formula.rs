@@ -12,6 +12,9 @@ enum Expr {
     Call(&'static str, Vec<Expr>),
     /// A total over a list, of an expression worked out for each item.
     Total(&'static str, String, Box<Expr>),
+    /// Tax per rate over a list: the taxable value and rate of each item, and
+    /// the number of parts the tax is split into.
+    Tax(String, Box<[Expr; 3]>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +45,8 @@ const LEVELS: [&[(&str, &str)]; 6] = [
 ];
 
 /// The functions a formula can call, with the fewest and most arguments.
-const FUNCTIONS: [(&str, &str, usize, usize); 11] = [
+const FUNCTIONS: [(&str, &str, usize, usize); 12] = [
+    ("words", "dc-words", 1, 1),
     ("inr", "dc-inr", 1, 2),
     ("number", "dc-number", 1, 2),
     ("round", "dc-round", 1, 2),
@@ -205,7 +209,26 @@ impl Parser {
         Some(Expr::Total(kind, list, Box::new(each)))
     }
 
+    /// `tax(items, taxable, rate, parts)`.
+    fn tax(&mut self) -> Option<Expr> {
+        self.eat("(").then_some(())?;
+        let Expr::Path(list) = self.level(0)? else {
+            return None;
+        };
+        self.eat(",").then_some(())?;
+        let taxable = self.level(0)?;
+        self.eat(",").then_some(())?;
+        let rate = self.level(0)?;
+        self.eat(",").then_some(())?;
+        let parts = self.level(0)?;
+        self.eat(")").then_some(())?;
+        Some(Expr::Tax(list, Box::new([taxable, rate, parts])))
+    }
+
     fn call(&mut self, name: &str) -> Option<Expr> {
+        if name == "tax" {
+            return self.tax();
+        }
         if let Some(kind) = TOTALS.iter().find(|k| **k == name) {
             return self.total(kind);
         }
@@ -263,6 +286,15 @@ fn write(expr: &Expr, out: &mut String) {
             }
             out.push(')');
         }
+        Expr::Tax(list, parts) => {
+            out.push_str(&format!("dc-tax({}, dc-get => ", quoted(list)));
+            write(&parts[0], out);
+            out.push_str(", dc-get => ");
+            write(&parts[1], out);
+            out.push_str(", ");
+            write(&parts[2], out);
+            out.push(')');
+        }
         Expr::Total(kind, list, each) => {
             out.push_str(&format!(
                 "dc-agg({}, {}, dc-get => ",
@@ -295,6 +327,12 @@ pub(super) fn paths(text: &str) -> Vec<String> {
     fn walk(expr: &Expr, out: &mut Vec<String>) {
         match expr {
             Expr::Path(p) if !is_local(p) && !out.contains(p) => out.push(p.clone()),
+            Expr::Tax(list, parts) => {
+                walk(&Expr::Path(list.clone()), out);
+                for part in parts.iter() {
+                    walk(part, out);
+                }
+            }
             Expr::Total(_, list, each) => {
                 if !list.is_empty() {
                     walk(&Expr::Path(list.clone()), out);

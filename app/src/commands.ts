@@ -4,7 +4,7 @@ import {
   BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, Omega, Smile, Tag, SquareCheck, CircleDot, Gauge, Dot, Star, SquareDashed, CreditCard, Circle, CircleDashed, Slash, SunMoon, Table, TableOfContents, Undo2, X,
-  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical,
+  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, ReceiptIndianRupee
 } from "lucide-react";
 
 export interface Command {
@@ -51,6 +51,9 @@ export const commands: Record<string, Command> = {
   pasteText: { label: "Paste Text", icon: ClipboardType, keys: "Mod+Shift+V", help: "Paste without formatting", needsDocument: doc },
   find: { label: "Find", icon: Search, keys: "Mod+F", help: "Find and replace", needsDocument: doc },
   table: { label: "Table", icon: Table, help: "Insert a table", needsDocument: doc },
+  qrCode: { label: "QR code", icon: QrCode, help: "Insert a QR code; the document is saved first", needsDocument: doc },
+  barcode: { label: "Barcode", icon: Barcode, help: "Insert a Code 128 barcode; the document is saved first", needsDocument: doc },
+  sampleInvoice: { label: "GST invoice", icon: ReceiptIndianRupee, help: "Make a sample GST invoice with made-up details" },
   picture: { label: "Picture", icon: Image, help: "Insert a picture", needsDocument: doc },
   container: { label: "Container", icon: SquareDashed, help: "A bordered box for text", needsDocument: doc },
   card: { label: "Card", icon: CreditCard, help: "A shaded box with rounded corners", needsDocument: doc },
@@ -93,6 +96,7 @@ export interface Group {
 export const ribbon: Record<string, Group[]> = {
   File: [
     { name: "Document", items: ["new", "open", "save", "saveAs", "saveAll", "close"] },
+    { name: "Samples", items: ["sampleInvoice"] },
     { name: "Output", items: ["exportPdf", "print", "publish"] },
     { name: "More", items: ["properties", "templates"] },
   ],
@@ -106,6 +110,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Editing", items: ["find"] },
   ],
   Insert: [{ name: "Insert", items: ["table", "picture", "link", "symbol", "emoji", "equation"] },
+    { name: "Codes", items: ["qrCode", "barcode"] },
     { name: "Indicators", items: ["badge", "checkbox", "radio", "progress", "status", "rating"] },
     { name: "Layout", items: ["container", "card", "columnsBlock", "divider", "spacer"] },
     { name: "Shapes", items: ["rectangle", "square", "circle", "ellipse", "lineShape"] },

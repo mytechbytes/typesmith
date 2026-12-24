@@ -532,6 +532,9 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     if ("shape" in found && (found.shape.kind === "rectangle" || found.shape.kind === "ellipse")) {
       return { ...found, width: dragged(found.width, sizing.dx, max), height: dragged(found.height, sizing.dy, max) };
     }
+    if ("code" in found && found.code.kind === "code128") {
+      return { ...found, width: dragged(found.width, sizing.dx, max), height: dragged(found.height, sizing.dy, max) };
+    }
     const width = dragged(found.width, sizing.dx, max);
     return { ...found, width, height: found.width ? (found.height * width) / found.width : found.height };
   };

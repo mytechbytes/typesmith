@@ -6,7 +6,7 @@ export const CM = 72 / 2.54;
 /** Thin things are still given this much to click on, in points. */
 const REACH = 6;
 
-const placed = (page: Page): Placed[] => [...page.pictures, ...page.shapes, ...page.marks];
+const placed = (page: Page): Placed[] => [...page.pictures, ...page.shapes, ...page.marks, ...page.codes];
 
 /**
  * Stands each picture and shape on its page as one character along its lower

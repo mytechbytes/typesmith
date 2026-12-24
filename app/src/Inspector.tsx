@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from "react";
-import type { Component, ComponentState, Inline, InlineState, FontFamily, FormatOp, ParagraphOp, Picture, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
+import type { Component, ComponentState, Inline, InlineState, FontFamily, FormatOp, ParagraphOp, Picture, Placed, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
 import { TableSettings, type TableAction } from "./TableSettings";
 import { RepeatSettings } from "./RepeatSettings";
+import { CodeSettings } from "./CodeSettings";
 import type { DataList } from "./data";
 import { BlockConditions, TableConditions, WatermarkSettings } from "./Conditions";
-import type { Condition, Watermark } from "./api";
+import type { Code, Condition, Watermark } from "./api";
 import type { Scope } from "./tables";
 import type { TableState } from "./api";
 import { ParagraphLayout } from "./ParagraphControls";
@@ -15,7 +16,7 @@ import { escapeMarkup, isPlain, plainText } from "./pictures";
 
 interface Props {
   /** The selected picture, if there is one. */
-  picture: PlacedPicture | undefined;
+  picture: Placed | undefined;
   change: (picture: Picture) => void;
   paragraph: Styles;
   arrange: (op: ParagraphOp) => void;
@@ -45,6 +46,8 @@ interface Props {
   removeCondition: (at: number) => void;
   watermark: Watermark | null;
   setWatermark: (mark: Watermark | null) => void;
+  changeCode: (at: number, code: Code) => void;
+  removeCode: (at: number) => void;
   selectCells: (scope: Scope) => void;
   /** Title and author. */
   document: ReactNode;
@@ -195,9 +198,17 @@ export function Inspector(props: Props) {
         <ComponentDesign component={component.component} change={reshape} remove={remove} />
       )}
       {!picture && component && tab === "styles" && <ComponentStyles component={component.component} change={reshape} />}
-      {!(component && isShape(component.component.kind)) && <strong>{picture ? "Picture" : "Text"}</strong>}
-      {tab === "design" && picture && <PictureDesign found={picture} change={change} />}
-      {tab === "styles" && picture && <PictureStyles picture={picture.picture} change={change} />}
+      {!(component && isShape(component.component.kind)) && !(picture && "code" in picture) && <strong>{picture ? "Picture" : "Text"}</strong>}
+      {tab === "design" && picture && "picture" in picture && <PictureDesign found={picture} change={change} />}
+      {tab === "styles" && picture && "picture" in picture && <PictureStyles picture={picture.picture} change={change} />}
+      {tab === "design" && picture && "code" in picture && (
+        <CodeSettings
+          key={`${picture.from} ${picture.code.value}`}
+          found={picture}
+          change={(code) => props.changeCode(picture.from, code)}
+          remove={() => props.removeCode(picture.from)}
+        />
+      )}
       {tab === "design" && !picture && !(component && isShape(component.component.kind)) && (
         <>
           <Choice
