@@ -303,7 +303,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
                     }}
                   >
                     {/* A divider fills its width; it has a length in the inspector. */}
-                    {!("shape" in found && found.shape.kind === "divider") &&
+                    {!("mark" in found) && !("shape" in found && found.shape.kind === "divider") &&
                       (["nw", "ne", "sw", "se"] as const).map((corner) => (
                         <span
                           key={corner}

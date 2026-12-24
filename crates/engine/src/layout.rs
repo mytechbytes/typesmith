@@ -1,4 +1,5 @@
 use crate::component::{self, Component};
+use crate::inline::{self, Inline};
 use crate::picture::{self, Picture};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -54,6 +55,18 @@ pub struct PlacedShape {
     pub shape: Component,
 }
 
+/// A checkbox or other indicator on a page.
+#[derive(Debug, Serialize)]
+pub struct PlacedMark {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub from: usize,
+    pub to: usize,
+    pub mark: Inline,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Page {
     pub width: f64,
@@ -66,6 +79,7 @@ pub struct Page {
     pub section: usize,
     pub pictures: Vec<PlacedPicture>,
     pub shapes: Vec<PlacedShape>,
+    pub marks: Vec<PlacedMark>,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,6 +118,8 @@ fn bundled() -> impl Iterator<Item = (Font, FontInfo)> {
         font!("NotoSansDevanagari-Bold"),
         font!("NotoSerifDevanagari-Regular"),
         font!("NotoSerifDevanagari-Bold"),
+        // Typst turns to this family for emoji before the system's own.
+        font!("NotoColorEmoji"),
     ]
     .into_iter()
     .flat_map(|data| Font::iter(Bytes::new(data)))
@@ -162,6 +178,8 @@ impl Renderer {
         let (document, diagnostics) = self.compile(text);
         let mut drawn = component::all(self.main.text());
         drawn.retain(|f| f.component.kind.is_drawn());
+        let mut indicators = inline::all(self.main.text());
+        indicators.retain(|f| f.item.kind.is_drawn());
         let pages = document.map(|document| {
             let options = typst_svg::SvgOptions::default();
             // The pages on which sections after the first start.
@@ -193,6 +211,14 @@ impl Renderer {
                     self.collect_pictures(&page.frame, Transform::identity(), &mut pictures);
                     let mut shapes = Vec::new();
                     self.collect_shapes(&page.frame, Transform::identity(), &drawn, &mut shapes);
+                    let mut marks = Vec::new();
+                    self.collect_marks(&page.frame, Transform::identity(), &indicators, &mut marks);
+                    // A tick is part of its box, not text to put the caret in.
+                    glyphs.retain(|g| {
+                        !marks
+                            .iter()
+                            .any(|m: &PlacedMark| m.from <= g.start && g.end <= m.to)
+                    });
                     Page {
                         width: page.frame.width().to_pt(),
                         height: page.frame.height().to_pt(),
@@ -201,6 +227,7 @@ impl Renderer {
                         glyphs,
                         pictures,
                         shapes,
+                        marks,
                         section: starts.iter().filter(|s| **s <= number).count(),
                     }
                 })
@@ -342,6 +369,64 @@ impl Renderer {
                         to: found.range.end,
                         shape: found.component.clone(),
                     });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_marks(
+        &self,
+        frame: &Frame,
+        transform: Transform,
+        indicators: &[inline::Found],
+        out: &mut Vec<PlacedMark>,
+    ) {
+        for (position, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(position.x, position.y));
+            match item {
+                FrameItem::Group(group) => {
+                    let inner = local.pre_concat(group.transform);
+                    self.collect_marks(&group.frame, inner, indicators, out)
+                }
+                FrameItem::Shape(shape, span) => {
+                    let Some(node) = self.main.find(*span) else {
+                        continue;
+                    };
+                    let Some(found) = indicators.iter().find(|f| f.range.contains(&node.offset()))
+                    else {
+                        continue;
+                    };
+                    let origin = Point::zero().transform(local);
+                    let bounds = shape.geometry.bbox(None);
+                    let (left, top) = (
+                        (origin.x + bounds.min.x).to_pt(),
+                        (origin.y + bounds.min.y).to_pt(),
+                    );
+                    let (right, bottom) = (
+                        (origin.x + bounds.max.x).to_pt(),
+                        (origin.y + bounds.max.y).to_pt(),
+                    );
+                    // One indicator may be drawn as several shapes.
+                    match out.iter_mut().find(|m| m.from == found.range.start) {
+                        Some(mark) => {
+                            let far = (
+                                right.max(mark.x + mark.width),
+                                bottom.max(mark.y + mark.height),
+                            );
+                            (mark.x, mark.y) = (mark.x.min(left), mark.y.min(top));
+                            (mark.width, mark.height) = (far.0 - mark.x, far.1 - mark.y);
+                        }
+                        None => out.push(PlacedMark {
+                            x: left,
+                            y: top,
+                            width: right - left,
+                            height: bottom - top,
+                            from: found.range.start,
+                            to: found.range.end,
+                            mark: found.item.clone(),
+                        }),
+                    }
                 }
                 _ => {}
             }

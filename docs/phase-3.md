@@ -237,3 +237,38 @@ Decisions: a shape sits on its own line or in a line of text, like a picture; sh
 - No rotation, other than a line's angle, and no free placement over the page.
 - A shape with no border and no background is invisible and cannot be clicked.
 - A thin or steep line is selected within its bounding box.
+
+## Slice 5: inline components
+
+Decisions: all printable indicators; a searchable picker of every symbol and emoji Typst names;
+Noto Color Emoji bundled, so output does not depend on the computer's emoji font.
+
+- Link, Symbol and Emoji on the Insert tab; Badge, Checkbox, Radio Button, Progress, Status Dot
+  and Rating in an Indicators group. All are in the Format menu too.
+- A link or badge takes the selected text. The pickers keep a recently used row.
+- The inspector sets a link's address, ticks a box or radio button, and sets a progress bar's
+  amount and width, a rating's stars and each colour. Links and badges can give their text back.
+- A checkbox, radio button, progress bar or status dot is selected by clicking it, and Backspace
+  removes any indicator whole.
+- The emoji font adds about 10.7 MB to the app and the repository.
+- The ribbon now scrolls sideways in a narrow window instead of wrapping.
+
+### Checked
+
+- Engine tests that every indicator is drawn, changed and removed, that links and badges give back
+  their text, and that emoji come from the bundled font. A test for the picker's search.
+- In the app: inserting a checkbox, progress bar, rating, status dot, badge, emoji and link, the
+  saved source, the Insert tab and ticking a box.
+
+### Not yet checked in the app
+
+- Symbol picker, recently used, radio button, the other inspector settings, clicking an indicator
+  to select it, removal, the ribbon's sideways scrolling and PDF export of emoji.
+
+### Limits
+
+- A star rating is selected as text, not as one object.
+- Indicators cannot be resized by dragging.
+- Radio buttons are not grouped: choosing one leaves the others as they are.
+- The picker shows 300 at a time; search finds the rest.
+- Emoji names and search are in English only.

@@ -225,7 +225,9 @@ impl Document {
         let (from, to) = edit.range();
         if let Edit::Backspace { at } = edit
             && self.text().is_char_boundary(*at)
-            && let Some(result) = self.backspace_component(*at)
+            && let Some(result) = self
+                .backspace_inline(*at)
+                .or_else(|| self.backspace_component(*at))
         {
             return result;
         }

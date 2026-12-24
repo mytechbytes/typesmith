@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
-import type { Component, ComponentState, FontFamily, FormatOp, ParagraphOp, Picture, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
+import type { Component, ComponentState, Inline, InlineState, FontFamily, FormatOp, ParagraphOp, Picture, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
 import { ParagraphLayout } from "./ParagraphControls";
 import { ComponentDesign, ComponentStyles, isShape } from "./ComponentSettings";
+import { InlineSettings } from "./InlineSettings";
 import { Choice, Colour, Field, points, Size, written } from "./fields";
 import { escapeMarkup, isPlain, plainText } from "./pictures";
 
@@ -21,6 +22,10 @@ interface Props {
   component: ComponentState | null;
   reshape: (component: Component) => void;
   remove: (keep: boolean) => void;
+  /** The link, badge or indicator at the caret. */
+  inline: InlineState | null;
+  restyleInline: (item: Inline) => void;
+  removeInline: (keep: boolean) => void;
   /** Title and author. */
   document: ReactNode;
 }
@@ -147,7 +152,7 @@ function TextStyles({ character, format, paragraph, styles, restyle, fonts }: Pr
 
 export function Inspector(props: Props) {
   const [tab, setTab] = useState<"design" | "styles">("design");
-  const { picture, change, paragraph, arrange, disabled, component, reshape, remove } = props;
+  const { picture, change, paragraph, arrange, disabled, component, reshape, remove, inline, restyleInline, removeInline } = props;
   if (disabled) return <>{props.document}</>;
   return (
     <div className="inspector" data-keeps-focus>
@@ -158,6 +163,9 @@ export function Inspector(props: Props) {
           </button>
         ))}
       </div>
+      {!picture && inline && tab === "design" && (
+        <InlineSettings item={inline.item} change={restyleInline} remove={removeInline} />
+      )}
       {!picture && component && tab === "design" && (
         <ComponentDesign component={component.component} change={reshape} remove={remove} />
       )}

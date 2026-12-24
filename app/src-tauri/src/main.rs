@@ -13,9 +13,10 @@ use tauri_plugin_dialog::{
 };
 use typesmith_engine::{
     Block, Component, ComponentOp, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp,
-    Heading, Page, PageSetup, ParagraphOp, PictureOp, PlacedPicture, PlacedShape, Properties,
-    Query, Region, Renderer, StyleInfo, StyleOp, Styles, component_at, find, outline,
-    paragraph_styles, properties, section_at, style_list, styles_of,
+    Heading, Inline, InlineOp, Named, Page, PageSetup, ParagraphOp, PictureOp, PlacedMark,
+    PlacedPicture, PlacedShape, Properties, Query, Region, Renderer, StyleInfo, StyleOp, Styles,
+    component_at, find, inline_at, outline, paragraph_styles, properties, section_at, style_list,
+    styles_of, symbols,
 };
 use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
 
@@ -472,6 +473,41 @@ fn component(app: State<App>, id: u32, op: ComponentOp) -> Result<Snapshot, Stri
     Ok(next)
 }
 
+/// The link, badge or indicator at `at`, for the inspector.
+#[derive(Serialize)]
+struct InlineState {
+    from: usize,
+    item: Inline,
+}
+
+#[tauri::command]
+fn inline_state(app: State<App>, id: u32, at: usize) -> Result<Option<InlineState>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    let found = inline_at(tab.document.text(), at);
+    Ok(found.map(|(from, _, item)| InlineState { from, item }))
+}
+
+#[tauri::command]
+fn inline(app: State<App>, id: u32, op: InlineOp) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let (from, to) = tab
+        .document
+        .inline(&op)
+        .map_err(|_| "That cannot go or be changed here.".to_owned())?;
+    let mut next = snapshot(&workspace, Some(to));
+    if let Some(document) = &mut next.document {
+        document.anchor = (from != to).then_some(from);
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+async fn symbol_list(emoji: bool) -> Vec<Named> {
+    symbols(emoji)
+}
+
 #[tauri::command]
 fn style(
     app: State<App>,
@@ -673,6 +709,7 @@ struct PageUpdate {
     section: usize,
     pictures: Vec<PlacedPicture>,
     shapes: Vec<PlacedShape>,
+    marks: Vec<PlacedMark>,
 }
 
 /// Asks for a picture, copies it beside the document and inserts it.
@@ -752,6 +789,7 @@ async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rend
         section: page.section,
         pictures: page.pictures,
         shapes: page.shapes,
+        marks: page.marks,
     };
     Ok(Rendered {
         pages: pages.map(|p| p.into_iter().map(update).collect()),
@@ -884,6 +922,9 @@ fn main() {
             picture,
             insert_picture,
             component,
+            inline,
+            inline_state,
+            symbol_list,
             component_state,
             header,
             set_page_setup,

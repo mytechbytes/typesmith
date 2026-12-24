@@ -150,12 +150,49 @@ export interface PlacedShape {
   shape: Component;
 }
 
+export interface Inline {
+  kind: "link" | "badge" | "checkbox" | "radio" | "progress" | "status" | "rating";
+  url: string | null;
+  colour: string | null;
+  width: string | null;
+  checked: boolean;
+  value: number;
+  max: number;
+}
+
+/** The link, badge or indicator at the caret, and where its source starts. */
+export interface InlineState {
+  from: number;
+  item: Inline;
+}
+
+export type InlineOp =
+  | { op: "insert"; from: number; to: number; name: Inline["kind"]; url: string | null; text: string | null }
+  | { op: "change"; at: number; item: Inline }
+  | { op: "remove"; at: number; keep: boolean };
+
+export interface PlacedMark {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  from: number;
+  to: number;
+  mark: Inline;
+}
+
+export interface Named {
+  name: string;
+  value: string;
+}
+
 /** Something on a page that is selected as a whole. */
-export type Placed = PlacedPicture | PlacedShape;
+export type Placed = PlacedPicture | PlacedShape | PlacedMark;
 
 export interface Page {
   pictures: PlacedPicture[];
   shapes: PlacedShape[];
+  marks: PlacedMark[];
   width: number;
   height: number;
   hash: string;

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
@@ -11,6 +11,7 @@ import { StyleControls } from "./StyleControls";
 import { PageSetupDialog } from "./PageSetupDialog";
 import { HeaderBar } from "./HeaderBar";
 import { Inspector } from "./Inspector";
+import { LinkDialog, SymbolPicker } from "./Pickers";
 import { PictureBar } from "./PictureBar";
 import { dragged, reshaped, resized, withPictures } from "./pictures";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
@@ -355,7 +356,7 @@ export function App() {
     anchor === null
       ? undefined
       : pages
-          .flatMap((p): Placed[] => [...p.pictures, ...p.shapes])
+          .flatMap((p): Placed[] => [...p.pictures, ...p.shapes, ...p.marks])
           .find((p) => p.from === Math.min(anchor, cursor) && p.to === Math.max(anchor, cursor));
   const chosen = useRef(picture);
   chosen.current = picture;
@@ -394,6 +395,29 @@ export function App() {
     },
     [onDocument],
   );
+
+  /** The link, badge or indicator at the caret. */
+  const [inline, setInline] = useState<InlineState | null>(null);
+  const [picker, setPicker] = useState<"link" | "symbol" | "emoji" | null>(null);
+
+  const insertInline = useCallback(
+    (name: Inline["kind"], url: string | null = null, text: string | null = null) => {
+      if (current.current.view !== "design") return setNotice("This can be inserted in Design view.");
+      const at = open.current ? cursors.current.get(open.current.id) : undefined;
+      if (at === undefined) return;
+      const other = selection.current ?? at;
+      // Only a link or badge takes the selected text; the rest go after it.
+      const to = Math.max(at, other);
+      const from = name === "link" || name === "badge" ? Math.min(at, other) : to;
+      onDocument("inline", { op: { op: "insert", from, to, name, url, text } });
+    },
+    [onDocument],
+  );
+
+  const pickerFor = useCallback((name: "link" | "symbol" | "emoji") => {
+    if (current.current.view !== "design") return setNotice("This can be inserted in Design view.");
+    setPicker(name);
+  }, []);
 
   /** The latest layout, for callbacks that outlive a render. */
   const layouts = useRef(laid);
@@ -485,6 +509,15 @@ export function App() {
         circle: () => insertComponent("circle"),
         ellipse: () => insertComponent("ellipse"),
         lineShape: () => insertComponent("line"),
+        badge: () => insertInline("badge"),
+        checkbox: () => insertInline("checkbox"),
+        radio: () => insertInline("radio"),
+        progress: () => insertInline("progress"),
+        status: () => insertInline("status"),
+        rating: () => insertInline("rating"),
+        link: () => pickerFor("link"),
+        symbol: () => pickerFor("symbol"),
+        emoji: () => pickerFor("emoji"),
         pageSetup: () => void showPageSetup(),
         columns: () => void showPageSetup(),
         breaks: () => {
@@ -573,7 +606,7 @@ export function App() {
       } else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, edit, enter, number, insertPicture, insertComponent, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
+    [call, onDocument, edit, enter, number, insertPicture, insertComponent, insertInline, pickerFor, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
   );
 
   useEffect(() => {
@@ -630,6 +663,15 @@ export function App() {
   }, [id, document?.text, cursor, view]);
 
   useEffect(() => {
+    if (!document || view !== "design") return setInline(null);
+    let latest = true;
+    void invoke<InlineState | null>("inline_state", { id, at: cursor }).then((found) => latest && setInline(found));
+    return () => {
+      latest = false;
+    };
+  }, [id, document?.text, cursor, view]);
+
+  useEffect(() => {
     if (!document) return setStyleList([]);
     let latest = true;
     void invoke<StyleInfo[]>("styles", { id }).then((found) => latest && setStyleList(found));
@@ -673,6 +715,9 @@ export function App() {
         restyle={restyle}
         fonts={fonts}
         component={component}
+        inline={inline}
+        restyleInline={(item) => inline && onDocument("inline", { op: { op: "change", at: inline.from, item } })}
+        removeInline={(keep) => inline && onDocument("inline", { op: { op: "remove", at: inline.from, keep } })}
         reshape={(next) => component && onDocument("component", { op: { op: "change", at: component.from, component: next } })}
         remove={(keep) => component && onDocument("component", { op: { op: "remove", at: component.from, keep } })}
         disabled={!document || view !== "design" || failed > 0}
@@ -741,6 +786,24 @@ export function App() {
           <Plus size={14} />
         </button>
       </div>
+
+      {picker === "link" && document && (
+        <LinkDialog
+          selected={anchor !== null && anchor !== cursor}
+          insert={(url, text) => insertInline("link", url, text)}
+          close={() => setPicker(null)}
+        />
+      )}
+      {(picker === "symbol" || picker === "emoji") && document && (
+        <SymbolPicker
+          emoji={picker === "emoji"}
+          load={() => invoke("symbol_list", { emoji: picker === "emoji" })}
+          pick={(value) =>
+            edit((at, range) => (range ? { kind: "replace", ...range, text: value } : { kind: "insert", at, text: value }))
+          }
+          close={() => setPicker(null)}
+        />
+      )}
 
       {setup && document && (
         <PageSetupDialog
@@ -847,6 +910,7 @@ export function App() {
               if ("shape" in picture) {
                 return void changeShape(picture.from, reshaped(picture.shape, picture.width, picture.height, dx, dy, max));
               }
+              if (!("picture" in picture)) return;
               changePicture({
                 op: "change",
                 at: picture.from,
