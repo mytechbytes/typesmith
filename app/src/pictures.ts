@@ -1,32 +1,56 @@
-import type { Page, Picture, PlacedPicture } from "./api";
+import type { Component, Page, Picture, Placed } from "./api";
 
 /** Points in a centimetre. */
 export const CM = 72 / 2.54;
 
+/** Thin things are still given this much to click on, in points. */
+const REACH = 6;
+
+const placed = (page: Page): Placed[] => [...page.pictures, ...page.shapes];
+
 /**
- * Stands each picture on its page as one character along its lower edge, so
- * that the caret can rest before and after it.
+ * Stands each picture and shape on its page as one character along its lower
+ * edge, so that the caret can rest before and after it.
  */
 export function withPictures(pages: Page[]): Page[] {
   return pages.map((page) =>
-    page.pictures.length
+    placed(page).length
       ? {
           ...page,
           glyphs: [
             ...page.glyphs,
-            ...page.pictures.map((p) => ({ x: p.x, y: p.y + p.height, width: p.width, size: 11, start: p.from, end: p.to })),
+            ...placed(page).map((p) => ({ x: p.x, y: p.y + p.height, width: p.width, size: 11, start: p.from, end: p.to })),
           ],
         }
       : page,
   );
 }
 
-/** A picture can be picked where its character can be edited. */
+/** Something can be picked where its character can be edited. */
 export const selectable = (page: Page) =>
-  page.pictures.filter((p) => page.glyphs.some((g) => g.start === p.from && g.end === p.to));
+  placed(page).filter((p) => page.glyphs.some((g) => g.start === p.from && g.end === p.to));
 
-export const pictureAt = (page: Page, x: number, y: number): PlacedPicture | undefined =>
-  selectable(page).findLast((p) => x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + p.height);
+export const pictureAt = (page: Page, x: number, y: number): Placed | undefined =>
+  selectable(page).findLast((p) => {
+    const dx = Math.max(0, REACH - p.width) / 2;
+    const dy = Math.max(0, REACH - p.height) / 2;
+    return x >= p.x - dx && x <= p.x + p.width + dx && y >= p.y - dy && y <= p.y + p.height + dy;
+  });
+
+/**
+ * The size a shape is dragged to, from its laid size in points. Lengths follow
+ * the pointer; squares and circles keep their sides equal, lines their angle.
+ */
+export function reshaped(shape: Component, width: number, height: number, dx: number, dy: number, max: number): Component {
+  if (shape.kind === "line") {
+    const angle = (parseFloat(shape.angle ?? "0") * Math.PI) / 180;
+    const length = Math.hypot(width, height);
+    return { ...shape, width: centimetres(dragged(length, dx * Math.cos(angle) + dy * Math.sin(angle), max)) };
+  }
+  const next = centimetres(dragged(width, dx, max));
+  if (shape.kind === "square" || shape.kind === "circle") return { ...shape, width: next };
+  return { ...shape, width: next, height: centimetres(dragged(height, dy, max)) };
+}
 
 /** The width a corner drag gives, within the page. Lengths are in points. */
 export function dragged(width: number, dx: number, max: number): number {

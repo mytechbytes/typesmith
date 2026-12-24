@@ -110,7 +110,7 @@ export interface PlacedPicture {
 export type PictureOp = { op: "change"; at: number; picture: Picture } | { op: "remove"; at: number };
 
 export interface Component {
-  kind: "box" | "columns" | "divider" | "spacer";
+  kind: "box" | "columns" | "divider" | "spacer" | "rectangle" | "square" | "circle" | "ellipse" | "line";
   width: string | null;
   height: string | null;
   inset: string | null;
@@ -122,6 +122,9 @@ export interface Component {
   above: string | null;
   below: string | null;
   gutter: string | null;
+  angle: string | null;
+  align: string | null;
+  inline: boolean;
   widths: string[];
 }
 
@@ -136,8 +139,23 @@ export type ComponentOp =
   | { op: "change"; at: number; component: Component }
   | { op: "remove"; at: number; keep: boolean };
 
+/** A shape or divider on a page. */
+export interface PlacedShape {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  from: number;
+  to: number;
+  shape: Component;
+}
+
+/** Something on a page that is selected as a whole. */
+export type Placed = PlacedPicture | PlacedShape;
+
 export interface Page {
   pictures: PlacedPicture[];
+  shapes: PlacedShape[];
   width: number;
   height: number;
   hash: string;

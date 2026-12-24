@@ -210,3 +210,30 @@ Each is one call (`block`, `grid`, `line`, `v`). One written differently by hand
 - A column or container emptied of text has nothing to click on until text is typed there.
 - Named styles cannot be applied inside a component, and pages cannot be broken there.
 - A component at the very start of a document can only be typed above in Source view.
+
+## Slice 4b: shapes
+
+Decisions: a shape sits on its own line or in a line of text, like a picture; shapes hold no text.
+
+- Rectangle, Square, Circle, Ellipse and Line, on the Insert tab and in the Format menu.
+- Click a shape or divider to select it. Drag a corner of a shape to resize: rectangles and
+  ellipses in both directions, squares and circles evenly, lines along their direction.
+- The bar and the inspector place it in a line or align it, set its size or a line's length and
+  angle, and its border or line, corners and background.
+
+### Checked
+
+- Engine tests that every shape is placed, changed and removed, in a line too, and that a divider
+  can be picked. Tests for resizing.
+- In the app: inserting a rectangle and a circle, resizing the rectangle, selecting it again, the
+  Insert tab buttons and the saved source.
+
+### Not yet checked in the app
+
+- Square, ellipse and line, shapes in a line, the Styles tab, picking a divider and removal.
+
+### Limits
+
+- No rotation, other than a line's angle, and no free placement over the page.
+- A shape with no border and no background is invisible and cannot be clicked.
+- A thin or steep line is selected within its bounding box.

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
@@ -12,7 +12,7 @@ import { PageSetupDialog } from "./PageSetupDialog";
 import { HeaderBar } from "./HeaderBar";
 import { Inspector } from "./Inspector";
 import { PictureBar } from "./PictureBar";
-import { resized, withPictures } from "./pictures";
+import { dragged, reshaped, resized, withPictures } from "./pictures";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
 import { caretAt, hit } from "./caret";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
@@ -297,8 +297,13 @@ export function App() {
     (op: ParagraphOp) => {
       if (current.current.view !== "design") return setNotice("Paragraph settings work in Design view.");
       const found = chosen.current;
-      if (found && !found.picture.inline && op.op === "set" && op.style === "align" && op.value !== "justify") {
-        return void onDocument("picture", { op: { op: "change", at: found.from, picture: { ...found.picture, align: op.value } } });
+      if (found && op.op === "set" && op.style === "align" && op.value !== "justify") {
+        if ("picture" in found && !found.picture.inline) {
+          return void onDocument("picture", { op: { op: "change", at: found.from, picture: { ...found.picture, align: op.value } } });
+        }
+        if ("shape" in found && found.shape.kind !== "divider" && !found.shape.inline) {
+          return void changeShape(found.from, { ...found.shape, align: op.value });
+        }
       }
       // Read when the command runs, so that earlier typing is included.
       run(async () => {
@@ -350,10 +355,15 @@ export function App() {
     anchor === null
       ? undefined
       : pages
-          .flatMap((p) => p.pictures)
+          .flatMap((p): Placed[] => [...p.pictures, ...p.shapes])
           .find((p) => p.from === Math.min(anchor, cursor) && p.to === Math.max(anchor, cursor));
   const chosen = useRef(picture);
   chosen.current = picture;
+
+  const changeShape = useCallback(
+    (at: number, next: Component) => onDocument("component", { op: { op: "change", at, component: next } }),
+    [onDocument],
+  );
 
   const changePicture = useCallback(
     (op: PictureOp) => onDocument("picture", { op }),
@@ -470,6 +480,11 @@ export function App() {
         columnsBlock: () => insertComponent("columns"),
         divider: () => insertComponent("divider"),
         spacer: () => insertComponent("spacer"),
+        rectangle: () => insertComponent("rectangle"),
+        square: () => insertComponent("square"),
+        circle: () => insertComponent("circle"),
+        ellipse: () => insertComponent("ellipse"),
+        lineShape: () => insertComponent("line"),
         pageSetup: () => void showPageSetup(),
         columns: () => void showPageSetup(),
         breaks: () => {
@@ -648,7 +663,7 @@ export function App() {
     diagnostics: <Diagnostics found={diagnostics} go={goToProblem} />,
     properties: (
       <Inspector
-        picture={picture}
+        picture={picture && "picture" in picture ? picture : undefined}
         change={(next) => picture && changePicture({ op: "change", at: picture.from, picture: next })}
         paragraph={paragraph}
         arrange={arrange}
@@ -738,11 +753,28 @@ export function App() {
         />
       )}
 
-      {picture && view === "design" && (
+      {picture && view === "design" && "picture" in picture && (
         <PictureBar
-          picture={picture.picture}
-          change={(next) => changePicture({ op: "change", at: picture.from, picture: next })}
+          title="Picture"
+          inline={picture.picture.inline}
+          align={picture.picture.align}
+          size={picture.picture.width ?? "Natural size"}
+          reset={
+            picture.picture.width === null && picture.picture.height === null
+              ? null
+              : () => changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, width: null, height: null } })
+          }
+          place={(patch) => changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, ...patch } })}
           remove={() => changePicture({ op: "remove", at: picture.from })}
+        />
+      )}
+      {picture && view === "design" && "shape" in picture && picture.shape.kind !== "divider" && (
+        <PictureBar
+          title="Shape"
+          inline={picture.shape.inline}
+          align={picture.shape.align}
+          place={(patch) => changeShape(picture.from, { ...picture.shape, ...patch })}
+          remove={() => onDocument("component", { op: { op: "remove", at: picture.from, keep: false } })}
         />
       )}
 
@@ -810,14 +842,17 @@ export function App() {
             doubleClick={doubleClick}
             leave={region ? () => leave() : null}
             picture={picture}
-            resize={(width) =>
-              picture &&
+            resize={(dx, dy, max) => {
+              if (!picture) return;
+              if ("shape" in picture) {
+                return void changeShape(picture.from, reshaped(picture.shape, picture.width, picture.height, dx, dy, max));
+              }
               changePicture({
                 op: "change",
                 at: picture.from,
-                picture: resized(picture.picture, picture.width, picture.height, width),
-              })
-            }
+                picture: resized(picture.picture, picture.width, picture.height, dragged(picture.width, dx, max)),
+              });
+            }}
           />
         ) : (
           <SourceView

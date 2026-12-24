@@ -7,7 +7,12 @@ interface Props {
   remove: (keep: boolean) => void;
 }
 
-const names = { box: "Container", columns: "Columns", divider: "Divider", spacer: "Spacer" };
+const names = {
+  box: "Container", columns: "Columns", divider: "Divider", spacer: "Spacer", rectangle: "Rectangle",
+  square: "Square", circle: "Circle", ellipse: "Ellipse", line: "Line",
+};
+
+export const isShape = (kind: Component["kind"]) => ["rectangle", "square", "circle", "ellipse", "line"].includes(kind);
 
 /** Column widths as shares, written `1, 2, 1`. */
 const shares = (widths: string[]) => widths.map((w) => w.replace("fr", "")).join(", ");
@@ -39,6 +44,40 @@ export function ComponentDesign({ component, change, remove }: Props) {
           {measure(component, change, "below", "Space after")}
         </>
       )}
+      {isShape(kind) && (
+        <>
+          <Size
+            label={kind === "line" ? "Length" : "Width"}
+            value={component.width}
+            shown={113}
+            set={(v) => set({ width: v ?? "4cm" })}
+          />
+          {(kind === "rectangle" || kind === "ellipse") && (
+            <Size label="Height" value={component.height} shown={57} set={(height) => set({ height })} />
+          )}
+          {kind === "line" && (
+            <Field
+              label="Angle"
+              type="number"
+              unit="°"
+              value={parseFloat(component.angle ?? "0").toString()}
+              commit={(v) => set({ angle: `${Number(v) || 0}deg` })}
+            />
+          )}
+          <label>
+            <input type="checkbox" checked={component.inline} onChange={(e) => set({ inline: e.target.checked, align: null })} />
+            In a line of text
+          </label>
+          {!component.inline && (
+            <Choice
+              label="Alignment"
+              value={component.align ?? ""}
+              options={[["", "Not set"], ["left", "Left"], ["center", "Centre"], ["right", "Right"]]}
+              pick={(align) => set({ align: align || null })}
+            />
+          )}
+        </>
+      )}
       {kind === "spacer" && <Size label="Size" value={component.height} shown={12} set={(v) => set({ height: v ?? "12pt" })} />}
       {kind === "columns" && (
         <>
@@ -67,13 +106,16 @@ export function ComponentDesign({ component, change, remove }: Props) {
 
 export function ComponentStyles({ component, change }: Omit<Props, "remove">) {
   const kind = component.kind;
-  if (kind !== "box" && kind !== "divider") return null;
+  if (kind === "columns" || kind === "spacer") return null;
+  const lined = kind === "divider" || kind === "line";
+  const filled = !lined;
+  const rounded = kind === "box" || kind === "rectangle" || kind === "square";
   const set = (patch: Partial<Component>) => change({ ...component, ...patch });
   return (
     <>
       <strong>{names[kind]}</strong>
       <Field
-        label={kind === "box" ? "Border width" : "Thickness"}
+        label={lined ? "Thickness" : "Border width"}
         type="number"
         unit="pt"
         value={points(component.stroke)}
@@ -81,8 +123,8 @@ export function ComponentStyles({ component, change }: Omit<Props, "remove">) {
           set(
             Number(v) > 0
               ? { stroke: `${v}pt` }
-              : // A divider without a line would not be there.
-                kind === "box"
+              : // A line without a thickness would not be there.
+                !lined
                 ? { stroke: null, strokeColor: null, strokeStyle: null }
                 : {},
           )
@@ -102,9 +144,9 @@ export function ComponentStyles({ component, change }: Omit<Props, "remove">) {
           />
         </>
       )}
-      {kind === "box" && (
+      {rounded && measure(component, change, "radius", "Corner radius")}
+      {filled && (
         <>
-          {measure(component, change, "radius", "Corner radius")}
           <label>
             <input type="checkbox" checked={component.fill !== null} onChange={(e) => set({ fill: e.target.checked ? "#eeeeee" : null })} />
             Background

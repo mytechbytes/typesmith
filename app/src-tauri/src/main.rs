@@ -13,9 +13,9 @@ use tauri_plugin_dialog::{
 };
 use typesmith_engine::{
     Block, Component, ComponentOp, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp,
-    Heading, Page, PageSetup, ParagraphOp, PictureOp, PlacedPicture, Properties, Query, Region,
-    Renderer, StyleInfo, StyleOp, Styles, component_at, find, outline, paragraph_styles,
-    properties, section_at, style_list, styles_of,
+    Heading, Page, PageSetup, ParagraphOp, PictureOp, PlacedPicture, PlacedShape, Properties,
+    Query, Region, Renderer, StyleInfo, StyleOp, Styles, component_at, find, outline,
+    paragraph_styles, properties, section_at, style_list, styles_of,
 };
 use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
 
@@ -672,6 +672,7 @@ struct PageUpdate {
     glyphs: Vec<Glyph>,
     section: usize,
     pictures: Vec<PlacedPicture>,
+    shapes: Vec<PlacedShape>,
 }
 
 /// Asks for a picture, copies it beside the document and inserts it.
@@ -750,6 +751,7 @@ async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rend
         glyphs: page.glyphs,
         section: page.section,
         pictures: page.pictures,
+        shapes: page.shapes,
     };
     Ok(Rendered {
         pages: pages.map(|p| p.into_iter().map(update).collect()),

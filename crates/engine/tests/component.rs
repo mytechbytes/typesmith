@@ -145,3 +145,66 @@ fn an_emptied_container_goes_with_backspace_and_removing_can_keep_text() {
         .unwrap();
     assert_eq!(document.text(), "A\n\nLeft\n\nRight\n\nB");
 }
+
+fn shapes(text: &str) -> Vec<(usize, usize, f64, f64)> {
+    let (pages, problems) = Renderer::new().render(text);
+    pages
+        .unwrap_or_else(|| panic!("{problems:?}\n{text}"))
+        .iter()
+        .flat_map(|p| p.shapes.iter().map(|s| (s.from, s.to, s.width, s.height)))
+        .collect()
+}
+
+#[test]
+fn every_shape_is_placed_changed_and_removed() {
+    for name in ["rectangle", "square", "circle", "ellipse", "line"] {
+        let mut document = Document::new("One\n\nTwo".into());
+        let (from, to) = insert(&mut document, 3, name);
+        let placed = shapes(document.text());
+        assert_eq!((placed[0].0, placed[0].1), (from, to), "{name}");
+        assert!(placed[0].2 > 50.0, "{name} {placed:?}");
+
+        let (_, mut shape) = component_at(document.text(), to).unwrap();
+        assert!(shape.kind.is_shape());
+        shape.align = Some("center".into());
+        if name != "line" {
+            (shape.stroke, shape.stroke_color) = (None, None);
+            shape.fill = Some("#00ff00".into());
+        } else {
+            shape.angle = Some("30deg".into());
+        }
+        change(&mut document, from, shape.clone());
+        assert_eq!(shapes(document.text()).len(), 1, "{}", document.text());
+        assert_eq!(
+            component_at(document.text(), at(&document, "\n\nTwo"))
+                .unwrap()
+                .1,
+            shape
+        );
+
+        let end = at(&document, "\n\nTwo");
+        document.apply(&Edit::Backspace { at: end }).unwrap();
+        assert_eq!(document.text(), "One\n\nTwo", "{name}");
+    }
+}
+
+#[test]
+fn a_shape_in_a_line_is_typed_around_and_a_divider_can_be_picked() {
+    let mut document = Document::new("ab".into());
+    let (from, _) = insert(&mut document, 2, "circle");
+    let (_, mut circle) = component_at(document.text(), shapes(document.text())[0].1).unwrap();
+    circle.inline = true;
+    change(&mut document, from, circle);
+    assert!(document.text().contains("#box(circle("));
+
+    let mut document = Document::new("a#box(square(width: 1cm, stroke: none))b".into());
+    let start = 1;
+    let end = document.text().len() - 1;
+    assert_eq!(component_at(document.text(), end).unwrap().0, start);
+    document.apply(&Edit::Backspace { at: end }).unwrap();
+    assert_eq!(document.text(), "ab");
+
+    let mut document = Document::new(String::new());
+    insert(&mut document, 0, "divider");
+    assert_eq!(shapes(document.text()).len(), 1);
+}

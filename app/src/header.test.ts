@@ -8,7 +8,7 @@ const regions = [
 ];
 const headers = { regions, sections: [] };
 const glyph = (start: number) => ({ x: 70, y: 40, width: 5, size: 11, start, end: start + 1 });
-const page: Page = { width: 595, height: 842, hash: "", svg: null, glyphs: [glyph(10), glyph(50)], pictures: [], section: 0 };
+const page: Page = { width: 595, height: 842, hash: "", svg: null, glyphs: [glyph(10), glyph(50)], pictures: [], shapes: [], section: 0 };
 
 describe("headers", () => {
   it("shows the first page its own header", () => {

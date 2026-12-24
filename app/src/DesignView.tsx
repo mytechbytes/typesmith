@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from "react";
-import type { Edit, Page, PlacedPicture } from "./api";
+import type { Edit, Page, Placed } from "./api";
 import { caretAt, hit, move, pastEnd, type Direction } from "./caret";
 import { fromHtml, toHtml, toText, type Block } from "./clipboard";
 import { dragged, pictureAt, selectable } from "./pictures";
@@ -39,15 +39,15 @@ interface Props {
   doubleClick: (page: number, x: number, y: number) => boolean;
   /** Set while a header or footer is being edited. */
   leave: (() => void) | null;
-  /** The source of the selected picture. */
-  picture: PlacedPicture | undefined;
-  /** The width it was dragged to, in points. */
-  resize: (width: number) => void;
+  /** The selected picture or shape. */
+  picture: Placed | undefined;
+  /** How far a corner of it was dragged, in points, and the page's width. */
+  resize: (dx: number, dy: number, max: number) => void;
 }
 
 export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize }: Props) {
-  /** The width a picture is being dragged to, in points. */
-  const [sizing, setSizing] = useState<number | null>(null);
+  /** How far a corner is being dragged, in points. */
+  const [sizing, setSizing] = useState<{ dx: number; dy: number } | null>(null);
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const dragging = useRef(false);
@@ -239,20 +239,35 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   };
 
   /** Follows a corner drag, and keeps the size where it is let go. */
-  const startResize = (event: MouseEvent, found: PlacedPicture, direction: 1 | -1, max: number) => {
+  const startResize = (event: MouseEvent, corner: string, max: number) => {
     event.preventDefault();
     event.stopPropagation();
-    const start = event.clientX;
-    const width = (e: globalThis.MouseEvent) => dragged(found.width, ((e.clientX - start) * direction) / scale, max);
-    const follow = (e: globalThis.MouseEvent) => setSizing(width(e));
+    const { clientX, clientY } = event;
+    // Dragging away from the middle makes it larger.
+    const moved = (e: globalThis.MouseEvent) => ({
+      dx: ((e.clientX - clientX) * (corner.endsWith("e") ? 1 : -1)) / scale,
+      dy: ((e.clientY - clientY) * (corner.startsWith("s") ? 1 : -1)) / scale,
+    });
+    const follow = (e: globalThis.MouseEvent) => setSizing(moved(e));
     const finish = (e: globalThis.MouseEvent) => {
       window.removeEventListener("mousemove", follow);
       window.removeEventListener("mouseup", finish);
       setSizing(null);
-      if (e.clientX !== start) resize(width(e));
+      const { dx, dy } = moved(e);
+      if (dx || dy) resize(dx, dy, max);
     };
     window.addEventListener("mousemove", follow);
     window.addEventListener("mouseup", finish);
+  };
+
+  /** The frame around the selection, following a drag. */
+  const framed = (found: Placed, max: number) => {
+    if (!sizing) return found;
+    if ("shape" in found && (found.shape.kind === "rectangle" || found.shape.kind === "ellipse")) {
+      return { ...found, width: dragged(found.width, sizing.dx, max), height: dragged(found.height, sizing.dy, max) };
+    }
+    const width = dragged(found.width, sizing.dx, max);
+    return { ...found, width, height: found.width ? (found.height * width) / found.width : found.height };
   };
 
   return (
@@ -275,25 +290,27 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
             selectable(page)
               .filter((p) => p.from === picture.from)
               .map((found) => {
-                const width = sizing ?? found.width;
+                const box = framed(found, page.width);
                 return (
                   <span
                     key={found.from}
                     className="picture-frame"
                     style={{
-                      left: found.x * scale,
-                      top: found.y * scale,
-                      width: width * scale,
-                      height: ((found.height * width) / found.width) * scale,
+                      left: box.x * scale,
+                      top: box.y * scale,
+                      width: box.width * scale,
+                      height: box.height * scale,
                     }}
                   >
-                    {(["nw", "ne", "sw", "se"] as const).map((corner) => (
-                      <span
-                        key={corner}
-                        className={`handle ${corner}`}
-                        onMouseDown={(event) => startResize(event, found, corner.endsWith("e") ? 1 : -1, page.width)}
-                      />
-                    ))}
+                    {/* A divider fills its width; it has a length in the inspector. */}
+                    {!("shape" in found && found.shape.kind === "divider") &&
+                      (["nw", "ne", "sw", "se"] as const).map((corner) => (
+                        <span
+                          key={corner}
+                          className={`handle ${corner}`}
+                          onMouseDown={(event) => startResize(event, corner, page.width)}
+                        />
+                      ))}
                   </span>
                 );
               })}

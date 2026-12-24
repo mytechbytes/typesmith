@@ -1,3 +1,4 @@
+use crate::component::{self, Component};
 use crate::picture::{self, Picture};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -41,6 +42,18 @@ pub struct PlacedPicture {
     pub picture: Picture,
 }
 
+/// A shape or divider on a page, in points, and the source of its expression.
+#[derive(Debug, Serialize)]
+pub struct PlacedShape {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub from: usize,
+    pub to: usize,
+    pub shape: Component,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Page {
     pub width: f64,
@@ -52,6 +65,7 @@ pub struct Page {
     /// Which section the page belongs to, counting from zero.
     pub section: usize,
     pub pictures: Vec<PlacedPicture>,
+    pub shapes: Vec<PlacedShape>,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,6 +160,8 @@ impl Renderer {
     /// Lays out `text`. The pages are `None` when it has errors.
     pub fn render(&mut self, text: &str) -> (Option<Vec<Page>>, Vec<Diagnostic>) {
         let (document, diagnostics) = self.compile(text);
+        let mut drawn = component::all(self.main.text());
+        drawn.retain(|f| f.component.kind.is_drawn());
         let pages = document.map(|document| {
             let options = typst_svg::SvgOptions::default();
             // The pages on which sections after the first start.
@@ -175,6 +191,8 @@ impl Renderer {
                     self.collect(&page.frame, Transform::identity(), &mut glyphs);
                     let mut pictures = Vec::new();
                     self.collect_pictures(&page.frame, Transform::identity(), &mut pictures);
+                    let mut shapes = Vec::new();
+                    self.collect_shapes(&page.frame, Transform::identity(), &drawn, &mut shapes);
                     Page {
                         width: page.frame.width().to_pt(),
                         height: page.frame.height().to_pt(),
@@ -182,6 +200,7 @@ impl Renderer {
                         svg,
                         glyphs,
                         pictures,
+                        shapes,
                         section: starts.iter().filter(|s| **s <= number).count(),
                     }
                 })
@@ -280,6 +299,48 @@ impl Renderer {
                         from: range.start,
                         to: range.end,
                         picture,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_shapes(
+        &self,
+        frame: &Frame,
+        transform: Transform,
+        drawn: &[component::Found],
+        out: &mut Vec<PlacedShape>,
+    ) {
+        for (position, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(position.x, position.y));
+            match item {
+                FrameItem::Group(group) => {
+                    let inner = local.pre_concat(group.transform);
+                    self.collect_shapes(&group.frame, inner, drawn, out)
+                }
+                FrameItem::Shape(shape, span) => {
+                    let Some(node) = self.main.find(*span) else {
+                        continue;
+                    };
+                    let Some(found) = drawn.iter().find(|f| f.range.contains(&node.offset()))
+                    else {
+                        continue;
+                    };
+                    if out.iter().any(|p| p.from == found.range.start) {
+                        continue;
+                    }
+                    let origin = Point::zero().transform(local);
+                    let bounds = shape.geometry.bbox(None);
+                    out.push(PlacedShape {
+                        x: (origin.x + bounds.min.x).to_pt(),
+                        y: (origin.y + bounds.min.y).to_pt(),
+                        width: (bounds.max.x - bounds.min.x).to_pt(),
+                        height: (bounds.max.y - bounds.min.y).to_pt(),
+                        from: found.range.start,
+                        to: found.range.end,
+                        shape: found.component.clone(),
                     });
                 }
                 _ => {}

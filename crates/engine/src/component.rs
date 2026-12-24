@@ -1,4 +1,4 @@
-//! Layout components: containers, columns, dividers and spacers. Each is one
+//! Components: containers, columns, dividers, spacers and shapes. Each is one
 //! call the Studio can read back in full. Text inside a component's brackets is
 //! edited like a document of its own.
 
@@ -21,15 +21,32 @@ pub enum Kind {
     Columns,
     Divider,
     Spacer,
+    Rectangle,
+    Square,
+    Circle,
+    Ellipse,
+    Line,
+}
+
+impl Kind {
+    pub fn is_shape(self) -> bool {
+        use Kind::{Circle, Ellipse, Line, Rectangle, Square};
+        matches!(self, Rectangle | Square | Circle | Ellipse | Line)
+    }
+
+    /// Drawn on the page, so it can be clicked and selected there.
+    pub(crate) fn is_drawn(self) -> bool {
+        self.is_shape() || self == Kind::Divider
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Component {
     pub kind: Kind,
-    /// Of a box, or the length of a divider.
+    /// Of a box or shape, or the length of a divider or line.
     pub width: Option<String>,
-    /// Of a box, or the size of a spacer.
+    /// Of a box, rectangle or ellipse, or the size of a spacer.
     pub height: Option<String>,
     pub inset: Option<String>,
     /// The thickness of the border or divider.
@@ -41,6 +58,12 @@ pub struct Component {
     pub above: Option<String>,
     pub below: Option<String>,
     pub gutter: Option<String>,
+    /// Of a line, such as `45deg`.
+    pub angle: Option<String>,
+    /// `left`, `center` or `right`, for a shape on its own line.
+    pub align: Option<String>,
+    /// A shape that sits inside a line of text.
+    pub inline: bool,
     /// The share of each column, such as `1fr`.
     pub widths: Vec<String>,
     /// The markup inside, one for a box and one for each column.
@@ -51,7 +74,8 @@ pub struct Component {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum ComponentOp {
-    /// `container`, `card`, `columns`, `divider` or `spacer`.
+    /// `container`, `card`, `columns`, `divider`, `spacer`, `rectangle`,
+    /// `square`, `circle`, `ellipse` or `line`.
     Insert { at: usize, name: String },
     /// Changes the settings of the component that starts at `at`.
     Change {
@@ -89,9 +113,42 @@ fn preset(name: &str) -> Option<Component> {
             c.kind = Kind::Spacer;
             c.height = some("12pt");
         }
+        "rectangle" | "ellipse" => {
+            c.kind = if name == "ellipse" {
+                Kind::Ellipse
+            } else {
+                Kind::Rectangle
+            };
+            (c.width, c.height, c.stroke) = (some("4cm"), some("2cm"), some("1pt"));
+        }
+        "square" | "circle" => {
+            c.kind = if name == "circle" {
+                Kind::Circle
+            } else {
+                Kind::Square
+            };
+            (c.width, c.stroke) = (some("2cm"), some("1pt"));
+        }
+        "line" => {
+            c.kind = Kind::Line;
+            (c.width, c.angle, c.stroke) = (some("4cm"), some("0deg"), some("1pt"));
+        }
         _ => return None,
     }
     Some(c)
+}
+
+fn function(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Box => "block",
+        Kind::Columns => "grid",
+        Kind::Divider | Kind::Line => "line",
+        Kind::Spacer => "v",
+        Kind::Rectangle => "rect",
+        Kind::Square => "square",
+        Kind::Circle => "circle",
+        Kind::Ellipse => "ellipse",
+    }
 }
 
 fn stroke(component: &Component) -> Option<String> {
@@ -142,6 +199,32 @@ fn write(c: &Component) -> String {
             format!("#line({})", args.join(", "))
         }
         Kind::Spacer => format!("#v({})", c.height.as_deref().unwrap_or("12pt")),
+        Kind::Line => {
+            named(&mut args, "length", &c.width);
+            named(&mut args, "angle", &c.angle);
+            args.extend(stroke(c));
+            wrap(c, format!("line({})", args.join(", ")))
+        }
+        Kind::Rectangle | Kind::Square | Kind::Circle | Kind::Ellipse => {
+            named(&mut args, "width", &c.width);
+            named(&mut args, "height", &c.height);
+            // Without this a shape with no fill would get a border anyway.
+            args.push(stroke(c).unwrap_or_else(|| "stroke: none".into()));
+            named(&mut args, "radius", &c.radius);
+            if let Some(fill) = &c.fill {
+                args.push(format!("fill: rgb({})", quoted(fill)));
+            }
+            wrap(c, format!("{}({})", function(c.kind), args.join(", ")))
+        }
+    }
+}
+
+/// Places a shape in a line or aligns it.
+fn wrap(c: &Component, call: String) -> String {
+    match (&c.align, c.inline) {
+        (_, true) => format!("#box({call})"),
+        (Some(align), false) => format!("#align({align}, {call})"),
+        (None, false) => format!("#{call}"),
     }
 }
 
@@ -155,16 +238,55 @@ fn share(expr: ast::Expr) -> Option<String> {
     }
 }
 
+fn degrees(expr: ast::Expr) -> Option<String> {
+    let ast::Expr::Numeric(value) = expr else {
+        return None;
+    };
+    match value.get() {
+        (number, ast::Unit::Deg) => Some(format!("{number}deg")),
+        _ => None,
+    }
+}
+
 fn read(call: ast::FuncCall) -> Option<Component> {
     let ast::Expr::Ident(name) = call.callee() else {
         return None;
     };
+    let mut items = call.args().items();
+    // A shape in a line or aligned.
+    let wrapped = match name.as_str() {
+        "box" => match (items.next()?, items.next()) {
+            (ast::Arg::Pos(ast::Expr::FuncCall(inner)), None) => Some((inner, None, true)),
+            _ => return None,
+        },
+        "align" => match (items.next()?, items.next()?, items.next()) {
+            (
+                ast::Arg::Pos(ast::Expr::Ident(align)),
+                ast::Arg::Pos(ast::Expr::FuncCall(inner)),
+                None,
+            ) => Some((inner, Some(align.as_str().to_owned()), false)),
+            _ => return None,
+        },
+        _ => None,
+    };
+    if let Some((inner, align, inline)) = wrapped {
+        let mut c = read(inner)?;
+        if !c.kind.is_shape() || c.inline || c.align.is_some() {
+            return None;
+        }
+        (c.align, c.inline) = (align, inline);
+        return Some(c);
+    }
     let mut c = Component {
         kind: match name.as_str() {
             "block" => Kind::Box,
             "grid" => Kind::Columns,
             "line" => Kind::Divider,
             "v" => Kind::Spacer,
+            "rect" => Kind::Rectangle,
+            "square" => Kind::Square,
+            "circle" => Kind::Circle,
+            "ellipse" => Kind::Ellipse,
             _ => return None,
         },
         ..Component::default()
@@ -178,17 +300,29 @@ fn read(call: ast::FuncCall) -> Option<Component> {
             ast::Arg::Pos(value) if c.kind == Kind::Spacer => c.height = Some(length(value)?),
             ast::Arg::Named(n) => {
                 let value = n.expr();
+                use Kind::{Circle, Ellipse, Rectangle, Square};
                 match (c.kind, n.name().as_str()) {
-                    (Kind::Box, "width") | (Kind::Divider, "length") => {
+                    (Kind::Box | Rectangle | Square | Circle | Ellipse, "width")
+                    | (Kind::Divider | Kind::Line, "length") => {
                         c.width = Some(length(value)?);
                     }
-                    (Kind::Box, "height") => c.height = Some(length(value)?),
+                    (Kind::Box | Rectangle | Ellipse, "height") => c.height = Some(length(value)?),
                     (Kind::Box, "inset") => c.inset = Some(length(value)?),
-                    (Kind::Box, "radius") => c.radius = Some(length(value)?),
-                    (Kind::Box, "fill") => c.fill = Some(colour(value)?),
+                    (Kind::Box | Rectangle | Square, "radius") => c.radius = Some(length(value)?),
+                    (Kind::Box | Rectangle | Square | Circle | Ellipse, "fill") => {
+                        c.fill = Some(colour(value)?);
+                    }
+                    // A line with an angle is a shape; without one, a divider.
+                    (Kind::Divider, "angle") => {
+                        c.angle = Some(degrees(value)?);
+                        c.kind = Kind::Line;
+                    }
+                    (Rectangle | Square | Circle | Ellipse, "stroke")
+                        if matches!(value, ast::Expr::None(_)) => {}
                     (Kind::Box, "above") => c.above = Some(length(value)?),
                     (Kind::Box, "below") => c.below = Some(length(value)?),
-                    (Kind::Box | Kind::Divider, "stroke") => {
+                    (Kind::Box | Kind::Divider | Kind::Line, "stroke")
+                    | (Rectangle | Square | Circle | Ellipse, "stroke") => {
                         (c.stroke, c.stroke_color, c.stroke_style) = read_stroke(value)?;
                     }
                     (Kind::Columns, "gutter") => c.gutter = Some(length(value)?),
@@ -214,6 +348,7 @@ fn read(call: ast::FuncCall) -> Option<Component> {
         Kind::Columns => c.widths.len() > 1 && c.widths.len() == c.bodies.len(),
         Kind::Divider => c.bodies.is_empty() && c.width.is_some(),
         Kind::Spacer => c.bodies.is_empty() && c.height.is_some(),
+        _ => c.bodies.is_empty() && c.width.is_some(),
     };
     complete.then_some(c)
 }
@@ -226,7 +361,7 @@ pub(crate) struct Found {
 }
 
 /// Every component written the Studio's way, outer ones first.
-fn all(text: &str) -> Vec<Found> {
+pub(crate) fn all(text: &str) -> Vec<Found> {
     fn walk(node: &LinkedNode, text: &str, out: &mut Vec<Found>) {
         if let Some(call) = node.get().cast::<ast::FuncCall>()
             && let Some(component) = read(call)
@@ -245,6 +380,10 @@ fn all(text: &str) -> Vec<Found> {
                 component,
                 contents,
             });
+            // The call inside an aligned or boxed shape is the same shape.
+            if out.last().is_some_and(|f| f.component.kind.is_shape()) {
+                return;
+            }
         }
         for child in node.children() {
             walk(&child, text, out);
@@ -252,10 +391,19 @@ fn all(text: &str) -> Vec<Found> {
     }
     let mut out = Vec::new();
     // Most documents have none, and this runs on every keystroke.
-    if ["#block(width", "#grid(columns", "#line(length", "#v("]
-        .iter()
-        .any(|start| text.contains(start))
-    {
+    let starts = [
+        "#block(width",
+        "#grid(columns",
+        "#line(length",
+        "#v(",
+        "#rect(",
+        "#square(",
+        "#circle(",
+        "#ellipse(",
+        "#align(",
+        "#box(",
+    ];
+    if starts.iter().any(|start| text.contains(start)) {
         let source = Source::detached(text);
         walk(&LinkedNode::new(source.root()), text, &mut out);
     }
@@ -286,9 +434,14 @@ pub fn component_at(text: &str, at: usize) -> Option<(usize, Component)> {
 /// The divider or spacer with only blank space between it and `at`.
 fn before(text: &str, at: usize) -> Option<Found> {
     let end = text.get(..at)?.trim_end().len();
-    all(text)
-        .into_iter()
-        .find(|f| f.contents.is_empty() && f.range.end == end)
+    all(text).into_iter().find(|f| {
+        let touches = if f.component.inline {
+            f.range.end == at || f.range.end + 1 == at && text[f.range.end..].starts_with(';')
+        } else {
+            f.range.end == end
+        };
+        f.contents.is_empty() && touches
+    })
 }
 
 fn valid(c: &Component) -> bool {
@@ -310,6 +463,14 @@ fn valid(c: &Component) -> bool {
         && c.stroke_style
             .as_deref()
             .is_none_or(|s| ["dashed", "dotted"].contains(&s))
+        && c.angle.as_deref().is_none_or(|a| {
+            a.strip_suffix("deg")
+                .and_then(|n| n.parse::<f64>().ok())
+                .is_some_and(|n| (-360.0..=360.0).contains(&n))
+        })
+        && c.align
+            .as_deref()
+            .is_none_or(|a| ["left", "center", "right"].contains(&a))
         && c.widths
             .iter()
             .all(|w| measure(&Some(w.clone()), &["fr"], false))
@@ -354,8 +515,10 @@ impl Document {
                     start += gap.len();
                 }
                 written.push_str(&gap);
+                let drawn = component.kind.is_shape();
                 let selected = match placeholder {
                     Some((offset, length)) => (start + offset, start + offset + length),
+                    None if drawn => (start, start + write(&component).len()),
                     None => {
                         let end = before + written.len();
                         (end, end)
@@ -391,17 +554,39 @@ impl Document {
                             .push(format!("Column {}", next.bodies.len() + 1));
                     }
                 }
-                let written = write(&next);
+                if next.inline {
+                    next.align = None;
+                }
+                let mut written = write(&next);
                 let start = found.range.start;
                 let end = start + written.len();
+                // What follows must not be read as part of the expression.
+                let joins = |c: char| c.is_alphanumeric() || "_-.([".contains(c);
+                if next.inline && self.text()[found.range.end..].starts_with(joins) {
+                    written.push(';');
+                }
                 self.splice(found.range, written, *at, end)?;
-                Ok((end, end))
+                // Something drawn on the page stays selected.
+                Ok(if next.kind.is_drawn() {
+                    (start, end)
+                } else {
+                    (end, end)
+                })
             }
             ComponentOp::Remove { at, keep } => {
                 let found = all(self.text())
                     .into_iter()
                     .find(|f| f.range.start == *at)
                     .ok_or(EditError::Protected)?;
+                if found.component.inline {
+                    let mut range = found.range;
+                    if self.text()[range.end..].starts_with(';') {
+                        range.end += 1;
+                    }
+                    let start = range.start;
+                    self.splice(range, String::new(), start, start)?;
+                    return Ok((start, start));
+                }
                 let gap = eol.repeat(2);
                 let mut kept = String::new();
                 if *keep {

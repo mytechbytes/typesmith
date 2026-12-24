@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Page } from "./api";
 import {
-  centimetres, dragged, escapeMarkup, inUnit, isPlain, pictureAt, plainText, resized, splitLength, withPictures,
+  centimetres, dragged, escapeMarkup, inUnit, isPlain, pictureAt, plainText, reshaped, resized, splitLength, withPictures,
 } from "./pictures";
 
 const picture = {
@@ -15,6 +15,7 @@ const page: Page = {
   svg: null,
   glyphs: [],
   section: 0,
+  shapes: [],
   pictures: [{ x: 70, y: 80, width: 100, height: 50, from: 4, to: 20, picture }],
 };
 
@@ -55,5 +56,22 @@ describe("picture settings", () => {
     expect(isPlain(escapeMarkup(typed))).toBe(true);
     expect(plainText(escapeMarkup(typed))).toBe(typed);
     expect(isPlain("A *bold* one")).toBe(false);
+  });
+});
+
+describe("shapes", () => {
+  const shape = {
+    kind: "rectangle" as const, width: "4cm", height: "2cm", inset: null, stroke: "1pt", strokeColor: null,
+    strokeStyle: null, radius: null, fill: null, above: null, below: null, gutter: null, angle: null,
+    align: null, inline: false, widths: [],
+  };
+
+  it("resizes each side on its own, but not for a square", () => {
+    expect(reshaped(shape, 100, 50, 10, -100, 450)).toMatchObject({ width: "3.88cm", height: "0.5cm" });
+    expect(reshaped({ ...shape, kind: "square" }, 100, 100, 10, 90, 450)).toMatchObject({ width: "3.88cm", height: "2cm" });
+  });
+
+  it("lengthens a line along its direction", () => {
+    expect(reshaped({ ...shape, kind: "line", angle: "90deg" }, 0, 100, 0, 10, 450).width).toBe("3.88cm");
   });
 });

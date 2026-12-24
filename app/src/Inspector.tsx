@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { Component, ComponentState, FontFamily, FormatOp, ParagraphOp, Picture, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
 import { ParagraphLayout } from "./ParagraphControls";
-import { ComponentDesign, ComponentStyles } from "./ComponentSettings";
+import { ComponentDesign, ComponentStyles, isShape } from "./ComponentSettings";
 import { Choice, Colour, Field, points, Size, written } from "./fields";
 import { escapeMarkup, isPlain, plainText } from "./pictures";
 
@@ -162,10 +162,10 @@ export function Inspector(props: Props) {
         <ComponentDesign component={component.component} change={reshape} remove={remove} />
       )}
       {!picture && component && tab === "styles" && <ComponentStyles component={component.component} change={reshape} />}
-      <strong>{picture ? "Picture" : "Text"}</strong>
+      {!(component && isShape(component.component.kind)) && <strong>{picture ? "Picture" : "Text"}</strong>}
       {tab === "design" && picture && <PictureDesign found={picture} change={change} />}
       {tab === "styles" && picture && <PictureStyles picture={picture.picture} change={change} />}
-      {tab === "design" && !picture && (
+      {tab === "design" && !picture && !(component && isShape(component.component.kind)) && (
         <>
           <Choice
             label="Alignment"
@@ -179,7 +179,7 @@ export function Inspector(props: Props) {
           {props.document}
         </>
       )}
-      {tab === "styles" && !picture && <TextStyles {...props} />}
+      {tab === "styles" && !picture && !(component && isShape(component.component.kind)) && <TextStyles {...props} />}
     </div>
   );
 }
