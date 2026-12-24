@@ -90,3 +90,61 @@ fn the_two_templates_download_once_and_then_lay_out() {
         assert!(packages.missing(&text, None).is_empty());
     }
 }
+
+#[test]
+fn a_template_becomes_a_new_folder_named_after_the_document() {
+    let cache = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    package(cache.path(), "starter", "#let title(t) = [= #t]\n");
+    let base = cache.path().join("preview/starter/1.0.0");
+    let mut manifest = std::fs::read_to_string(base.join("typst.toml")).unwrap();
+    manifest.push_str("\n[template]\npath = \"template\"\nentrypoint = \"main.typ\"\n");
+    std::fs::write(base.join("typst.toml"), manifest).unwrap();
+    std::fs::create_dir_all(base.join("template/assets")).unwrap();
+    let text = "#import \"@preview/starter:1.0.0\": title\n#title[Hi]\n";
+    std::fs::write(base.join("template/main.typ"), text).unwrap();
+    std::fs::write(base.join("template/assets/logo.svg"), "<svg/>").unwrap();
+
+    let packages = Packages::new(None, Some(cache.path().to_owned()));
+    let destination = folder.path().join("March report");
+    let document = packages
+        .create("@preview/starter:1.0.0", &destination)
+        .unwrap();
+    assert_eq!(document, destination.join("March report.typ"));
+    assert!(destination.join("assets/logo.svg").is_file());
+    assert!(!destination.join("main.typ").exists());
+    // Nothing already there is touched.
+    assert!(
+        packages
+            .create("@preview/starter:1.0.0", &destination)
+            .is_err()
+    );
+    package(cache.path(), "library", "");
+    let other = folder.path().join("other");
+    assert!(packages.create("@preview/library:1.0.0", &other).is_err());
+    assert!(!other.exists());
+}
+
+/// Uses the network, as above.
+#[test]
+#[ignore]
+fn the_two_templates_make_documents_that_lay_out() {
+    let cache = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let packages = Packages::new(None, Some(cache.path().to_owned()));
+    for name in ["invoice-pro:0.6.0", "basic-report:0.5.0"] {
+        let destination = folder.path().join(name.split(':').next().unwrap());
+        let document = packages
+            .create(&format!("@preview/{name}"), &destination)
+            .unwrap();
+        let text = std::fs::read_to_string(&document).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.set_packages(packages.clone());
+        renderer.set_root(Some(destination));
+        let (pages, problems) = renderer.render(&text);
+        assert!(pages.is_some(), "{problems:?}");
+    }
+    let listed = typesmith_engine::templates().unwrap();
+    println!("{} templates", listed.len());
+    assert!(listed.iter().any(|t| t.name == "invoice-pro"));
+}

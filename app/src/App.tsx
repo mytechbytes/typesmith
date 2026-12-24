@@ -1,4 +1,5 @@
 import { PackageBar } from "./PackageBar";
+import { TemplateDialog } from "./TemplateDialog";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
@@ -399,6 +400,20 @@ export function App() {
     [run],
   );
 
+  /** Rejects with what went wrong, for the dialog to show. */
+  const createFromTemplate = (template: string) =>
+    new Promise<void>((resolve, reject) =>
+      run(async () => {
+        try {
+          const next = await invoke<Snapshot>("new_from_template", { template });
+          resolve();
+          return next;
+        } catch (error) {
+          reject(error);
+        }
+      }),
+    );
+
   const downloadPackages = () => {
     const target = open.current?.id;
     if (!target) return;
@@ -474,6 +489,7 @@ export function App() {
   /** The table the caret is in. */
   const [table, setTable] = useState<TableState | null>(null);
   const [newTable, setNewTable] = useState(false);
+  const [templates, setTemplates] = useState(false);
   const tableState = useRef(table);
   tableState.current = table;
 
@@ -675,7 +691,7 @@ export function App() {
         },
         qrCode: () => insertCode("qr"),
         barcode: () => insertCode("code128"),
-        sampleInvoice: () => call("sample_invoice"),
+        fromTemplate: () => setTemplates(true),
         picture: () => insertPicture(false),
         pictureInline: () => insertPicture(true),
         container: () => insertComponent("container"),
@@ -1071,6 +1087,7 @@ export function App() {
       )}
 
       {newTable && document && <TableDialog insert={insertTable} close={() => setNewTable(false)} />}
+      {templates && <TemplateDialog create={createFromTemplate} close={() => setTemplates(false)} />}
 
       {setup && document && (
         <PageSetupDialog
@@ -1151,7 +1168,7 @@ export function App() {
             <p>
               <button onClick={() => command("new")}>New document</button>{" "}
               <button onClick={() => command("open")}>Open…</button>{" "}
-              <button onClick={() => command("sampleInvoice")}>Sample GST invoice…</button>
+              <button onClick={() => command("fromTemplate")}>New from template…</button>
             </p>
             {snapshot.recent.length > 0 && <h2>Recent</h2>}
             {snapshot.recent.map((path) => (

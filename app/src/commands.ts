@@ -4,7 +4,7 @@ import {
   BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, Omega, Smile, Tag, SquareCheck, CircleDot, Gauge, Dot, Star, SquareDashed, CreditCard, Circle, CircleDashed, Slash, SunMoon, Table, TableOfContents, Undo2, X,
-  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, ReceiptIndianRupee
+  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, LayoutTemplate
 } from "lucide-react";
 
 export interface Command {
@@ -53,7 +53,7 @@ export const commands: Record<string, Command> = {
   table: { label: "Table", icon: Table, help: "Insert a table", needsDocument: doc },
   qrCode: { label: "QR code", icon: QrCode, help: "Insert a QR code; the document is saved first", needsDocument: doc },
   barcode: { label: "Barcode", icon: Barcode, help: "Insert a Code 128 barcode; the document is saved first", needsDocument: doc },
-  sampleInvoice: { label: "GST invoice", icon: ReceiptIndianRupee, help: "Make a sample GST invoice with made-up details" },
+  fromTemplate: { label: "From template", icon: LayoutTemplate, help: "Start a new document from a template" },
   picture: { label: "Picture", icon: Image, help: "Insert a picture", needsDocument: doc },
   container: { label: "Container", icon: SquareDashed, help: "A bordered box for text", needsDocument: doc },
   card: { label: "Card", icon: CreditCard, help: "A shaded box with rounded corners", needsDocument: doc },
@@ -95,8 +95,7 @@ export interface Group {
 
 export const ribbon: Record<string, Group[]> = {
   File: [
-    { name: "Document", items: ["new", "open", "save", "saveAs", "saveAll", "close"] },
-    { name: "Samples", items: ["sampleInvoice"] },
+    { name: "Document", items: ["new", "fromTemplate", "open", "save", "saveAs", "saveAll", "close"] },
     { name: "Output", items: ["exportPdf", "print", "publish"] },
     { name: "More", items: ["properties", "templates"] },
   ],

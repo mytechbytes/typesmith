@@ -39,3 +39,31 @@ saved file with the Typst command line tool.
 
 Not yet tried: `invoice-pro` in the app, a failed download, a computer with no
 network and PDF export.
+
+## Part 2
+
+File › From template lists the built-in GST invoice, `invoice-pro` 0.6.0 and
+`basic-report` 0.5.0, which stay at the versions tried here. "Browse all
+templates" downloads the Typst Universe list (about 3 MB) and searches it; each
+result is the newest version this compiler can lay out.
+
+Creating asks for a name and makes a new folder of that name, holding the
+document, named after the folder, and the template's files. An existing folder
+is never written into. A template not yet on the computer is downloaded with
+what it needs. The GST invoice sample is made the same way and replaces its own
+menu entry.
+
+Limits: the list is downloaded again each time the app is started, there are no
+pictures of templates, and other templates than the two named are untried. A
+template that needs its own fonts falls back to others.
+
+### Checked
+
+Automated tests of choosing versions from the list, searching, and making a
+folder from a template, and, on request, creating both named templates from the
+network and reading the live list. In the running app: opening the dialog,
+loading and searching the list, creating `invoice-pro`, typing in an item,
+saving, and compiling the file with the command line tool.
+
+Not yet tried in the app: creating `basic-report`, the GST invoice or a browsed
+template through the dialog, and a failed download.

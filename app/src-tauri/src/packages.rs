@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
-use typesmith_engine::Packages;
+use typesmith_engine::{Packages, Template};
 
-use crate::App;
+use crate::{App, Snapshot, current, data, files, home, snapshot};
 
 fn contents(app: &App, id: u32) -> Result<(String, Option<PathBuf>), String> {
     let workspace = app.workspace.lock().unwrap();
@@ -27,4 +27,49 @@ pub async fn download_packages(handle: AppHandle, id: u32) -> Result<Vec<String>
     tauri::async_runtime::spawn_blocking(move || Packages::default().fetch(&text, root.as_deref()))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The sample that needs no package.
+const SAMPLE: &str = "gst-invoice";
+
+/// Every template on Typst Universe.
+#[tauri::command]
+pub async fn template_list() -> Result<Vec<Template>, String> {
+    tauri::async_runtime::spawn_blocking(typesmith_engine::templates)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Asks for a name, makes a folder of it from the template, and opens the
+/// document in it.
+#[tauri::command]
+pub async fn new_from_template(handle: AppHandle, template: String) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    let name = match template.strip_prefix("@preview/") {
+        Some(package) => package.split(':').next().unwrap_or(package),
+        None => &template,
+    };
+    let mut dialog = files(&handle).set_file_name(name);
+    if let Some(home) = home(&handle) {
+        dialog = dialog.set_directory(home);
+    }
+    let Some(chosen) = dialog.blocking_save_file() else {
+        return Ok(current(&app, None));
+    };
+    let mut folder = chosen.into_path().map_err(|e| e.to_string())?;
+    if folder.extension().is_some_and(|e| e == "typ") {
+        folder.set_extension("");
+    }
+    let document = tauri::async_runtime::spawn_blocking(move || {
+        if template == SAMPLE {
+            data::sample_in(&folder)
+        } else {
+            Packages::default().create(&template, &folder)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut workspace = app.workspace.lock().unwrap();
+    workspace.open(&document).map_err(|e| e.to_string())?;
+    Ok(snapshot(&workspace, Some(0)))
 }

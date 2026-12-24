@@ -1,16 +1,20 @@
 //! Packages from Typst Universe, kept where the Typst command line tool keeps
 //! them. Nothing is downloaded unless it is asked for.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use typst_kit::downloader::SystemDownloader;
+use serde::{Deserialize, Serialize};
+use typst_kit::downloader::{Downloader, SystemDownloader};
 use typst_kit::packages::{FsPackages, SystemPackages, UniversePackages};
-use typst_syntax::package::PackageSpec;
+use typst_syntax::package::{PackageManifest, PackageSpec};
 use typst_syntax::{Source, SyntaxKind, SyntaxNode, ast};
 
 const AGENT: &str = concat!("typesmith/", env!("CARGO_PKG_VERSION"));
+
+/// The compiler this is built on.
+const TYPST: &str = "0.15.1";
 
 /// The only namespace that can be downloaded.
 const PUBLIC: &str = "preview";
@@ -182,10 +186,182 @@ impl Packages {
 
 /// The file a package is imported through.
 fn entry(folder: &Path) -> Option<PathBuf> {
-    let manifest = std::fs::read_to_string(folder.join("typst.toml")).ok()?;
-    let name = manifest.lines().find_map(|line| {
-        let value = line.trim().strip_prefix("entrypoint")?.trim_start();
-        Some(value.strip_prefix('=')?.trim().trim_matches(['"', '\'']))
-    })?;
-    joined(folder, &folder.join("typst.toml"), name)
+    let manifest = manifest(folder)?;
+    joined(
+        folder,
+        &folder.join("typst.toml"),
+        &manifest.package.entrypoint,
+    )
+}
+
+fn manifest(folder: &Path) -> Option<PackageManifest> {
+    toml::from_str(&std::fs::read_to_string(folder.join("typst.toml")).ok()?).ok()
+}
+
+/// A version such as `0.14.0`, to compare.
+fn version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.split('.').map(|p| p.parse().ok());
+    Some((
+        parts.next()??,
+        parts.next().unwrap_or(Some(0))?,
+        parts.next().unwrap_or(Some(0))?,
+    ))
+}
+
+/// A template published on Typst Universe.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Template {
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    pub description: String,
+}
+
+/// The templates of a package index: the newest version of each that this
+/// compiler can lay out.
+pub(crate) fn templates_in(index: &[u8]) -> Result<Vec<Template>, String> {
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+        version: String,
+        #[serde(default)]
+        license: String,
+        #[serde(default)]
+        description: String,
+        compiler: Option<String>,
+        template: Option<serde_json::Value>,
+    }
+    let entries: Vec<Entry> = serde_json::from_slice(index)
+        .map_err(|e| format!("The package list could not be read: {e}"))?;
+    let newest_compiler = version(TYPST);
+    let mut newest = BTreeMap::new();
+    for entry in entries {
+        let Some(number) = version(&entry.version) else {
+            continue;
+        };
+        let needs = entry.compiler.as_deref().and_then(version);
+        if entry.template.is_none() || needs > newest_compiler {
+            continue;
+        }
+        if newest
+            .get(&entry.name)
+            .is_none_or(|(held, _)| *held < number)
+        {
+            let template = Template {
+                name: entry.name.clone(),
+                version: entry.version,
+                license: entry.license,
+                description: entry.description,
+            };
+            newest.insert(entry.name, (number, template));
+        }
+    }
+    Ok(newest.into_values().map(|(_, t)| t).collect())
+}
+
+/// Every template on Typst Universe. Downloads the package list.
+pub fn templates() -> Result<Vec<Template>, String> {
+    let url = "https://packages.typst.org/preview/index.json";
+    let index = SystemDownloader::new(AGENT)
+        .download(&"package index", url)
+        .map_err(|e| format!("Could not download the package list: {e}"))?;
+    templates_in(&index)
+}
+
+/// Copies plain files and folders, never links.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for item in std::fs::read_dir(from)? {
+        let item = item?;
+        let target = to.join(item.file_name());
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            copy(&item.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(item.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives the template's main file the name of its folder, unless another file
+/// refers to it.
+fn renamed(folder: &Path, main: &str) -> PathBuf {
+    let old = folder.join(main);
+    let Some(name) = folder.file_name() else {
+        return old;
+    };
+    let new = folder.join(format!("{}.typ", name.to_string_lossy()));
+    let referred = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|f| f.path() != old)
+        .filter_map(|f| std::fs::read_to_string(f.path()).ok())
+        .any(|text| imports(&text).iter().any(|path| path.ends_with(main)));
+    if referred || new.exists() || std::fs::rename(&old, &new).is_err() {
+        old
+    } else {
+        new
+    }
+}
+
+impl Packages {
+    /// Makes the folder `destination` from a template, downloading it if need
+    /// be. Returns the document to open. The folder must not exist yet.
+    pub fn create(&self, package: &str, destination: &Path) -> Result<PathBuf, String> {
+        let spec = PackageSpec::from_str(package).map_err(|e| e.to_string())?;
+        if destination.exists() {
+            return Err(format!(
+                "{} is already there. Choose another name.",
+                destination.display()
+            ));
+        }
+        self.fetch(&format!("#import \"{package}\"\n"), None)?;
+        let folder = self
+            .find(&spec)
+            .ok_or_else(|| format!("{package} could not be read."))?;
+        let none = || format!("{package} is not a template.");
+        let template = manifest(&folder)
+            .and_then(|m| m.template)
+            .ok_or_else(none)?;
+        let root = folder.join("typst.toml");
+        let source = joined(&folder, &root, &template.path).ok_or_else(none)?;
+        let main = template.entrypoint.to_string();
+        joined(&source, &source.join("typst.toml"), &main)
+            .filter(|f| f.is_file())
+            .ok_or_else(none)?;
+        std::fs::create_dir(destination)
+            .map_err(|e| format!("Could not make {}: {e}", destination.display()))?;
+        if let Err(error) = copy(&source, destination) {
+            // The folder was made just now, so nothing of the user's is in it.
+            let _ = std::fs::remove_dir_all(destination);
+            return Err(format!("Could not copy the template: {error}"));
+        }
+        let document = renamed(destination, &main);
+        if let Ok(text) = std::fs::read_to_string(&document) {
+            // What the template's files import besides; if this fails, the
+            // document says what it is missing when it opens.
+            let _ = self.fetch(&text, Some(destination));
+        }
+        Ok(document)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_holds_the_newest_template_this_compiler_can_lay_out() {
+        let index = br#"[
+            {"name": "a", "version": "0.2.0", "template": {}},
+            {"name": "a", "version": "0.10.0", "template": {}},
+            {"name": "a", "version": "0.11.0", "template": {}, "compiler": "0.99.0"},
+            {"name": "library", "version": "1.0.0"}
+        ]"#;
+        let found = templates_in(index).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].version, "0.10.0");
+    }
 }

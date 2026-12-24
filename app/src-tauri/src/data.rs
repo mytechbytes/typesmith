@@ -311,24 +311,13 @@ pub async fn code(handle: AppHandle, id: u32, mut op: CodeOp) -> Result<Snapshot
     Ok(snapshot(&workspace, Some(to)))
 }
 
-/// Saves a sample invoice and its data where chosen, and opens it.
-#[tauri::command]
-pub async fn sample_invoice(handle: AppHandle) -> Result<Snapshot, String> {
-    let app = handle.state::<App>();
-    let mut dialog = files(&handle)
-        .add_filter("Typst", &["typ"])
-        .set_file_name("gst-invoice.typ");
-    if let Some(home) = home(&handle) {
-        dialog = dialog.set_directory(home);
-    }
-    let Some(file) = dialog.blocking_save_file() else {
-        return Ok(current(&app, None));
-    };
-    let path = file.into_path().map_err(|e| e.to_string())?;
-    write_sample(&path)?;
-    let mut workspace = app.workspace.lock().unwrap();
-    workspace.open(&path).map_err(|e| e.to_string())?;
-    Ok(snapshot(&workspace, Some(0)))
+/// The sample invoice in a new folder of its own.
+pub fn sample_in(folder: &Path) -> Result<PathBuf, String> {
+    let name = folder.file_name().ok_or("Choose a name for the folder.")?;
+    let document = folder.join(format!("{}.typ", name.to_string_lossy()));
+    std::fs::create_dir(folder).map_err(|e| format!("Could not make {}: {e}", folder.display()))?;
+    write_sample(&document)?;
+    Ok(document)
 }
 
 /// Data already there is never written over.

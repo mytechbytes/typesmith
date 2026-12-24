@@ -38,7 +38,7 @@ pub use header::{HeaderOp, Region, regions};
 pub use inline::{Inline, InlineKind, InlineOp, inline_at};
 pub use layout::{Diagnostic, FontFamily, Glyph, Page, Renderer};
 pub use layout::{PlacedCell, PlacedCode, PlacedMark, PlacedPicture, PlacedShape};
-pub use packages::Packages;
+pub use packages::{Packages, Template, templates};
 pub use page::{PageSetup, page_setup};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};
 pub use picture::{Picture, PictureOp, picture_at};

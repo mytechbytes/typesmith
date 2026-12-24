@@ -24,7 +24,7 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &item("new", "New", "CmdOrCtrl+N")?,
             &item("open", "Open…", "CmdOrCtrl+O")?,
-            &item("sampleInvoice", "New Sample GST Invoice…", "")?,
+            &item("fromTemplate", "New from Template…", "")?,
             &line()?,
             &item("save", "Save", "CmdOrCtrl+S")?,
             &item("saveAs", "Save As…", "CmdOrCtrl+Shift+S")?,
