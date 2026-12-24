@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import type { DataField, DataInfo, DataSetup, Parameter, ParamType } from "./api";
 import { lookup, missingValues, parseData, rows, shown } from "./data";
 
+/** A name that only means something within a repeating row. */
+const ROW_NAME = /^(index|(item|group|parent)(\.[\w-]+)*)$/;
+
 interface Props {
   info: DataInfo | null;
   /** The field the caret is on. */
@@ -65,7 +68,13 @@ export function DataPanel({ info, selected, disabled, insert, change, remove, sa
           <p className="empty">
             {isValue
               ? `Shows ${shown(lookup(data, selected.path)) ?? "the default, or nothing: it is not in the data"}`
-              : `Calculated from ${selected.uses.join(", ") || "no data"}`}
+              : selected.uses.length
+                ? `Calculated from ${selected.uses.join(", ")}`
+                : ROW_NAME.test(selected.path)
+                  ? "Read from the repeating row"
+                  : /\b(item|index|group|parent)\b/.test(selected.path)
+                    ? "Calculated from the repeating rows"
+                    : "Calculated from no data"}
           </p>
           <button type="submit" disabled={disabled || !path.trim() || path.trim() === selected.path}>
             Change

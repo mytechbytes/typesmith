@@ -269,6 +269,30 @@ impl Renderer {
         (pages, diagnostics)
     }
 
+    /// The text of each cell or line on the first page outside the header and
+    /// footer of a table, for checking what data came out as.
+    pub fn printed(&mut self, text: &str) -> Vec<String> {
+        fn walk(frame: &Frame, out: &mut Vec<String>) {
+            for (_, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(&group.frame, out),
+                    FrameItem::Text(text) => out.push(text.text.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(page) = self
+            .compile(text)
+            .0
+            .as_ref()
+            .and_then(|d| d.pages().first())
+        {
+            walk(&page.frame, &mut out);
+        }
+        out
+    }
+
     /// The value of the `metadata` that carries `label`, as text.
     pub fn label(&mut self, text: &str, label: &str) -> Option<String> {
         use typst::introspection::Introspector;
@@ -573,7 +597,16 @@ impl Renderer {
                     let left = table().map(|h| h.0.x.to_pt()).fold(x, f64::min);
                     if page { right - left } else { right }
                 });
-            let low = past(cell.row + cell.rows, |h| (h.1.row, h.0.y.to_pt()))
+            // A repeating row is followed by itself, so look down the page.
+            let below = if cell.repeated {
+                table()
+                    .map(|h| h.0.y.to_pt())
+                    .filter(|other| *other > y + 0.5)
+                    .reduce(f64::min)
+            } else {
+                past(cell.row + cell.rows, |h| (h.1.row, h.0.y.to_pt()))
+            };
+            let low = below
                 .filter(|l| *l > y)
                 .or_else(|| border(false))
                 .unwrap_or_else(|| {

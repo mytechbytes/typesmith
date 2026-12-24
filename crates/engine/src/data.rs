@@ -15,6 +15,8 @@ mod formula;
 const BEGIN: &str = "// data:begin";
 const END: &str = "// data:end";
 const RUNTIME: &str = include_str!("data/runtime.typ");
+/// Earlier forms of the functions, still recognised and replaced when needed.
+const EARLIER: [&str; 1] = [include_str!("data/runtime-v1.typ")];
 const FIELD: &str = "#data-field(";
 const FORMULA: &str = "#data-calc(";
 
@@ -89,7 +91,7 @@ pub fn is_date(text: &str) -> bool {
 }
 
 /// The block that reads the data, `None` if a parameter is not valid.
-fn block(setup: &DataSetup, eol: &str) -> Option<String> {
+fn block(setup: &DataSetup, runtime: &str, eol: &str) -> Option<String> {
     let mut parameters = String::new();
     let mut names = Vec::new();
     for p in &setup.parameters {
@@ -111,7 +113,7 @@ fn block(setup: &DataSetup, eol: &str) -> Option<String> {
         format!("#let dc-mark = {}", setup.mark),
         format!("#let dc-params = ({parameters})"),
     ];
-    let runtime = RUNTIME.lines().map(str::to_owned);
+    let runtime = runtime.lines().map(str::to_owned);
     let all: Vec<String> = lines
         .into_iter()
         .chain(runtime)
@@ -132,7 +134,10 @@ fn definition(text: &str) -> Option<(Range<usize>, DataSetup)> {
         "\n"
     };
     // Only the block as written here is changed or relied on.
-    (block(&setup, eol)? == text[start..end]).then_some((start..end, setup))
+    std::iter::once(RUNTIME)
+        .chain(EARLIER)
+        .any(|runtime| block(&setup, runtime, eol).is_some_and(|b| b == text[start..end]))
+        .then_some((start..end, setup))
 }
 
 /// A field or formula in a document.
@@ -251,7 +256,11 @@ pub fn data_fields(text: &str) -> Vec<DataField> {
             && let Some(path) = parse(source)
         {
             let uses = if source.starts_with(FIELD) {
-                vec![path.clone()]
+                // A name within a repeating row is not looked for in the data.
+                Some(path.clone())
+                    .filter(|p| !formula::is_local(p))
+                    .into_iter()
+                    .collect()
             } else {
                 formula::paths(&path)
             };
@@ -336,15 +345,7 @@ impl Document {
                     from
                 };
                 let end = self.put_field(at, path)?;
-                if definition(self.text()).is_some() {
-                    return Ok((end, end));
-                }
-                let setup = DataSetup {
-                    file: file.clone(),
-                    mark: true,
-                    parameters: Vec::new(),
-                };
-                let end = self.put_setup(end, &setup)?;
+                let end = self.ensure_data(end, file)?;
                 Ok((end, end))
             }
             DataOp::Change { at, path } => {
@@ -370,6 +371,16 @@ impl Document {
                 Ok((end, end))
             }
         }
+    }
+
+    /// Adds the functions that read the data, or brings them up to date.
+    pub(crate) fn ensure_data(&mut self, cursor: usize, file: &str) -> Result<usize, EditError> {
+        let setup = data_setup(self.text()).unwrap_or_else(|| DataSetup {
+            file: file.to_owned(),
+            mark: true,
+            parameters: Vec::new(),
+        });
+        self.put_setup(cursor, &setup)
     }
 
     /// Writes a field at `at`, which may be in a header. Returns its end.
@@ -398,7 +409,7 @@ impl Document {
     /// Writes or rewrites the block and returns where `cursor` has moved to.
     fn put_setup(&mut self, cursor: usize, setup: &DataSetup) -> Result<usize, EditError> {
         let eol = self.line_ending();
-        let mut written = block(setup, eol).ok_or(EditError::Protected)?;
+        let mut written = block(setup, RUNTIME, eol).ok_or(EditError::Protected)?;
         let range = match definition(self.text()) {
             Some((range, _)) => range,
             None => {

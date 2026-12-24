@@ -16,7 +16,9 @@ use crate::header;
 use crate::picture::measure;
 
 mod clip;
+mod repeat;
 pub use clip::{ClipCell, TableClip, table_copy};
+pub use repeat::{Group, GroupState, RepeatState};
 
 #[derive(Debug, Clone, PartialEq)]
 struct Cell {
@@ -68,6 +70,8 @@ struct Table {
     /// Fill of the first row, and of every other body row.
     shade: Option<String>,
     band: Option<String>,
+    /// Rows of the body that repeat for each item of a list.
+    repeat: Option<repeat::Repeat>,
 }
 
 pub(crate) struct Found {
@@ -85,6 +89,8 @@ pub(crate) struct Written {
     pub column: usize,
     pub rows: usize,
     pub columns: usize,
+    /// Drawn once for each item, so more than once on a page.
+    pub repeated: bool,
 }
 
 impl Found {
@@ -97,6 +103,11 @@ impl Found {
                 column: c.column,
                 rows: c.rows,
                 columns: c.columns,
+                repeated: self
+                    .table
+                    .repeat
+                    .as_ref()
+                    .is_some_and(|r| r.rows().contains(&c.row)),
             })
         })
     }
@@ -129,6 +140,7 @@ pub struct TableState {
     pub align: Option<String>,
     pub vertical: Option<String>,
     pub padding: Option<String>,
+    pub repeat: Option<RepeatState>,
 }
 
 /// A line along a cell's edge.
@@ -281,6 +293,15 @@ pub enum TableOp {
         at: usize,
         to: usize,
         clip: TableClip,
+    },
+    /// Repeats the row at `at` for each item of `list`, or changes how, or
+    /// with no list stops. `file` is used if the document names no data yet.
+    Rows {
+        at: usize,
+        list: Option<String>,
+        groups: Vec<Group>,
+        empty: String,
+        file: String,
     },
     /// Formats all the text of the cells from `at` to `to`.
     Format {
@@ -478,6 +499,11 @@ impl Table {
     fn fill_function(&self) -> Option<String> {
         let rgb = |c: &str| format!("{{ rgb(\"{c}\") }}");
         let [_, first, end, _] = self.sections();
+        // With repeating rows the body's length is only known when printed.
+        let end = match &self.repeat {
+            Some(repeat) => format!("{} + {}", end - repeat.parts.len(), repeat.count()),
+            None => end.to_string(),
+        };
         let mut branches = Vec::new();
         if let Some(band) = &self.band {
             branches.push(format!(
@@ -634,6 +660,15 @@ impl Table {
 
     fn insert_row(&mut self, new: usize, like: usize) {
         let styles = self.styles_along(Some(like), None);
+        if let Some(repeat) = &mut self.repeat {
+            if new <= repeat.start {
+                repeat.start += 1;
+            } else if new < repeat.rows().end {
+                repeat
+                    .parts
+                    .insert(new - repeat.start, repeat::Part::Broken);
+            }
+        }
         // A row inserted inside the header or footer belongs to it.
         if like < self.header {
             self.header += 1;
@@ -660,6 +695,13 @@ impl Table {
     }
 
     fn delete_row(&mut self, row: usize) {
+        if let Some(repeat) = &mut self.repeat {
+            if row < repeat.start {
+                repeat.start -= 1;
+            } else if repeat.rows().contains(&row) {
+                repeat.parts.remove(row - repeat.start);
+            }
+        }
         if row < self.header {
             self.header -= 1;
         } else if row >= self.height() - self.footer {
@@ -716,11 +758,12 @@ impl Table {
     /// No merged cell may reach from one section into another.
     fn sound(&self) -> bool {
         let sections = self.sections();
-        self.cells.iter().all(|c| {
+        let whole = self.cells.iter().all(|c| {
             sections
                 .windows(2)
                 .any(|s| c.row >= s[0] && c.row + c.rows <= s[1])
-        })
+        });
+        whole && self.repeat_sound()
     }
 
     fn write(&self, eol: &str) -> String {
@@ -774,12 +817,23 @@ impl Table {
                 lines.extend(args.iter().map(|a| format!("    {a},")));
             }
             for row in rows {
-                let cells: Vec<String> = self
-                    .cells
-                    .iter()
-                    .filter(|c| c.row == row)
-                    .map(cell)
-                    .collect();
+                let written = |row: usize| -> Vec<String> {
+                    self.cells
+                        .iter()
+                        .filter(|c| c.row == row)
+                        .map(cell)
+                        .collect()
+                };
+                if let Some(repeat) = &self.repeat
+                    && repeat.rows().contains(&row)
+                {
+                    if row == repeat.start {
+                        let block: Vec<_> = repeat.rows().map(written).collect();
+                        lines.extend(repeat.write(self.width(), &block));
+                    }
+                    continue;
+                }
+                let cells = written(row);
                 // A row covered by cells from above has none of its own.
                 if !cells.is_empty() {
                     lines.push(format!("{indent}{}", cells.join(" ")));
@@ -908,6 +962,9 @@ fn read(node: &LinkedNode, text: &str) -> Option<Table> {
     let mut table = Table::default();
     let (mut header, mut plain, mut footer) = (Vec::new(), Vec::new(), Vec::new());
     let mut heights = Vec::new();
+    // The repeating block, and the plain cells that follow it.
+    let mut block: Option<(repeat::Repeat, Vec<Vec<Cell>>)> = None;
+    let mut after = Vec::new();
     for child in args.children() {
         match child.kind() {
             SyntaxKind::Named => {
@@ -943,7 +1000,13 @@ fn read(node: &LinkedNode, text: &str) -> Option<Table> {
                 if !footer.is_empty() {
                     return None;
                 }
-                plain.push(cell(&child, text)?);
+                match block {
+                    Some(_) => after.push(cell(&child, text)?),
+                    None => plain.push(cell(&child, text)?),
+                }
+            }
+            SyntaxKind::Spread if block.is_none() && footer.is_empty() => {
+                block = Some(repeat::read(&child, text)?);
             }
             SyntaxKind::LeftParen
             | SyntaxKind::RightParen
@@ -956,12 +1019,25 @@ fn read(node: &LinkedNode, text: &str) -> Option<Table> {
     if table.widths.is_empty() {
         table.widths = vec!["auto".to_owned()];
     }
-    if header.is_empty() && plain.is_empty() && footer.is_empty() {
+    if header.is_empty() && plain.is_empty() && footer.is_empty() && block.is_none() {
         return None;
     }
     table.header = place(&mut table, header, 0)?;
     let first = table.header;
-    let body = place(&mut table, plain, first)?;
+    let mut body = place(&mut table, plain, first)?;
+    if let Some((mut repeat, rows)) = block {
+        repeat.start = body;
+        for cells in rows {
+            // Each function is exactly one row.
+            let end = place(&mut table, cells, body)?;
+            if end != body + 1 {
+                return None;
+            }
+            body = end;
+        }
+        table.repeat = Some(repeat);
+        body = place(&mut table, after, body)?;
+    }
     let end = place(&mut table, footer, body)?;
     table.footer = end - body;
     // As in Typst, the last height given repeats.
@@ -1078,6 +1154,7 @@ pub fn table_at(text: &str, at: usize) -> Option<TableState> {
         align: axis(setting(&cell.args, "align"), &HORIZONTAL).map(str::to_owned),
         vertical: axis(setting(&cell.args, "align"), &VERTICAL).map(str::to_owned),
         padding: setting(&cell.args, "inset").map(str::to_owned),
+        repeat: table.repeat.as_ref().map(|r| r.state(cell.row)),
     })
 }
 
@@ -1121,6 +1198,7 @@ impl Document {
             | TableOp::Style { at, .. }
             | TableOp::Borders { at, .. }
             | TableOp::Band { at, .. }
+            | TableOp::Rows { at, .. }
             | TableOp::Format { at, .. }
             | TableOp::Paste { at, .. } => at,
         };
@@ -1217,6 +1295,35 @@ impl Document {
         };
         match op {
             TableOp::Insert { .. } => return Err(EditError::Protected),
+            TableOp::Rows {
+                list,
+                groups,
+                empty,
+                ..
+            } => {
+                // The functions are defined at the top of the document.
+                if header::region_at(self.text(), found.range.start, found.range.start).is_some() {
+                    return Err(EditError::Protected);
+                }
+                match list {
+                    Some(list) => {
+                        let detail = table
+                            .set_repeat(row, list, groups, empty)
+                            .ok_or(EditError::Protected)?;
+                        target = (detail, column.min(table.width() - 1));
+                    }
+                    None => {
+                        let repeat = table.repeat.clone().ok_or(EditError::Protected)?;
+                        let detail = repeat
+                            .parts
+                            .iter()
+                            .position(|p| *p == repeat::Part::Row)
+                            .ok_or(EditError::Protected)?;
+                        table.stop_repeating();
+                        target = (repeat.start.min(repeat.start + detail), column);
+                    }
+                }
+            }
             TableOp::Move { to, .. } => {
                 let cell = &table.cells[index];
                 let next = match to {
@@ -1246,11 +1353,18 @@ impl Document {
                 }
             }
             TableOp::InsertRow { below, .. } => {
-                let new = if *below {
+                let mut new = if *below {
                     row + table.cells[index].rows
                 } else {
                     row
                 };
+                // A plain row goes above or below the repeating rows.
+                if let Some(block) = table.repeat.as_ref().map(|r| r.rows())
+                    && block.start < new
+                    && new < block.end
+                {
+                    new = if *below { block.end } else { block.start };
+                }
                 table.insert_row(new, row);
                 target = (new, column);
             }
@@ -1270,7 +1384,20 @@ impl Document {
                 if table.height() == 1 {
                     return self.delete_table(found.range, at);
                 }
-                table.delete_row(row);
+                // Without the row that repeats there is nothing to head.
+                let repeated = table.repeat.as_ref().is_some_and(|r| {
+                    r.rows().contains(&row) && r.parts[row - r.start] == repeat::Part::Row
+                });
+                if repeated {
+                    let start = table.repeat.as_ref().map_or(row, |r| r.start);
+                    table.stop_repeating();
+                    table.delete_row(start);
+                } else {
+                    table.delete_row(row);
+                }
+                if table.height() == 0 {
+                    return self.delete_table(found.range, at);
+                }
                 target = (row.min(table.height() - 1), column);
             }
             TableOp::DeleteColumn { .. } => {
@@ -1553,6 +1680,26 @@ impl Document {
             let index = new.table.covering(first.0, first.1)?;
             Some(start + new.table.cells[index].source.as_ref()?.end)
         });
+        if let TableOp::Rows {
+            list: Some(_),
+            file,
+            ..
+        } = op
+        {
+            // The table and the functions it needs are one undo step.
+            let steps = self.undo_steps();
+            self.splice(found.range, written, at, cursor)?;
+            match self.ensure_data(cursor, file) {
+                Ok(cursor) => {
+                    self.join_from(steps);
+                    return Ok((cursor, cursor));
+                }
+                Err(error) => {
+                    self.roll_back(steps);
+                    return Err(error);
+                }
+            }
+        }
         self.splice(found.range, written, at, cursor)?;
         if let Some(first) = first {
             return Ok((first, cursor));

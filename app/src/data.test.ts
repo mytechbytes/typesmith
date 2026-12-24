@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { lookup, missingValues, parseData, rows } from "./data";
+import { inRow, lists, lookup, missingValues, parseData, rows } from "./data";
 
 const data = { customer: { name: "Asha" }, items: [{ price: 10 }], paid: false, "a.b": 1 };
 
@@ -28,4 +28,14 @@ it("counts a parameter with a default as supplied", () => {
     { name: "from", default: "" },
   ];
   expect(missingValues(data, ["heading", "from", "total", "total", "paid"], parameters)).toEqual(["from", "total"]);
+});
+
+it("finds the lists to repeat over and names an item of one within its row", () => {
+  expect(lists({ order: { lines: [{ qty: 1 }, { note: "x" }] }, tags: ["a"] })).toEqual([
+    { path: "order.lines", keys: ["qty", "note"] },
+    { path: "tags", keys: [] },
+  ]);
+  expect(inRow("order.lines.0.qty", "order.lines")).toBe("item.qty");
+  expect(inRow("total", "order.lines")).toBe("total");
+  expect(missingValues(data, ["items"], [])).toEqual([]);
 });

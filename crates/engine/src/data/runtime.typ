@@ -1,23 +1,26 @@
+#let dc-walk(value, keys) = {
+  for key in keys {
+    value = if type(value) == dictionary { value.at(key, default: none) } else if type(value) == array and key.match(regex("^[0-9]{1,9}$")) != none { value.at(int(key), default: none) }
+  }
+  value
+}
 #let dc-look(path) = {
   let value = json(dc-file)
   let keys = path.split(".")
   if keys.first() not in value {
     for p in dc-params { if p.at(0) == path { return p.at(2) } }
   }
-  for key in keys {
-    value = if type(value) == dictionary { value.at(key, default: none) } else if type(value) == array and key.match(regex("^[0-9]{1,9}$")) != none { value.at(int(key), default: none) }
-  }
-  value
+  dc-walk(value, keys)
 }
-#let data-field(path) = {
-  let value = dc-look(path)
+#let dc-show(value, path) = {
   if type(value) in (str, int, float) { str(value) } else if type(value) == bool { if value { "Yes" } else { "No" } } else { "{{" + path + "}}" }
 }
+#let data-field(path) = dc-show(dc-look(path), path)
 // A value and whether it needed a missing one. `auto` is missing, `none` wrong.
-#let dc-get(path) = {
-  let v = dc-look(path)
+#let dc-wrap(v) = {
   if v == none { (auto, true) } else if type(v) in (int, float) { (float(v), false) } else if type(v) in (str, bool) { (v, false) } else { (none, false) }
 }
+#let dc-get(path) = dc-wrap(dc-look(path))
 #let dc-lit(v) = (v, false)
 #let dc-num(x) = if x == auto { 0.0 } else if type(x) == float { x }
 #let dc-plain(x) = if calc.abs(x) < 1e15 and x == calc.trunc(x) { str(int(x)) } else { str(calc.round(x, digits: 10)) }
@@ -132,4 +135,80 @@
   if value == none { return "{{" + formula + "}}" }
   let shown = if value == auto { "0" } else if type(value) == str { value } else { dc-str(value) }
   if missing and dc-mark { shown + "*" } else { shown }
+}
+// A name as seen from a repeating row.
+#let dc-within(scope, path) = {
+  let keys = path.split(".")
+  let head = keys.first()
+  if head == "item" { dc-walk(scope.item, keys.slice(1)) } else if path == "index" { scope.index } else if head == "group" or head == "parent" {
+    if keys.len() == 2 and keys.last() == "key" { scope.at(head) }
+  } else { dc-look(path) }
+}
+#let dc-agg(kind, list, each, scope: none) = {
+  let items = if kind == "running" { if scope != none { scope.seen } } else if scope != none and list == "group" { scope.members } else if scope != none and list.starts-with("item.") { dc-within(scope, list) } else { dc-look(list) }
+  if items == none { return if kind == "running" { (none, false) } else { (auto, true) } }
+  if type(items) != array { return (none, false) }
+  if kind == "count" { return (float(items.len()), false) }
+  let results = items.map(item => each(path => dc-wrap(dc-within((item: item, index: none, group: none, parent: none), path))))
+  let missing = results.any(r => r.at(1))
+  let numbers = results.map(r => dc-num(r.at(0)))
+  if none in numbers { return (none, missing) }
+  if numbers.len() == 0 { return (0.0, false) }
+  let value = if kind == "avg" { numbers.sum() / numbers.len() } else if kind == "min" { calc.min(..numbers) } else if kind == "max" { calc.max(..numbers) } else { numbers.sum() }
+  (value, missing)
+}
+// Items gathered by the value of a field, in the order each first appears.
+#let dc-grouped-by(items, field) = {
+  let (keys, sets) = ((), ())
+  for item in items {
+    let key = dc-walk(item, field.split("."))
+    let at = keys.position(k => k == key)
+    if at == none {
+      keys.push(key)
+      sets.push((item,))
+    } else { sets.at(at).push(item) }
+  }
+  keys.zip(sets)
+}
+// The cells of a table's repeating rows.
+#let dc-rows(list, by: (), columns: 1, empty: [], head1: none, head2: none, row: none, foot1: none, foot2: none) = {
+  let items = dc-look(list)
+  if type(items) != array or items.len() == 0 { return (table.cell(colspan: columns, empty),) }
+  let make(part, scope) = if part == none { () } else {
+    part(path => dc-show(dc-within(scope, path), path), path => dc-wrap(dc-within(scope, path)), dc-agg.with(scope: scope))
+  }
+  let cells = ()
+  let seen = ()
+  let outer = if by.len() == 0 { ((none, items),) } else { dc-grouped-by(items, by.at(0)) }
+  for (first, subset) in outer {
+    let inner = if by.len() < 2 { ((first, subset),) } else { dc-grouped-by(subset, by.at(1)) }
+    let whole = (item: subset.first(), index: none, group: first, parent: none, members: subset, seen: none)
+    if by.len() > 0 { cells += make(head1, whole) }
+    for (key, members) in inner {
+      let parent = if by.len() > 1 { first }
+      let part = (item: members.first(), index: none, group: key, parent: parent, members: members, seen: none)
+      if by.len() > 1 { cells += make(head2, part) }
+      for item in members {
+        seen.push(item)
+        cells += make(row, (item: item, index: seen.len(), group: key, parent: parent, members: members, seen: seen))
+      }
+      if by.len() > 1 { cells += make(foot2, part) }
+    }
+    if by.len() > 0 { cells += make(foot1, whole) }
+  }
+  cells
+}
+// How many rows those are, for shading every other one.
+#let dc-count(list, by, extra) = {
+  let items = dc-look(list)
+  if type(items) != array or items.len() == 0 { return 1 }
+  let count = items.len()
+  if by.len() > 0 {
+    let outer = dc-grouped-by(items, by.at(0))
+    count += outer.len() * extra.at(0)
+    if by.len() > 1 {
+      for (_, subset) in outer { count += dc-grouped-by(subset, by.at(1)).len() * extra.at(1) }
+    }
+  }
+  count
 }

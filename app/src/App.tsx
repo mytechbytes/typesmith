@@ -25,6 +25,7 @@ import { DesignView, SCALE } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
 import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
 import { DataPanel } from "./DataPanel";
+import { inRow, lists, parseData } from "./data";
 import { DockColumn, FloatingPanels } from "./Panels";
 import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } from "./layout";
 import { Ribbon } from "./Ribbon";
@@ -886,7 +887,9 @@ export function App() {
         info={dataInfo}
         selected={selectedField}
         disabled={!document || view !== "design" || failed > 0}
-        insert={(path) => {
+        insert={(bound) => {
+          // Within a repeating row, an item of its list means this row's item.
+          const path = table?.repeat?.part === "row" ? inRow(bound, table.repeat.list) : bound;
           const other = anchor ?? cursor;
           onDocument("data_field", {
             op: { op: "insert", from: Math.min(cursor, other), to: Math.max(cursor, other), path, file: "" },
@@ -918,6 +921,7 @@ export function App() {
         table={table}
         changeTable={changeTable}
         selectCells={selectCells}
+        lists={lists(parseData(dataInfo?.text ?? null).data)}
         inline={inline}
         restyleInline={(item) => inline && onDocument("inline", { op: { op: "change", at: inline.from, item } })}
         removeInline={(keep) => inline && onDocument("inline", { op: { op: "remove", at: inline.from, keep } })}

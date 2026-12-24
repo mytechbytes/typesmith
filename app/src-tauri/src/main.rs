@@ -466,9 +466,10 @@ fn table_state(app: State<App>, id: u32, at: usize) -> Result<Option<TableState>
 }
 
 #[tauri::command]
-fn table(app: State<App>, id: u32, op: TableOp) -> Result<Snapshot, String> {
+fn table(app: State<App>, id: u32, mut op: TableOp) -> Result<Snapshot, String> {
     let mut workspace = app.workspace.lock().unwrap();
     let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    data::prepare(tab, &mut op)?;
     let (from, to) = tab
         .document
         .table(&op)

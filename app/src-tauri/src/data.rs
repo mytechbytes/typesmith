@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use typesmith_engine::{
-    DataField, DataOp, DataSetup, Edit, data_fields, data_file, data_problems, data_setup,
+    DataField, DataOp, DataSetup, Edit, TableOp, data_fields, data_file, data_problems, data_setup,
     typed_field,
 };
 use typesmith_workspace::{Tab, write_safely};
@@ -189,6 +189,22 @@ pub async fn load_schema(handle: AppHandle, id: u32) -> Result<(), String> {
         .ok_or("The schema cannot be saved here.")?;
     write_safely(&path, text.as_bytes())
         .map_err(|e| format!("Could not save {}: {e}", path.display()))
+}
+
+/// Repeating rows read the data, so the document needs a data file.
+pub fn prepare(tab: &Tab, op: &mut TableOp) -> Result<(), String> {
+    if let TableOp::Rows {
+        list: Some(_),
+        file,
+        ..
+    } = op
+    {
+        *file = name_of(tab).ok_or("Save the document and give it data first.")?;
+        if beside(tab, file).is_some_and(|path| !path.exists()) {
+            store(tab, "{}\n")?;
+        }
+    }
+    Ok(())
 }
 
 /// Turns `{{path}}`, typed or pasted, into a field. Each is its own undo step,

@@ -38,7 +38,7 @@ Status: started 24 December 2026.
 - Fields cannot be dragged onto the page.
 - Keys containing a dot or other punctuation cannot be bound.
 - One data file per document. Switching between samples means loading another.
-- Repeating lists and totals come in part 3.
+- Repeating rows and totals are described under part 3.
 
 ### Checked
 
@@ -76,3 +76,46 @@ compiling the saved file with the Typst command line tool.
 
 Not yet tried in the app: the Formula box, changing a parameter's type, loading
 a schema through the dialog, and PDF export.
+
+## Part 3
+
+- Put the caret in a body row, choose the list under Repeating rows in the
+  inspector and press "Repeat this row". The row is then printed once for each
+  item. In it, `{{item.name}}` reads the item and `{{index}}` counts from 1;
+  picking a value of the list in the Data panel writes the `item.` form.
+- Totals: `sum`, `avg`, `min`, `max` as `sum(items.price)` or
+  `sum(items, item.quantity * item.price)`, `count(items)`, and
+  `running(item.price)` within the rows. Exact values are added, then rounded.
+- Grouping is by one field, with an optional second. Each level can have a
+  heading row and a subtotal row. In them `group.key` is the value grouped by,
+  `parent.key` the outer one, and `sum(group.price)` totals that group.
+- Groups appear in the order their first item does. Items are not sorted.
+- An empty list shows one row reading "No items", which can be changed.
+- The heading row of the table repeats on every page, and the footer can hold
+  the grand total.
+- In the file the repeating rows are one `..dc-rows(…)` argument of the table,
+  with the cells written as usual.
+
+### Limits
+
+- One repeating block per table, over one list. Lists within items cannot
+  repeat, though they can be totalled with `sum(item.lines.price)`.
+- Cells cannot be merged down into or out of the repeating rows.
+- Headers and footers of the page cannot hold repeating rows.
+- A field on the page maps to the template, so clicking any copy of a row edits
+  the one row.
+- Copying a table with repeating rows copies its cells once, without the
+  repetition.
+
+
+### Checked
+
+Automated tests of repeating, both grouping levels, the empty list, exact
+totals, shading, a list running over several pages, deleting rows and documents
+made with the part 2 build. In the running app: typing fields into a row,
+repeating it, grouping by one field with headings and subtotals, typed subtotal
+and grand totals, save and reopen, Stop repeating and undo, and compiling the
+saved file with the Typst command line tool.
+
+Not yet tried in the app: a second grouping level, a custom empty message,
+`count`, `avg`, `min`, `max` and `running`, a multi-page list and PDF export.

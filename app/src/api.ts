@@ -17,6 +17,20 @@ export interface Parameter {
   default: string;
 }
 
+export interface Group {
+  by: string;
+  head: boolean;
+  foot: boolean;
+}
+
+export interface Repeat {
+  list: string;
+  empty: string;
+  groups: Group[];
+  /** The caret's row, such as `row` or `head1`. */
+  part: string | null;
+}
+
 export interface DataSetup {
   file: string;
   mark: boolean;
@@ -256,6 +270,7 @@ export interface TableState {
   align: string | null;
   vertical: string | null;
   padding: string | null;
+  repeat: Repeat | null;
 }
 
 export interface Line {
@@ -273,6 +288,7 @@ export type Edges = Partial<Record<Edge, Line | null>>;
 export type TableLook = "grid" | "noBorders" | "shadedHeader";
 
 export type TableOp =
+  | { op: "rows"; at: number; list: string | null; groups: Group[]; empty: string; file: string }
   | { op: "paste"; at: number; to: number; clip: TableClip }
   | { op: "style"; at: number; to: number; fill?: string; align?: string; vertical?: string; padding?: string }
   | { op: "borders"; at: number; to: number; edges: Edges }

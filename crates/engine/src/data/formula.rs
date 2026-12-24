@@ -10,6 +10,8 @@ enum Expr {
     Bool(bool),
     Path(String),
     Call(&'static str, Vec<Expr>),
+    /// A total over a list, of an expression worked out for each item.
+    Total(&'static str, String, Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +55,15 @@ const FUNCTIONS: [(&str, &str, usize, usize); 11] = [
     ("lower", "dc-lower", 1, 1),
     ("trim", "dc-trim", 1, 1),
 ];
+
+const TOTALS: [&str; 6] = ["sum", "count", "avg", "min", "max", "running"];
+
+/// Names that only mean something within a repeating row or a total.
+const LOCAL: [&str; 4] = ["item", "index", "group", "parent"];
+
+pub fn is_local(path: &str) -> bool {
+    LOCAL.contains(&path.split('.').next().unwrap_or_default())
+}
 
 /// Characters of a name. Anything outside ASCII but a space counts, so that
 /// names in Indian scripts keep their vowel signs.
@@ -169,7 +180,35 @@ impl Parser {
         }
     }
 
+    fn total(&mut self, kind: &'static str) -> Option<Expr> {
+        self.eat("(").then_some(())?;
+        let first = self.level(0)?;
+        let second = if self.eat(",") {
+            Some(self.level(0)?)
+        } else {
+            None
+        };
+        self.eat(")").then_some(())?;
+        let nothing = Expr::Number(0.0);
+        let (list, each) = match (kind, first, second) {
+            ("running", each, None) => (String::new(), each),
+            ("count", Expr::Path(list), None) => (list, nothing),
+            ("count" | "running", ..) => return None,
+            (_, Expr::Path(list), Some(each)) => (list, each),
+            // `sum(items.price)` is the price of each of the items.
+            (_, Expr::Path(path), None) => {
+                let (list, key) = path.rsplit_once('.')?;
+                (list.to_owned(), Expr::Path(format!("item.{key}")))
+            }
+            _ => return None,
+        };
+        Some(Expr::Total(kind, list, Box::new(each)))
+    }
+
     fn call(&mut self, name: &str) -> Option<Expr> {
+        if let Some(kind) = TOTALS.iter().find(|k| **k == name) {
+            return self.total(kind);
+        }
         let (_, written, fewest, most) = FUNCTIONS.iter().find(|f| f.0 == name)?;
         self.eat("(").then_some(())?;
         let mut args = Vec::new();
@@ -224,6 +263,15 @@ fn write(expr: &Expr, out: &mut String) {
             }
             out.push(')');
         }
+        Expr::Total(kind, list, each) => {
+            out.push_str(&format!(
+                "dc-agg({}, {}, dc-get => ",
+                quoted(kind),
+                quoted(list)
+            ));
+            write(each, out);
+            out.push(')');
+        }
     }
 }
 
@@ -246,7 +294,13 @@ pub(super) fn single_path(text: &str) -> Option<String> {
 pub(super) fn paths(text: &str) -> Vec<String> {
     fn walk(expr: &Expr, out: &mut Vec<String>) {
         match expr {
-            Expr::Path(p) if !out.contains(p) => out.push(p.clone()),
+            Expr::Path(p) if !is_local(p) && !out.contains(p) => out.push(p.clone()),
+            Expr::Total(_, list, each) => {
+                if !list.is_empty() {
+                    walk(&Expr::Path(list.clone()), out);
+                }
+                walk(each, out);
+            }
             // A value with a default is not missed when it is absent.
             Expr::Call("dc-default", args) => walk(&args[1], out),
             Expr::Call(_, args) => args.iter().for_each(|a| walk(a, out)),

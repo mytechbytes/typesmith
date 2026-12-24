@@ -464,7 +464,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
         const bottom = c.y + c.height;
         const column = (
           <span
-            key={`column ${c.from}`}
+            key={`column ${c.from} ${c.y}`}
             className="border column"
             style={{ left: x * scale, top: c.y * scale, height: c.height * scale }}
             onMouseDown={(event) =>
@@ -489,7 +489,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
         );
         const row = (
           <span
-            key={`row ${c.from}`}
+            key={`row ${c.from} ${c.y}`}
             className="border row"
             style={{ left: c.x * scale, top: bottom * scale, width: c.width * scale }}
             onMouseDown={(event) =>
@@ -587,7 +587,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
               .filter((c) => inArea(c, cell!.table, marked))
               .map((c) => (
                 <span
-                  key={`cell ${c.from}`}
+                  key={`cell ${c.from} ${c.y}`}
                   className="selected"
                   style={{ left: c.x * scale, top: c.y * scale, width: c.width * scale, height: c.height * scale }}
                 />
