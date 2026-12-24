@@ -11,6 +11,7 @@ use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use crate::document::{Document, EditError};
 use crate::header;
 use crate::picture::{colour, length, measure, quoted, read_stroke};
+use crate::table;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -410,17 +411,26 @@ pub(crate) fn all(text: &str) -> Vec<Found> {
     out
 }
 
-/// The outermost text inside a component that holds all of `from..to`.
+/// The outermost text inside a component or table cell that holds all of
+/// `from..to`.
 pub(crate) fn content_at(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
     all(text)
         .into_iter()
         .flat_map(|found| found.contents)
-        .find(|r| r.start <= from && to <= r.end)
+        .chain(
+            table::all(text)
+                .iter()
+                .flat_map(|found| found.cells().map(|c| c.body).collect::<Vec<_>>()),
+        )
+        .filter(|r| r.start <= from && to <= r.end)
+        .max_by_key(|r| r.len())
 }
 
 /// The component the caret is in, or the divider or spacer just before it.
 pub fn component_at(text: &str, at: usize) -> Option<(usize, Component)> {
     let mut found = all(text);
+    // A block that only sets a table's width is part of the table.
+    found.retain(|f| !f.contents.first().is_some_and(|c| table::is_table(text, c)));
     let inside = found
         .iter()
         .rposition(|f| f.contents.iter().any(|r| r.start <= at && at <= r.end));
@@ -485,6 +495,10 @@ impl Document {
                 let at = *at;
                 if !self.text().is_char_boundary(at) {
                     return Err(EditError::InvalidOffset);
+                }
+                // Cells hold text and what goes in a line of it.
+                if table::table_at(self.text(), at).is_some() {
+                    return Err(EditError::Protected);
                 }
                 if let Some(region) = header::region_at(self.text(), at, at) {
                     let start = region.start;

@@ -48,7 +48,7 @@ export const commands: Record<string, Command> = {
   paste: { label: "Paste", icon: ClipboardPaste, keys: "Mod+V", help: "Paste with formatting", needsDocument: doc },
   pasteText: { label: "Paste Text", icon: ClipboardType, keys: "Mod+Shift+V", help: "Paste without formatting", needsDocument: doc },
   find: { label: "Find", icon: Search, keys: "Mod+F", help: "Find and replace", needsDocument: doc },
-  table: { label: "Table", icon: Table, help: "Insert a table", later: 4 },
+  table: { label: "Table", icon: Table, help: "Insert a table", needsDocument: doc },
   picture: { label: "Picture", icon: Image, help: "Insert a picture", needsDocument: doc },
   container: { label: "Container", icon: SquareDashed, help: "A bordered box for text", needsDocument: doc },
   card: { label: "Card", icon: CreditCard, help: "A shaded box with rounded corners", needsDocument: doc },

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from "react";
-import type { Edit, Page, Placed } from "./api";
+import type { Edit, Page, Placed, PlacedCell, TableOp } from "./api";
+import type { TableAction } from "./TableSettings";
+import { area as areaOf, cellAt, cellIn, cellOf, columnEdges, inArea, rowHeight, within } from "./tables";
 import { caretAt, hit, move, pastEnd, type Direction } from "./caret";
 import { fromHtml, toHtml, toText, type Block } from "./clipboard";
 import { dragged, pictureAt, selectable } from "./pictures";
@@ -43,9 +45,16 @@ interface Props {
   picture: Placed | undefined;
   /** How far a corner of it was dragged, in points, and the page's width. */
   resize: (dx: number, dy: number, max: number) => void;
+  /** How much of the text width the caret's table takes. */
+  percent: number;
+  /** Tab and Enter in a table cell. */
+  cellKey: (key: "next" | "previous" | "down") => void;
+  changeTable: (change: TableAction) => void;
+  /** A column or row border was dragged. */
+  resizeTable: (op: TableOp) => void;
 }
 
-export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize }: Props) {
+export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize, cellKey, changeTable, resizeTable, percent }: Props) {
   /** How far a corner is being dragged, in points. */
   const [sizing, setSizing] = useState<{ dx: number; dy: number } | null>(null);
   const [composing, setComposing] = useState(false);
@@ -58,8 +67,18 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const selected =
     anchor === null || anchor === cursor ? null : { from: Math.min(anchor, cursor), to: Math.max(anchor, cursor) };
 
+  const cell = cellOf(pages, cursor);
+  const far = anchor === null ? undefined : cellOf(pages, anchor);
+  /** The block of cells selected, when the selection leaves a cell. */
+  const block = cell && far && far.table === cell.table && far.from !== cell.from ? areaOf(pages, far, cell) : null;
+  /** How far a table border is being dragged, in points. */
+  const [shift, setShift] = useState<{ x: number; y: number; dx: number; dy: number } | null>(null);
+
   // A bar opening or closing above the pages must not move them under the pointer.
   const area = useRef<HTMLElement>(null);
+  /** The table's width, as a share of the page's text width. */
+  const state = useRef(percent);
+  state.current = percent;
   const top = useRef<number | null>(null);
   useLayoutEffect(() => {
     const element = area.current;
@@ -108,6 +127,12 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const type = (text: string) => {
     // Typing with a picture selected goes after it, not over it.
     if (picture) return edit(() => ({ kind: "insert", at: picture.to, text }));
+    // Typing with cells selected goes into the last of them.
+    if (block) {
+      if (!text) return;
+      select(null, cursor);
+      return edit((at) => ({ kind: "insert", at, text }));
+    }
     edit((at, range) => (range ? { kind: "replace", ...range, text } : { kind: "insert", at, text }));
   };
 
@@ -118,6 +143,28 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   };
 
   const goTo = (offset: number, extend: boolean) => select(extend ? (anchor ?? cursor) : null, offset);
+
+  /** The cell beside one, in a direction. */
+  const beside = (from: PlacedCell, direction: Direction) =>
+    cellIn(
+      pages,
+      from.table,
+      direction === "up" ? from.row - 1 : direction === "down" ? from.row + from.rows : from.row,
+      direction === "left" ? from.column - 1 : direction === "right" ? from.column + from.columns : from.column,
+    );
+
+  /** Where an arrow key takes the caret, keeping to the cell it is in first. */
+  const step = (direction: Direction, extend: boolean) => {
+    if (!cell) return move(pages, source, cursor, direction);
+    // With cells selected, Shift moves the far corner a cell at a time.
+    if (block && extend) return beside(cell, direction)?.to ?? cursor;
+    const inside = move(within(pages, cell), source, cursor, direction);
+    if (direction === "home" || direction === "end") return inside;
+    if (inside !== cursor && inside >= cell.from && inside <= cell.to) return inside;
+    const next = beside(cell, direction);
+    if (next) return direction === "left" || direction === "up" ? next.to : next.from;
+    return move(pages, source, cursor, direction);
+  };
 
   const remove = (kind: "backspace" | "delete", to: (at: number) => number | null) =>
     edit((at, range) => {
@@ -135,6 +182,25 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     const mac = navigator.platform.startsWith("Mac");
     const word = mac ? altKey : ctrlKey;
     const line = mac && metaKey;
+
+    if (block && !metaKey && !ctrlKey && (key === "Backspace" || key === "Delete")) {
+      event.preventDefault();
+      changeTable({ op: "clear" });
+      return;
+    }
+    if (cell && !metaKey && !ctrlKey && (key === "Tab" || (key === "Enter" && !altKey))) {
+      // Shift+Enter breaks a line in a cell, and moves up with cells selected.
+      if (key === "Tab" || !shiftKey) {
+        event.preventDefault();
+        cellKey(key === "Tab" ? (shiftKey ? "previous" : "next") : "down");
+        return;
+      }
+      if (block) {
+        event.preventDefault();
+        select(null, beside(cell, "up")?.to ?? cursor);
+        return;
+      }
+    }
 
     if (picture && !metaKey && !ctrlKey && ["Backspace", "Delete", "Enter"].includes(key)) {
       event.preventDefault();
@@ -159,13 +225,16 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
       else if (metaKey || ctrlKey) return;
       // An arrow alone leaves the selection at the side it points to.
       else if (selected && !shiftKey && sideways) next = direction === "left" ? selected.from : selected.to;
-      else next = move(pages, source, cursor, direction);
+      else next = step(direction, shiftKey);
       goTo(next, shiftKey);
     } else if (key === "Backspace") {
+      // The edge of a cell is not text.
+      if (cell && !selected && cursor === cell.from) return event.preventDefault();
       remove("backspace", (at) =>
         line ? move(pages, source, at, "home") : word ? wordMove(pages, source, at, "left") : null,
       );
     } else if (key === "Delete") {
+      if (cell && !selected && cursor === cell.to) return event.preventDefault();
       remove("delete", (at) => (word ? wordMove(pages, source, at, "right") : null));
     } else if (metaKey || ctrlKey) {
       return;
@@ -173,6 +242,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
       level(shiftKey ? -1 : 1);
     } else if (key === "Enter" && (event.metaKey || event.ctrlKey)) {
       edit((at) => ({ kind: "pageBreak", at }));
+    } else if (key === "Enter" && cell && altKey) {
+      edit((at) => ({ kind: "paragraph", at }));
     } else if (key === "Enter" && shiftKey) {
       if (selected) type("");
       edit((at) => ({ kind: "lineBreak", at }));
@@ -189,6 +260,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   const copy = (event: ClipboardEvent) => {
     const ready = copied.current;
     event.preventDefault();
+    // Copying a block of cells comes with the clipboard work.
+    if (block) return false;
     if (!ready || !selected || ready.range.from !== selected.from || ready.range.to !== selected.to) return false;
     event.clipboardData.setData("text/plain", toText(ready.blocks));
     event.clipboardData.setData("text/html", toHtml(ready.blocks));
@@ -200,13 +273,18 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     const html = event.clipboardData.getData("text/html");
     const blocks = html ? fromHtml(html) : [];
     const text = event.clipboardData.getData("text/plain");
+    if (block) select(null, cursor);
     if (blocks.length) edit((at, range) => ({ kind: "paste", ...(range ?? { from: at, to: at }), blocks }));
     else if (text) type(text);
   };
 
+  /** The offset at a point, taken from the cell there if it is in one. */
   const at = (element: HTMLElement, event: MouseEvent, index: number) => {
     const box = element.getBoundingClientRect();
-    return hit(pages, index, (event.clientX - box.left) / scale, (event.clientY - box.top) / scale);
+    const x = (event.clientX - box.left) / scale;
+    const y = (event.clientY - box.top) / scale;
+    const inside = cellAt(pages[index], x, y);
+    return hit(inside ? within(pages, inside) : pages, index, x, y);
   };
 
   const mouseDown = (event: MouseEvent<HTMLDivElement>, index: number) => {
@@ -223,8 +301,10 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     const below = pastEnd(pages, source, index, (event.clientY - box.top) / scale);
     const offset = below ?? at(event.currentTarget, event, index);
     if (offset === null) return;
+    const inside = cellOf(pages, offset);
+    const around = inside ? within(pages, inside) : pages;
     const range =
-      event.detail === 2 ? wordAt(pages, source, offset) : event.detail >= 3 ? paragraphAt(pages, source, offset) : null;
+      event.detail === 2 ? wordAt(around, source, offset) : event.detail >= 3 ? paragraphAt(around, source, offset) : null;
     if (range) select(range.from, range.to);
     else {
       goTo(offset, event.shiftKey);
@@ -236,6 +316,83 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     if (!dragging.current || locked) return;
     const offset = at(event.currentTarget, event, index);
     if (offset !== null && offset !== cursor) goTo(offset, true);
+  };
+
+  /** Follows a drag of a table border, and reports it where it is let go. */
+  const startShift = (event: MouseEvent, x: number, y: number, done: (dx: number, dy: number) => void) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const { clientX, clientY } = event;
+    const moved = (e: globalThis.MouseEvent) => ({
+      x,
+      y,
+      dx: x < 0 ? 0 : (e.clientX - clientX) / scale,
+      dy: y < 0 ? 0 : (e.clientY - clientY) / scale,
+    });
+    const follow = (e: globalThis.MouseEvent) => setShift(moved(e));
+    const finish = (e: globalThis.MouseEvent) => {
+      window.removeEventListener("mousemove", follow);
+      window.removeEventListener("mouseup", finish);
+      setShift(null);
+      const { dx, dy } = moved(e);
+      if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) done(dx, dy);
+    };
+    window.addEventListener("mousemove", follow);
+    window.addEventListener("mouseup", finish);
+  };
+
+  /** The borders of the caret's table that can be dragged. */
+  const borders = (page: Page) => {
+    if (!cell) return null;
+    const edges = columnEdges(page, cell.table);
+    const last = edges.length - 1;
+    const complete = edges.every((e): e is number => e !== null);
+    return page.cells
+      .filter((c) => c.table === cell.table)
+      .flatMap((c) => {
+        const right = c.column + c.columns;
+        const x = c.x + c.width;
+        const bottom = c.y + c.height;
+        const column = (
+          <span
+            key={`column ${c.from}`}
+            className="border column"
+            style={{ left: x * scale, top: c.y * scale, height: c.height * scale }}
+            onMouseDown={(event) =>
+              startShift(event, x, -1, (dx) => {
+                if (!complete) return;
+                const widths = edges.slice(1).map((e, i) => (e as number) - (edges[i] as number));
+                if (right < last) {
+                  const by = Math.max(12 - widths[right - 1], Math.min(widths[right] - 12, dx));
+                  widths[right - 1] += by;
+                  widths[right] -= by;
+                  resizeTable({ op: "columns", at: c.from, widths });
+                } else {
+                  // The outer edge sets how much of the page the table takes.
+                  const width = x - (edges[0] as number);
+                  const room = page.width - (edges[0] as number);
+                  const percent = Math.round((state.current * Math.min(room, width + dx)) / width);
+                  resizeTable({ op: "width", at: c.from, percent: Math.max(10, Math.min(100, percent)) });
+                }
+              })
+            }
+          />
+        );
+        const row = (
+          <span
+            key={`row ${c.from}`}
+            className="border row"
+            style={{ left: c.x * scale, top: bottom * scale, width: c.width * scale }}
+            onMouseDown={(event) =>
+              startShift(event, -1, bottom, (_, dy) => {
+                const height = Math.max(8, rowHeight(page, c) + dy);
+                resizeTable({ op: "row", at: c.from, row: c.row + c.rows - 1, height });
+              })
+            }
+          />
+        );
+        return [column, row];
+      });
   };
 
   /** Follows a corner drag, and keeps the size where it is let go. */
@@ -315,7 +472,26 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
                 );
               })}
           {!locked &&
+            block &&
+            page.cells
+              .filter((c) => inArea(c, cell!.table, block))
+              .map((c) => (
+                <span
+                  key={`cell ${c.from}`}
+                  className="selected"
+                  style={{ left: c.x * scale, top: c.y * scale, width: c.width * scale, height: c.height * scale }}
+                />
+              ))}
+          {!locked && borders(page)}
+          {shift && page.cells.some((c) => c.table === cell?.table) && (
+            <span
+              className={shift.x < 0 ? "guide row" : "guide column"}
+              style={shift.x < 0 ? { top: (shift.y + shift.dy) * scale } : { left: (shift.x + shift.dx) * scale }}
+            />
+          )}
+          {!locked &&
             selected &&
+            !block &&
             !picture &&
             boxes(page, selected).map((box) => (
               <span

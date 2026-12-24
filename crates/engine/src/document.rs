@@ -13,6 +13,7 @@ use crate::paragraph::{self, ListKind, ParagraphOp, paragraph_styles};
 use crate::picture::{PictureOp, picture_before};
 use crate::section::{self, Section};
 use crate::styles::{self, Definition, StyleOp};
+use crate::table;
 
 /// A visual editing operation. Offsets are UTF-8 byte offsets into the source.
 #[derive(Debug, Clone, Deserialize)]
@@ -223,6 +224,9 @@ impl Document {
     /// Applies a visual edit and returns the new cursor offset.
     pub fn apply(&mut self, edit: &Edit) -> Result<usize, EditError> {
         let (from, to) = edit.range();
+        if table::splits(self.text(), from, to) {
+            return Err(EditError::Protected);
+        }
         if let Edit::Backspace { at } = edit
             && self.text().is_char_boundary(*at)
             && let Some(result) = self
@@ -315,6 +319,9 @@ impl Document {
     ) -> Result<(usize, usize), EditError> {
         self.check(from)?;
         self.check(to)?;
+        if table::splits(self.text(), from, to) {
+            return Err(EditError::Protected);
+        }
         if let Some(region) = header::region_at(self.text(), from, to) {
             let start = region.start;
             return self
@@ -346,6 +353,9 @@ impl Document {
     ) -> Result<(usize, usize), EditError> {
         self.check(from)?;
         self.check(to)?;
+        if table::splits(self.text(), from, to) {
+            return Err(EditError::Protected);
+        }
         if let Some(region) = header::region_at(self.text(), from, to) {
             let start = region.start;
             return self

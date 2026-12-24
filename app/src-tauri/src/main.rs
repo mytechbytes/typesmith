@@ -13,10 +13,10 @@ use tauri_plugin_dialog::{
 };
 use typesmith_engine::{
     Block, Component, ComponentOp, Diagnostic, Edit, FontFamily, FormatOp, Glyph, HeaderOp,
-    Heading, Inline, InlineOp, Named, Page, PageSetup, ParagraphOp, PictureOp, PlacedMark,
-    PlacedPicture, PlacedShape, Properties, Query, Region, Renderer, StyleInfo, StyleOp, Styles,
-    component_at, find, inline_at, outline, paragraph_styles, properties, section_at, style_list,
-    styles_of, symbols,
+    Heading, Inline, InlineOp, Named, Page, PageSetup, ParagraphOp, PictureOp, PlacedCell,
+    PlacedMark, PlacedPicture, PlacedShape, Properties, Query, Region, Renderer, StyleInfo,
+    StyleOp, Styles, TableOp, TableState, component_at, find, inline_at, outline, paragraph_styles,
+    properties, section_at, style_list, styles_of, symbols, table_at,
 };
 use typesmith_workspace::{Error, Workspace, add_asset, write_safely};
 
@@ -451,6 +451,28 @@ struct ComponentState {
 }
 
 #[tauri::command]
+fn table_state(app: State<App>, id: u32, at: usize) -> Result<Option<TableState>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(table_at(tab.document.text(), at))
+}
+
+#[tauri::command]
+fn table(app: State<App>, id: u32, op: TableOp) -> Result<Snapshot, String> {
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let (from, to) = tab
+        .document
+        .table(&op)
+        .map_err(|_| "The table cannot be changed like that.".to_owned())?;
+    let mut next = snapshot(&workspace, Some(to));
+    if let Some(document) = &mut next.document {
+        document.anchor = (from != to).then_some(from);
+    }
+    Ok(next)
+}
+
+#[tauri::command]
 fn component_state(app: State<App>, id: u32, at: usize) -> Result<Option<ComponentState>, String> {
     let workspace = app.workspace.lock().unwrap();
     let tab = workspace.tab(id).map_err(|e| e.to_string())?;
@@ -710,6 +732,7 @@ struct PageUpdate {
     pictures: Vec<PlacedPicture>,
     shapes: Vec<PlacedShape>,
     marks: Vec<PlacedMark>,
+    cells: Vec<PlacedCell>,
 }
 
 /// Asks for a picture, copies it beside the document and inserts it.
@@ -780,16 +803,32 @@ async fn render(app: State<'_, App>, id: u32, known: Vec<String>) -> Result<Rend
         renderer.set_root(root);
         renderer.render(&text)
     };
-    let update = |page: Page| PageUpdate {
-        width: page.width,
-        height: page.height,
-        svg: (!known.contains(&page.hash)).then_some(page.svg),
-        hash: page.hash,
-        glyphs: page.glyphs,
-        section: page.section,
-        pictures: page.pictures,
-        shapes: page.shapes,
-        marks: page.marks,
+    // Naming every field keeps a new one from being left out of the message.
+    let update = |page: Page| {
+        let Page {
+            width,
+            height,
+            hash,
+            svg,
+            glyphs,
+            section,
+            pictures,
+            shapes,
+            marks,
+            cells,
+        } = page;
+        PageUpdate {
+            width,
+            height,
+            svg: (!known.contains(&hash)).then_some(svg),
+            hash,
+            glyphs,
+            section,
+            pictures,
+            shapes,
+            marks,
+            cells,
+        }
     };
     Ok(Rendered {
         pages: pages.map(|p| p.into_iter().map(update).collect()),
@@ -926,6 +965,8 @@ fn main() {
             inline_state,
             symbol_list,
             component_state,
+            table,
+            table_state,
             header,
             set_page_setup,
             render,

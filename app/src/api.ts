@@ -189,7 +189,55 @@ export interface Named {
 /** Something on a page that is selected as a whole. */
 export type Placed = PlacedPicture | PlacedShape | PlacedMark;
 
+/** A table cell on a page, in points, and the source inside its brackets. */
+export interface PlacedCell {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  from: number;
+  to: number;
+  /** Where the table starts in the source. */
+  table: number;
+  row: number;
+  column: number;
+  rows: number;
+  columns: number;
+}
+
+export interface TableState {
+  rows: number;
+  columns: number;
+  row: number;
+  column: number;
+  headerRows: number;
+  footerRows: number;
+  repeatHeader: boolean;
+  inList: boolean;
+  merged: boolean;
+  columnWidth: string;
+  rowHeight: string;
+  percent: number;
+}
+
+export type TableLook = "grid" | "noBorders" | "shadedHeader";
+
+export type TableOp =
+  | { op: "insert"; at: number; rows: number; columns: number; headerRows: number; footerRows: number; percent: number; look: TableLook }
+  | { op: "insertRow"; at: number; below: boolean }
+  | { op: "insertColumn"; at: number; right: boolean }
+  | { op: "deleteRow" | "deleteColumn" | "delete" | "split" | "autoFit"; at: number }
+  | { op: "header" | "footer" | "repeat"; at: number; on: boolean }
+  | { op: "move"; at: number; to: "next" | "previous" | "down" }
+  | { op: "merge" | "clear"; at: number; to: number }
+  | { op: "size"; at: number; to: number; width: string | null; height: string | null }
+  | { op: "distribute"; at: number; columns: boolean }
+  | { op: "columns"; at: number; widths: number[] }
+  | { op: "row"; at: number; row: number; height: number }
+  | { op: "width"; at: number; percent: number };
+
 export interface Page {
+  cells: PlacedCell[];
   pictures: PlacedPicture[];
   shapes: PlacedShape[];
   marks: PlacedMark[];

@@ -126,6 +126,34 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("pageNumber", "Insert Page Number", "")?,
         ],
     )?;
+    let table = Submenu::with_items(
+        handle,
+        "Table",
+        true,
+        &[
+            &item("table", "Insert Table…", "")?,
+            &line()?,
+            &item("table:rowAbove", "Insert Row Above", "")?,
+            &item("table:rowBelow", "Insert Row Below", "")?,
+            &item("table:columnLeft", "Insert Column Left", "")?,
+            &item("table:columnRight", "Insert Column Right", "")?,
+            &line()?,
+            &item("table:deleteRow", "Delete Row", "")?,
+            &item("table:deleteColumn", "Delete Column", "")?,
+            &item("table:delete", "Delete Table", "")?,
+            &line()?,
+            &item("table:merge", "Merge Cells", "")?,
+            &item("table:split", "Split Cell", "")?,
+            &line()?,
+            &item("table:header", "Header Row", "")?,
+            &item("table:footer", "Footer Row", "")?,
+            &item("table:repeat", "Repeat Header Rows", "")?,
+            &line()?,
+            &item("table:evenColumns", "Distribute Columns", "")?,
+            &item("table:evenRows", "Distribute Rows", "")?,
+            &item("table:autoFit", "Fit to Contents", "")?,
+        ],
+    )?;
     let view = Submenu::with_items(
         handle,
         "View",
@@ -151,5 +179,8 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item("resetLayout", "Reset Layout", "")?,
         ],
     )?;
-    Menu::with_items(handle, &[&app, &file, &edit, &format, &view, &window])
+    Menu::with_items(
+        handle,
+        &[&app, &file, &edit, &format, &table, &view, &window],
+    )
 }

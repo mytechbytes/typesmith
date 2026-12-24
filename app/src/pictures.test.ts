@@ -17,6 +17,7 @@ const page: Page = {
   section: 0,
   shapes: [],
   marks: [],
+  cells: [],
   pictures: [{ x: 70, y: 80, width: 100, height: 50, from: 4, to: 20, picture }],
 };
 

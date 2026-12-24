@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles } from "./api";
+import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles, TableState } from "./api";
 import { fromHtml, type Block } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
@@ -12,6 +12,9 @@ import { PageSetupDialog } from "./PageSetupDialog";
 import { HeaderBar } from "./HeaderBar";
 import { Inspector } from "./Inspector";
 import { LinkDialog, SymbolPicker } from "./Pickers";
+import { TableDialog, type NewTable } from "./TableDialog";
+import { TableBar, type TableAction } from "./TableSettings";
+import { cellOf } from "./tables";
 import { PictureBar } from "./PictureBar";
 import { dragged, reshaped, resized, withPictures } from "./pictures";
 import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
@@ -199,9 +202,10 @@ export function App() {
           if (next) accept(next, fromEditorView, since);
         } catch (error) {
           if (fromEditorView) typing.current -= 1;
-          setNotice(String(error));
           // A failed command may still have opened or closed something.
           accept(await invoke<Snapshot>("state"), false, since);
+          // Accepting a state clears the notice, so the error goes up after it.
+          setNotice(String(error));
         }
       })
       // A failure here must not stop later commands from running.
@@ -281,10 +285,21 @@ export function App() {
   const current = useRef({ styles, size: null as number | null, view });
   current.current = { styles, size: pageSize(), view };
 
+  /** Whether the selection runs from one table cell to another. */
+  const acrossCells = () => {
+    if (anchor === null || anchor === cursor) return false;
+    const a = cellOf(pages, anchor);
+    const b = cellOf(pages, cursor);
+    return !!a && !!b && a.table === b.table && a.from !== b.from;
+  };
+  const across = useRef(false);
+  across.current = acrossCells();
+
   const format = useCallback(
     (op: FormatOp) => {
       const range = formatted.current();
       if (current.current.view !== "design") return setNotice("Formatting works in Design view.");
+      if (across.current) return setNotice("Formatting several cells at once is not built yet.");
       if (!range) return setNotice("Select some text first.");
       onDocument("format", { ...range, op });
     },
@@ -297,6 +312,7 @@ export function App() {
   const arrange = useCallback(
     (op: ParagraphOp) => {
       if (current.current.view !== "design") return setNotice("Paragraph settings work in Design view.");
+      if (across.current) return setNotice("Formatting several cells at once is not built yet.");
       const found = chosen.current;
       if (found && op.op === "set" && op.style === "align" && op.value !== "justify") {
         if ("picture" in found && !found.picture.inline) {
@@ -394,6 +410,79 @@ export function App() {
       if (at !== undefined) onDocument("component", { op: { op: "insert", at, name } });
     },
     [onDocument],
+  );
+
+  /** The table the caret is in. */
+  const [table, setTable] = useState<TableState | null>(null);
+  const [newTable, setNewTable] = useState(false);
+  const tableState = useRef(table);
+  tableState.current = table;
+
+  const insertTable = useCallback(
+    (options: NewTable) => {
+      const at = open.current ? cursors.current.get(open.current.id) : undefined;
+      if (at !== undefined) onDocument("table", { op: { op: "insert", at, ...options } });
+    },
+    [onDocument],
+  );
+
+  /** Changes the table at the caret, or between the ends of the selection. */
+  const changeTable = useCallback(
+    (change: TableAction) =>
+      run(async () => {
+        const target = open.current;
+        if (!target) return;
+        const at = cursors.current.get(target.id)!;
+        const to = selection.current ?? at;
+        return invoke<Snapshot>("table", { id: target.id, op: { ...change, at, to } });
+      }),
+    [run],
+  );
+
+  /** Tab and Enter in a cell. In a list they keep their usual work. */
+  const cellKey = useCallback(
+    (key: "next" | "previous" | "down") =>
+      run(async () => {
+        const target = open.current;
+        if (!target) return;
+        const at = cursors.current.get(target.id)!;
+        const state = await invoke<TableState | null>("table_state", { id: target.id, at });
+        if (!state) return;
+        if (!state.inList) return invoke<Snapshot>("table", { id: target.id, op: { op: "move", at, to: key } });
+        if (key === "down") return invoke<Snapshot>("apply", { id: target.id, edit: { kind: "paragraph", at } });
+        const op = { op: "level", by: key === "next" ? 1 : -1 };
+        return invoke<Snapshot>("paragraph", { id: target.id, from: at, to: at, op });
+      }),
+    [run],
+  );
+
+  /** A table command from the menu. */
+  const tableCommand = useCallback(
+    (name: string) => {
+      const state = tableState.current;
+      if (!state) return setNotice("Put the caret in a table first.");
+      const header = state.row < state.headerRows;
+      const footer = state.row >= state.rows - state.footerRows;
+      const actions: Record<string, TableAction> = {
+        rowAbove: { op: "insertRow", below: false },
+        rowBelow: { op: "insertRow", below: true },
+        columnLeft: { op: "insertColumn", right: false },
+        columnRight: { op: "insertColumn", right: true },
+        deleteRow: { op: "deleteRow" },
+        deleteColumn: { op: "deleteColumn" },
+        delete: { op: "delete" },
+        merge: { op: "merge" },
+        split: { op: "split" },
+        header: { op: "header", on: !header },
+        footer: { op: "footer", on: !footer },
+        repeat: { op: "repeat", on: !state.repeatHeader },
+        evenColumns: { op: "distribute", columns: true },
+        evenRows: { op: "distribute", columns: false },
+        autoFit: { op: "autoFit" },
+      };
+      if (actions[name]) changeTable(actions[name]);
+    },
+    [changeTable],
   );
 
   /** The link, badge or indicator at the caret. */
@@ -497,6 +586,10 @@ export function App() {
       }
       const actions: Record<string, () => void> = {
         // The system commands act on whichever editor has the keyboard.
+        table: () => {
+          if (current.current.view !== "design") setNotice("Tables can be inserted in Design view.");
+          else setNewTable(true);
+        },
         picture: () => insertPicture(false),
         pictureInline: () => insertPicture(true),
         container: () => insertComponent("container"),
@@ -603,10 +696,11 @@ export function App() {
       else if (name.startsWith("style:")) {
         if (current.current.view !== "design") setNotice("Styles work in Design view.");
         else restyle({ op: "apply", id: name.slice(6) });
-      } else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
+      } else if (name.startsWith("table:")) tableCommand(name.slice(6));
+      else if (name.startsWith("panel:")) panel(name.slice(6) as PanelId);
       else actions[name]?.();
     },
-    [call, onDocument, edit, enter, number, insertPicture, insertComponent, insertInline, pickerFor, run, render, panel, select, pasteFromClipboard, format, arrange, restyle],
+    [call, onDocument, edit, enter, number, insertPicture, insertComponent, insertInline, pickerFor, run, render, panel, select, pasteFromClipboard, format, arrange, restyle, tableCommand],
   );
 
   useEffect(() => {
@@ -657,6 +751,15 @@ export function App() {
     if (!document || view !== "design") return setComponent(null);
     let latest = true;
     void invoke<ComponentState | null>("component_state", { id, at: cursor }).then((found) => latest && setComponent(found));
+    return () => {
+      latest = false;
+    };
+  }, [id, document?.text, cursor, view]);
+
+  useEffect(() => {
+    if (!document || view !== "design") return setTable(null);
+    let latest = true;
+    void invoke<TableState | null>("table_state", { id, at: cursor }).then((found) => latest && setTable(found));
     return () => {
       latest = false;
     };
@@ -715,6 +818,8 @@ export function App() {
         restyle={restyle}
         fonts={fonts}
         component={component}
+        table={table}
+        changeTable={changeTable}
         inline={inline}
         restyleInline={(item) => inline && onDocument("inline", { op: { op: "change", at: inline.from, item } })}
         removeInline={(keep) => inline && onDocument("inline", { op: { op: "remove", at: inline.from, keep } })}
@@ -805,6 +910,8 @@ export function App() {
         />
       )}
 
+      {newTable && document && <TableDialog insert={insertTable} close={() => setNewTable(false)} />}
+
       {setup && document && (
         <PageSetupDialog
           setup={setup.setup}
@@ -840,6 +947,8 @@ export function App() {
           remove={() => onDocument("component", { op: { op: "remove", at: picture.from, keep: false } })}
         />
       )}
+
+      {table && view === "design" && !picture && <TableBar table={table} change={changeTable} selection={across.current} />}
 
       {region && document && (
         <HeaderBar
@@ -905,6 +1014,10 @@ export function App() {
             doubleClick={doubleClick}
             leave={region ? () => leave() : null}
             picture={picture}
+            cellKey={cellKey}
+            percent={table?.percent ?? 100}
+            changeTable={changeTable}
+            resizeTable={(op) => onDocument("table", { op })}
             resize={(dx, dy, max) => {
               if (!picture) return;
               if ("shape" in picture) {

@@ -1,12 +1,15 @@
 use crate::component::{self, Component};
 use crate::inline::{self, Inline};
 use crate::picture::{self, Picture};
+use crate::table;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use serde::Serialize;
 use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration};
+use typst::introspection::Tag;
+use typst::layout::FrameKind;
 use typst::layout::{Frame, FrameItem, Point, Transform};
 use typst::syntax::ast::{self, AstNode};
 use typst::syntax::{
@@ -14,6 +17,7 @@ use typst::syntax::{
 };
 use typst::text::{Font, FontBook, FontInfo, TextItem};
 use typst::utils::LazyHash;
+use typst::visualize::Geometry;
 use typst::{Library, LibraryExt, World, WorldExt};
 use typst_kit::fonts::FontStore;
 use typst_layout::PagedDocument;
@@ -67,6 +71,24 @@ pub struct PlacedMark {
     pub mark: Inline,
 }
 
+/// A table cell on a page.
+#[derive(Debug, Serialize)]
+pub struct PlacedCell {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The source inside its brackets.
+    pub from: usize,
+    pub to: usize,
+    /// Where its table starts, and where it sits in it.
+    pub table: usize,
+    pub row: usize,
+    pub column: usize,
+    pub rows: usize,
+    pub columns: usize,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Page {
     pub width: f64,
@@ -80,6 +102,7 @@ pub struct Page {
     pub pictures: Vec<PlacedPicture>,
     pub shapes: Vec<PlacedShape>,
     pub marks: Vec<PlacedMark>,
+    pub cells: Vec<PlacedCell>,
 }
 
 #[derive(Debug, Serialize)]
@@ -180,6 +203,10 @@ impl Renderer {
         drawn.retain(|f| f.component.kind.is_drawn());
         let mut indicators = inline::all(self.main.text());
         indicators.retain(|f| f.item.kind.is_drawn());
+        let written: Vec<_> = table::all(self.main.text())
+            .iter()
+            .flat_map(|t| t.cells().collect::<Vec<_>>())
+            .collect();
         let pages = document.map(|document| {
             let options = typst_svg::SvgOptions::default();
             // The pages on which sections after the first start.
@@ -219,6 +246,9 @@ impl Renderer {
                             .iter()
                             .any(|m: &PlacedMark| m.from <= g.start && g.end <= m.to)
                     });
+                    let mut cells = Vec::new();
+                    self.collect_cells(&page.frame, Transform::identity(), &written, &mut cells);
+                    self.fill_empty(&cells, &mut glyphs);
                     Page {
                         width: page.frame.width().to_pt(),
                         height: page.frame.height().to_pt(),
@@ -228,6 +258,7 @@ impl Renderer {
                         pictures,
                         shapes,
                         marks,
+                        cells,
                         section: starts.iter().filter(|s| **s <= number).count(),
                     }
                 })
@@ -429,6 +460,153 @@ impl Renderer {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Typst marks where each cell starts; its size runs to the next column
+    /// and row.
+    fn collect_cells(
+        &self,
+        frame: &Frame,
+        transform: Transform,
+        written: &[table::Written],
+        out: &mut Vec<PlacedCell>,
+    ) {
+        if written.is_empty() {
+            return;
+        }
+        let mut here: Vec<(Point, &table::Written)> = Vec::new();
+        // The borders drawn in this frame: where each starts and ends.
+        let mut lines: Vec<(Point, Point)> = Vec::new();
+        for (position, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(position.x, position.y));
+            match item {
+                FrameItem::Group(group) => {
+                    let inner = local.pre_concat(group.transform);
+                    self.collect_cells(&group.frame, inner, written, out)
+                }
+                FrameItem::Shape(shape, _) => {
+                    if let Geometry::Line(to) = shape.geometry {
+                        let from = Point::zero().transform(local);
+                        lines.push((from, to.transform(local)));
+                    }
+                }
+                FrameItem::Tag(Tag::Start(content, _)) if content.elem().name() == "cell" => {
+                    let Some(range) = WorldExt::range(self, content.span()) else {
+                        continue;
+                    };
+                    let cell = written
+                        .iter()
+                        // The element points at the text in the brackets, at
+                        // the brackets, or at the whole `table.cell` call.
+                        .filter(|c| {
+                            let end = c.body.end + 1;
+                            c.body.start <= range.start + 1 && range.end <= end
+                                || range.start <= c.body.start && range.end == end
+                        })
+                        .min_by_key(|c| c.body.len());
+                    if let Some(cell) = cell {
+                        here.push((Point::zero().transform(local), cell));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let origin = Point::zero().transform(transform);
+        let right = (origin.x + frame.width()).to_pt();
+        let bottom = (origin.y + frame.height()).to_pt();
+        // Typst may put the rest of a table straight into the page, where
+        // the frame's edges are not the table's.
+        let page = frame.kind() == FrameKind::Hard;
+        for (point, cell) in &here {
+            let (x, y) = (point.x.to_pt(), point.y.to_pt());
+            let table = || here.iter().filter(|h| h.1.table == cell.table);
+            // The nearest cell of this table that starts past this one's end.
+            let past = |end: usize, value: fn(&(Point, &table::Written)) -> (usize, f64)| {
+                table()
+                    .map(value)
+                    .filter(|(number, _)| *number >= end)
+                    .map(|(_, at)| at)
+                    .reduce(f64::min)
+            };
+            // Failing that, the border that closes this cell.
+            let border = |across: bool| {
+                lines
+                    .iter()
+                    .filter_map(|(from, to)| {
+                        let (from, to) = (
+                            (from.x.to_pt(), from.y.to_pt()),
+                            (to.x.to_pt(), to.y.to_pt()),
+                        );
+                        let (at, other, start, end, past) = if across {
+                            (from.0, to.0, from.1, to.1, (x, y))
+                        } else {
+                            (from.1, to.1, from.0, to.0, (y, x))
+                        };
+                        let (edge, near) = past;
+                        ((at - other).abs() < 0.1
+                            && at > edge + 3.0
+                            && start <= near + 2.0
+                            && end >= near + 2.0)
+                            .then_some(at)
+                    })
+                    .reduce(f64::min)
+            };
+            let far = past(cell.column + cell.columns, |h| (h.1.column, h.0.x.to_pt()))
+                .or_else(|| border(true))
+                .unwrap_or_else(|| {
+                    // The margins are taken to be the same on both sides.
+                    let left = table().map(|h| h.0.x.to_pt()).fold(x, f64::min);
+                    if page { right - left } else { right }
+                });
+            let low = past(cell.row + cell.rows, |h| (h.1.row, h.0.y.to_pt()))
+                .filter(|l| *l > y)
+                .or_else(|| border(false))
+                .unwrap_or_else(|| {
+                    let above = table()
+                        .map(|h| h.0.y.to_pt())
+                        .filter(|other| *other < y - 0.5)
+                        .reduce(f64::max);
+                    match above {
+                        Some(above) if page => y + (y - above),
+                        _ => bottom,
+                    }
+                });
+            out.push(PlacedCell {
+                x,
+                y,
+                width: far - x,
+                height: low - y,
+                from: cell.body.start,
+                to: cell.body.end,
+                table: cell.table,
+                row: cell.row,
+                column: cell.column,
+                rows: cell.rows,
+                columns: cell.columns,
+            });
+        }
+    }
+
+    /// Gives an empty cell somewhere for the caret to be.
+    fn fill_empty(&self, cells: &[PlacedCell], glyphs: &mut Vec<Glyph>) {
+        for cell in cells {
+            let empty = self
+                .main
+                .text()
+                .get(cell.from..cell.to)
+                .is_some_and(|t| t.trim().is_empty());
+            if empty && !glyphs.iter().any(|g| g.start == cell.from) {
+                let size = (cell.height - 2.0).clamp(4.0, 11.0);
+                glyphs.push(Glyph {
+                    x: cell.x + (cell.width / 2.0).min(7.0),
+                    y: cell.y + cell.height / 2.0 + size * 0.35,
+                    width: 0.0,
+                    size,
+                    start: cell.from,
+                    end: cell.from,
+                });
             }
         }
     }

@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { Component, ComponentState, Inline, InlineState, FontFamily, FormatOp, ParagraphOp, Picture, PlacedPicture, StyleInfo, StyleOp, Styles } from "./api";
+import { TableSettings, type TableAction } from "./TableSettings";
+import type { TableState } from "./api";
 import { ParagraphLayout } from "./ParagraphControls";
 import { ComponentDesign, ComponentStyles, isShape } from "./ComponentSettings";
 import { InlineSettings } from "./InlineSettings";
@@ -26,6 +28,9 @@ interface Props {
   inline: InlineState | null;
   restyleInline: (item: Inline) => void;
   removeInline: (keep: boolean) => void;
+  /** The table the caret is in. */
+  table: TableState | null;
+  changeTable: (change: TableAction) => void;
   /** Title and author. */
   document: ReactNode;
 }
@@ -152,7 +157,7 @@ function TextStyles({ character, format, paragraph, styles, restyle, fonts }: Pr
 
 export function Inspector(props: Props) {
   const [tab, setTab] = useState<"design" | "styles">("design");
-  const { picture, change, paragraph, arrange, disabled, component, reshape, remove, inline, restyleInline, removeInline } = props;
+  const { picture, change, paragraph, arrange, disabled, component, reshape, remove, inline, restyleInline, removeInline, table, changeTable } = props;
   if (disabled) return <>{props.document}</>;
   return (
     <div className="inspector" data-keeps-focus>
@@ -163,6 +168,7 @@ export function Inspector(props: Props) {
           </button>
         ))}
       </div>
+      {!picture && table && tab === "design" && <TableSettings table={table} change={changeTable} />}
       {!picture && inline && tab === "design" && (
         <InlineSettings item={inline.item} change={restyleInline} remove={removeInline} />
       )}
