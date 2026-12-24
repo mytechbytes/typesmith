@@ -203,3 +203,24 @@ preview and reading view and closed them.
 
 Not yet tried in the app: the Structure button, the size buttons inside the two
 views, typing with pages side by side, and the View menu entries.
+
+### Rulers, guides and grid
+
+- Rulers in centimetres, measured from the page's edge, follow the page the
+  caret is on. Dragging their markers sets the section's margins and the
+  paragraph's left, right and first-line indents. Indent markers are hidden in
+  tables, and in multi-column text they are measured from the page margins.
+- Guides are pulled from a ruler onto the page, moved by dragging and removed by
+  dragging off the page. They are remembered by the app for each file.
+- The grid is 0.25, 0.5 or 1 cm. Neither grid nor guides print.
+- With Snap on, resizing pictures, shapes, codes and table columns, and dragging
+  ruler markers, settle on a nearby grid line or guide.
+
+In the running app: dragged the left indent and left margin, pulled a guide,
+resized a rectangle onto it and saved. The file held exactly those values.
+
+Not yet tried in the app: moving and removing a guide, the other markers, table
+borders, other grid spacings and the View menu entries.
+
+Known limit, from before this work: a shape written by hand without a `stroke`
+setting is not selectable on the page.

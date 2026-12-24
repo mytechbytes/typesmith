@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from "react";
 import type { Edit, Page, Placed, PlacedCell, TableOp } from "./api";
 import type { TableAction } from "./TableSettings";
+import type { Axis, Guides } from "./rulers";
 import { area as areaOf, cellAt, cellIn, cellOf, columnEdges, inArea, rowHeight, within } from "./tables";
 import { caretAt, hit, move, pastEnd, type Direction } from "./caret";
 import { cellsToPaste, clipHtml, clipText, fromHtml, toHtml, toText, type Block, type TableClip } from "./clipboard";
@@ -65,11 +66,16 @@ interface Props {
   review: ReviewMark[];
   activeReview: string | null;
   openReview: (key: string) => void;
+  /** Guides placed over every page. */
+  guides: Guides;
+  /** Where a dragged edge should settle. */
+  snapper: (axis: Axis, value: number) => number;
+  grabGuide: (axis: Axis, index: number, event: MouseEvent) => void;
   /** A column or row border was dragged. */
   resizeTable: (op: TableOp) => void;
 }
 
-export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize, cellKey, changeTable, resizeTable, percent, copyCells, pasteMenu, review, activeReview, openReview }: Props) {
+export function DesignView({ pages, pictures, source, cursor, anchor, zoom, locked, select, edit, fragment, level, symbols, band, doubleClick, leave, picture, resize, cellKey, changeTable, resizeTable, percent, copyCells, pasteMenu, review, activeReview, openReview, guides, snapper, grabGuide }: Props) {
   /** How far a corner is being dragged, in points. */
   const [sizing, setSizing] = useState<{ dx: number; dy: number } | null>(null);
   const [composing, setComposing] = useState(false);
@@ -446,8 +452,8 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
     const moved = (e: globalThis.MouseEvent) => ({
       x,
       y,
-      dx: x < 0 ? 0 : (e.clientX - clientX) / scale,
-      dy: y < 0 ? 0 : (e.clientY - clientY) / scale,
+      dx: x < 0 ? 0 : snapper("x", x + (e.clientX - clientX) / scale) - x,
+      dy: y < 0 ? 0 : snapper("y", y + (e.clientY - clientY) / scale) - y,
     });
     const follow = (e: globalThis.MouseEvent) => setShift(moved(e));
     const finish = (e: globalThis.MouseEvent) => {
@@ -516,14 +522,19 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
   };
 
   /** Follows a corner drag, and keeps the size where it is let go. */
-  const startResize = (event: MouseEvent, corner: string, max: number) => {
+  const startResize = (event: MouseEvent, corner: string, box: { x: number; y: number; width: number; height: number }, max: number) => {
     event.preventDefault();
     event.stopPropagation();
     const { clientX, clientY } = event;
     // Dragging away from the middle makes it larger.
+    // The edge under the pointer is what settles on a line.
+    const east = corner.endsWith("e");
+    const south = corner.startsWith("s");
+    const right = box.x + (east ? box.width : 0);
+    const bottom = box.y + (south ? box.height : 0);
     const moved = (e: globalThis.MouseEvent) => ({
-      dx: ((e.clientX - clientX) * (corner.endsWith("e") ? 1 : -1)) / scale,
-      dy: ((e.clientY - clientY) * (corner.startsWith("s") ? 1 : -1)) / scale,
+      dx: (snapper("x", right + (e.clientX - clientX) / scale) - right) * (east ? 1 : -1),
+      dy: (snapper("y", bottom + (e.clientY - clientY) / scale) - bottom) * (south ? 1 : -1),
     });
     const follow = (e: globalThis.MouseEvent) => setSizing(moved(e));
     const finish = (e: globalThis.MouseEvent) => {
@@ -606,7 +617,7 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
                         <span
                           key={corner}
                           className={`handle ${corner}`}
-                          onMouseDown={(event) => startResize(event, corner, page.width)}
+                          onMouseDown={(event) => startResize(event, corner, found, page.width)}
                         />
                       ))}
                   </span>
@@ -624,6 +635,18 @@ export function DesignView({ pages, pictures, source, cursor, anchor, zoom, lock
                 />
               ))}
           {!locked && borders(page)}
+          {(["x", "y"] as const).flatMap((axis) =>
+            guides[axis].map((at, i) => (
+              <span
+                key={`${axis} ${i}`}
+                className={`placed ${axis}`}
+                title="Drag to move. Drag off the page to remove."
+                style={axis === "x" ? { left: at * scale } : { top: at * scale }}
+                onMouseDown={(event) => grabGuide(axis, i, event)}
+                onClick={(event) => event.stopPropagation()}
+              />
+            )),
+          )}
           {shift && page.cells.some((c) => c.table === cell?.table) && (
             <span
               className={shift.x < 0 ? "guide row" : "guide column"}

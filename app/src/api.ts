@@ -114,6 +114,7 @@ export interface Margins {
   top: number | null;
   bottom: number | null;
   left: number | null;
+  right: number | null;
 }
 
 export interface Headers {

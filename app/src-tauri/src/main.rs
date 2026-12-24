@@ -75,6 +75,7 @@ struct Margins {
     top: Option<f64>,
     bottom: Option<f64>,
     left: Option<f64>,
+    right: Option<f64>,
 }
 
 fn headers(text: &str) -> Headers {
@@ -85,6 +86,7 @@ fn headers(text: &str) -> Headers {
                 top: setup.top,
                 bottom: setup.bottom,
                 left: setup.left,
+                right: setup.right,
             }
         })
         .collect();

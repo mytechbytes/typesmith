@@ -33,12 +33,13 @@ function margin(page: Page, set: number | null) {
   return set === null ? (2.5 / 21) * Math.min(page.width, page.height) : set * CM;
 }
 
-function margins(page: Page, headers: Headers) {
+export function margins(page: Page, headers: Headers) {
   const set = headers.sections[page.section];
   return {
     top: margin(page, set?.top ?? null),
     bottom: margin(page, set?.bottom ?? null),
     left: margin(page, set?.left ?? null),
+    right: margin(page, set?.right ?? null),
   };
 }
 

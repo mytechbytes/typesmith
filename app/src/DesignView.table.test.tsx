@@ -42,6 +42,9 @@ function show(cursor: number, anchor: number | null = null) {
         review={[]}
         activeReview={null}
         openReview={() => {}}
+        guides={{ x: [], y: [] }}
+        snapper={(_, value) => value}
+        grabGuide={() => {}}
         pages={[page]}
         pictures={new Map()}
         source={new Uint8Array(40)}

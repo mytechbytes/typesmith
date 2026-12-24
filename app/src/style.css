@@ -226,3 +226,41 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .work.across .design { flex-direction: row; flex-wrap: wrap; justify-content: safe center; align-content: flex-start; }
 .work.across .design .page { margin-inline: 0; }
 .work.across .design .notice { flex-basis: 100%; }
+
+/* Rulers along the top and left of the pages. */
+.ruled { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.ruled.shown { grid-template-columns: 20px minmax(0, 1fr); grid-template-rows: 20px minmax(0, 1fr); }
+.ruled > .design, .ruled > .welcome { min-width: 0; min-height: 0; overflow: auto; }
+.ruled.shown > .design { grid-area: 2 / 2; }
+.ruled .corner { grid-area: 1 / 1; font-size: 9px; text-align: center; line-height: 20px; background: var(--panel); }
+.ruler { position: relative; overflow: hidden; background: var(--canvas); user-select: none; font-size: 9px; }
+.ruler.x { grid-area: 1 / 2; border-bottom: 1px solid var(--line); }
+.ruler.y { grid-area: 2 / 1; border-right: 1px solid var(--line); }
+.ruler span { position: absolute; }
+.ruler .paper { background: white; }
+.ruler.x .paper, .ruler.x .margin { top: 2px; bottom: 2px; }
+.ruler.y .paper, .ruler.y .margin { left: 2px; right: 2px; }
+.ruler .margin { background: #c9d2dc; }
+.ruler .tick { color: #333; pointer-events: none; }
+.ruler.x .tick { top: 5px; height: 10px; border-left: 1px solid #888; padding-left: 2px; line-height: 10px; }
+.ruler.x .tick.half { top: 8px; height: 4px; }
+.ruler.y .tick { left: 5px; width: 10px; border-top: 1px solid #888; line-height: 10px; }
+.ruler.y .tick.half { left: 8px; width: 4px; }
+.ruler .marker { background: #1a5fd0; z-index: 1; }
+.ruler.x .marker { cursor: ew-resize; width: 9px; height: 6px; margin-left: -4.5px; }
+.ruler.y .marker { cursor: ns-resize; height: 9px; width: 7px; margin-top: -4.5px; left: 0; }
+.ruler .marker.marginLeft, .ruler .marker.marginRight { top: 6px; width: 7px; height: 7px; margin-left: -3.5px; background: #555; }
+.ruler .marker.marginTop, .ruler .marker.marginBottom { left: 6px; height: 5px; width: 9px; margin-top: -2.5px; background: #555; }
+.ruler .marker.first { top: 0; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.ruler .marker.left, .ruler .marker.right { bottom: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+
+/* The grid and placed guides lie over the page and never print. */
+.work.grid .design .page::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(to right, rgb(60 110 200 / 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(60 110 200 / 0.18) 1px, transparent 1px);
+  background-size: var(--grid) var(--grid);
+}
+.page .placed { position: absolute; z-index: 2; }
+.page .placed.x { inset-block: 0; width: 5px; margin-left: -2px; cursor: ew-resize; background: linear-gradient(to right, transparent 2px, #d0259a 2px 3px, transparent 3px); }
+.page .placed.y { inset-inline: 0; height: 5px; margin-top: -2px; cursor: ns-resize; background: linear-gradient(to bottom, transparent 2px, #d0259a 2px 3px, transparent 3px); }

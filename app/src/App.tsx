@@ -18,7 +18,7 @@ import type { Settings } from "./settings";
 import { invoke as send } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import type {
   DataInfo, Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Code, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles, TableState } from "./api";
 import { fromHtml, type Block, cellsToPaste, type TableClip } from "./clipboard";
@@ -36,7 +36,7 @@ import { cellOf, scopeCells, type Scope } from "./tables";
 import { PictureBar } from "./PictureBar";
 import { CM, dragged, escapeMarkup, plainText, reshaped, resized, withPictures } from "./pictures";
 import { Field } from "./fields";
-import { band, editable, kindOf, marginAt, regionAt, sheetFor, shownOn, type Kind } from "./header";
+import { band, editable, kindOf, marginAt, margins, regionAt, sheetFor, shownOn, type Kind } from "./header";
 import { caretAt, hit } from "./caret";
 import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
 import { DesignView, SCALE } from "./DesignView";
@@ -49,6 +49,8 @@ import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } 
 import { Ribbon } from "./Ribbon";
 import { SourceView } from "./SourceView";
 import { Reader } from "./Reader";
+import { RulerFrame } from "./RulerFrame";
+import { CM as RULER_CM, GRID_STEPS, NO_GUIDES, parseGuides, snap as settle, type Axis, type Guides, type Marker } from "./rulers";
 import { fitPage, type Presentation } from "./views";
 
 const stored = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
@@ -90,10 +92,16 @@ export function App() {
   const [viewing, setViewing] = useState(false);
   const [presenting, setPresenting] = useState<Presentation | null>(null);
   const [sideBySide, setSideBySide] = useState(() => stored("pages", "") === "across");
+  const [rulers, setRulers] = useState(() => stored("rulers", "") === "shown");
+  const [grid, setGrid] = useState(() => stored("grid", "") === "shown");
+  const [gridStep, setGridStep] = useState(() => Number(stored("gridStep", "0.5")) || 0.5);
+  const [snapping, setSnapping] = useState(() => stored("snap", "") !== "off");
+  const [allGuides, setAllGuides] = useState(() => parseGuides(localStorage.getItem("guides")));
   // Nothing is edited while only the pages are on screen.
   viewingNow = viewing || presenting !== null;
   /** Whose comments and changes are shown; "" is everyone. */
   const [from, setFrom] = useState("");
+  const clearing = useRef(() => {});
   const stepping = useRef((_forward: boolean) => {});
   /** For callbacks that outlive a render. */
   const review = useRef({ author: "", tracked: NOT_TRACKED });
@@ -784,6 +792,10 @@ export function App() {
         },
         pagesAcross: () => setSideBySide((on) => !on),
         reading: () => setPresenting("reading"),
+        rulers: () => setRulers((on) => !on),
+        grid: () => setGrid((on) => !on),
+        snap: () => setSnapping((on) => !on),
+        clearGuides: () => clearing.current(),
         printPreview: () => setPresenting("preview"),
         header: () => enter("header", caretPage.current),
         footer: () => enter("footer", caretPage.current),
@@ -975,6 +987,11 @@ export function App() {
 
   useEffect(() => localStorage.setItem("layout", JSON.stringify(layout)), [layout]);
   useEffect(() => localStorage.setItem("zoom", String(zoom)), [zoom]);
+  useEffect(() => localStorage.setItem("rulers", rulers ? "shown" : ""), [rulers]);
+  useEffect(() => localStorage.setItem("grid", grid ? "shown" : ""), [grid]);
+  useEffect(() => localStorage.setItem("gridStep", String(gridStep)), [gridStep]);
+  useEffect(() => localStorage.setItem("snap", snapping ? "" : "off"), [snapping]);
+  useEffect(() => localStorage.setItem("guides", JSON.stringify(allGuides)), [allGuides]);
   useEffect(() => localStorage.setItem("pages", sideBySide ? "across" : ""), [sideBySide]);
   useEffect(() => localStorage.setItem("ribbon", ribbonClosed ? "closed" : ""), [ribbonClosed]);
   useEffect(() => {
@@ -1436,7 +1453,71 @@ export function App() {
     ),
   };
   const panels = { layout, setLayout, content };
-  const active = [view, ...(sideBySide ? ["pagesAcross"] : []), ...(tracked.on ? ["track"] : []), ...(showMarkup ? ["markup"] : []), ...(viewing ? ["viewing"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
+
+  const scale = (SCALE * zoom) / 100;
+  const guideFile = snapshot.tabs.find((t) => t.id === document?.id)?.path ?? `tab ${document?.id}`;
+  const placed = allGuides[guideFile] ?? NO_GUIDES;
+  /** A guide being dragged; `at` is null while the pointer is off the pages. */
+  const [moving, setMoving] = useState<{ axis: Axis; index: number; at: number | null } | null>(null);
+  const guides = useMemo<Guides>(() => {
+    if (!moving) return placed;
+    const line = [...placed[moving.axis]];
+    if (moving.at === null) line.splice(moving.index, 1);
+    else line[moving.index] = moving.at;
+    return { ...placed, [moving.axis]: line };
+  }, [placed, moving]);
+  const gridPoints = grid ? gridStep * RULER_CM : null;
+  const snapper = (axis: Axis, value: number) => (snapping ? settle(value, placed[axis], gridPoints, 6 / scale) : value);
+  const keepGuides = (next: Guides) => setAllGuides((all) => ({ ...all, [guideFile]: next }));
+  clearing.current = () => keepGuides(NO_GUIDES);
+  /** Follows a guide being placed or moved. Letting go off the pages drops it. */
+  const dragGuide = (axis: Axis, index: number, event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const where = (e: MouseEvent) => {
+      for (const sheet of window.document.querySelectorAll(".design .page")) {
+        const box = sheet.getBoundingClientRect();
+        if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) continue;
+        const at = (axis === "x" ? e.clientX - box.left : e.clientY - box.top) / scale;
+        return snapping && gridPoints ? settle(at, [], gridPoints, 6 / scale) : at;
+      }
+      return null;
+    };
+    const follow = (e: MouseEvent) => setMoving({ axis, index, at: where(e) });
+    const finish = (e: MouseEvent) => {
+      window.removeEventListener("mousemove", follow);
+      window.removeEventListener("mouseup", finish);
+      setMoving(null);
+      const at = where(e);
+      const line = [...placed[axis]];
+      // A click that did not move leaves a placed guide where it is.
+      if (at === null) line.splice(index, 1);
+      else if (e.clientX !== event.clientX || e.clientY !== event.clientY) line[index] = at;
+      keepGuides({ ...placed, [axis]: line });
+    };
+    window.addEventListener("mousemove", follow);
+    window.addEventListener("mouseup", finish);
+  };
+  const grabGuide = (axis: Axis, index: number, event: ReactMouseEvent) => dragGuide(axis, index, event);
+
+  const rulerPage = view === "design" && pages.length ? caretAt(pages, source, cursor).page : 0;
+  const rulerSize = pages[rulerPage] ?? null;
+  const measure = (name: string) => (Number(paragraph[name]) || 0) * RULER_CM;
+  const setMarker = (marker: Marker, value: number) => {
+    const style = marker === "left" || marker === "right" || marker === "first" ? marker : null;
+    if (style) return arrange({ op: "set", style, value: value ? String(value) : null });
+    const side = { marginLeft: "left", marginRight: "right", marginTop: "top", marginBottom: "bottom" }[marker as "marginLeft"];
+    run(async () => {
+      const target = open.current;
+      if (!target) return;
+      const at = cursors.current.get(target.id) ?? 0;
+      const found = await invoke<{ section: number; setup: PageSetup } | null>("page_setup", { id: target.id, at });
+      if (!found) return void setNotice("This page is set up by code. Edit it in Source view.");
+      const setup = { ...found.setup, [side]: value };
+      return invoke<Snapshot>("set_page_setup", { id: target.id, setup, section: found.section, cursor: at });
+    });
+  };
+  const active = [view, ...(rulers ? ["rulers"] : []), ...(grid ? ["grid"] : []), ...(snapping ? ["snap"] : []), ...(sideBySide ? ["pagesAcross"] : []), ...(tracked.on ? ["track"] : []), ...(showMarkup ? ["markup"] : []), ...(viewing ? ["viewing"] : []), ...Object.entries(layout.panels).flatMap(([name, p]) => (p.visible ? [`panel:${name}`] : []))];
 
   return (
     <div className="shell">
@@ -1446,6 +1527,18 @@ export function App() {
         active={active}
         run={command}
         custom={{
+          Show: (
+            <label>
+              Grid
+              <select value={gridStep} onChange={(e) => setGridStep(Number(e.target.value))}>
+                {GRID_STEPS.map((step) => (
+                  <option key={step} value={step}>
+                    {step} cm
+                  </option>
+                ))}
+              </select>
+            </label>
+          ),
           Font: (
             <FontControls
               fonts={fonts}
@@ -1598,7 +1691,10 @@ export function App() {
         />
       )}
 
-      <div className={sideBySide ? "work across" : "work"}>
+      <div
+        className={["work", sideBySide && "across", grid && "grid"].filter(Boolean).join(" ")}
+        style={{ "--grid": `${gridStep * RULER_CM * scale}px` } as CSSProperties}
+      >
         <DockColumn side="left" {...panels} />
         {!document ? (
           <main className="welcome">
@@ -1616,6 +1712,17 @@ export function App() {
             ))}
           </main>
         ) : view === "design" ? (
+          <RulerFrame
+            shown={rulers}
+            page={rulerPage}
+            size={rulerSize}
+            scale={scale}
+            margins={rulerSize ? margins(rulerSize, headers) : null}
+            indents={table ? null : { left: measure("left"), right: measure("right"), first: measure("first") }}
+            snapper={snapper}
+            set={setMarker}
+            pull={(axis, event) => dragGuide(axis, placed[axis].length, event)}
+          >
           <DesignView
             key={id}
             pages={pages}
@@ -1630,6 +1737,9 @@ export function App() {
             fragment={fragment}
             level={(by) => arrange({ op: "level", by })}
             symbols={symbols}
+            guides={guides}
+            snapper={snapper}
+            grabGuide={grabGuide}
             review={[
               ...(proofed?.language ?? [])
                 .filter((f) => !ignored.has(findingKey(f)))
@@ -1688,6 +1798,7 @@ export function App() {
               });
             }}
           />
+          </RulerFrame>
         ) : (
           <SourceView
             key={id}

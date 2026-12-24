@@ -1,4 +1,7 @@
 import {
+  Eraser,
+  Magnet,
+  Grid3x3,
   Maximize,
   FileSearch,
   BookOpenText,
@@ -107,6 +110,10 @@ export const commands: Record<string, Command> = {
   printPreview: { label: "Print Preview", icon: FileSearch, help: "Look over whole pages as they will print", needsDocument: doc },
   fitPage: { label: "Fit Page", icon: Maximize, help: "Show a whole page", needsDocument: doc },
   pagesAcross: { label: "Side by Side", icon: Columns3, help: "Show pages next to each other" },
+  rulers: { label: "Rulers", icon: Ruler, help: "Show or hide the rulers" },
+  grid: { label: "Grid", icon: Grid3x3, help: "Show or hide the grid" },
+  snap: { label: "Snap", icon: Magnet, help: "Settle drags on the grid and guides" },
+  clearGuides: { label: "Clear Guides", icon: Eraser, help: "Remove every guide of this document", needsDocument: doc },
   "panel:proof": { label: "Check Document", icon: SpellCheck, help: "Check spelling, grammar and accessibility" },
   help: { label: "Getting Started", icon: HelpCircle, help: "Guides and shortcuts", later: 7 },
 };
@@ -152,6 +159,7 @@ export const ribbon: Record<string, Group[]> = {
   View: [
     { name: "Views", items: ["design", "source", "reading", "printPreview"] },
     { name: "Pages", items: ["fitPage", "pagesAcross", "panel:structure"] },
+    { name: "Show", items: ["rulers", "grid", "snap", "clearGuides"] },
     { name: "Appearance", items: ["ribbon", "theme"] },
     { name: "Code", items: ["panel:code"] },
   ],
