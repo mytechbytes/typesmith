@@ -82,6 +82,10 @@ main { flex: 1; min-width: 0; overflow: auto; }
 .panel form { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .panel label { width: 100%; }
 .empty { opacity: 0.6; margin: 4px; }
+.data { display: flex; flex-direction: column; gap: 6px; padding: 4px; }
+.data label { display: flex; flex-direction: column; gap: 2px; }
+.data textarea { font-family: ui-monospace, monospace; font-size: 12px; resize: vertical; }
+.data .outline em { opacity: 0.6; margin-left: 6px; }
 
 aside { display: flex; gap: 8px; align-items: center; padding: 4px 12px; color: light-dark(#a8231a, #ff8f85); border-top: 1px solid var(--line); }
 footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; border-top: 1px solid var(--line); }

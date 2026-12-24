@@ -1,4 +1,5 @@
 use crate::component::{self, Component};
+use crate::data;
 use crate::inline::{self, Inline};
 use crate::picture::{self, Picture};
 use crate::table;
@@ -651,6 +652,13 @@ impl Renderer {
             | SyntaxKind::Shorthand
             | SyntaxKind::SmartQuote => Some(node.range()),
             SyntaxKind::FuncCall => {
+                // A data field stands for its whole call.
+                if let Some(start) = node.range().start.checked_sub(1)
+                    && let Some(source) = self.main.text().get(start..node.range().end)
+                    && data::parse(source).is_some()
+                {
+                    return Some(start..node.range().end);
+                }
                 // A page number stands for the whole `#context` expression.
                 let mut parent = node.parent();
                 while let Some(found) = parent {

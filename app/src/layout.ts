@@ -1,5 +1,5 @@
 /** Where the panels are. Kept apart from the components so it can be tested. */
-export type PanelId = "structure" | "diagnostics" | "properties";
+export type PanelId = "structure" | "diagnostics" | "properties" | "data";
 export type Dock = "left" | "right" | "float";
 
 export interface Panel {
@@ -23,6 +23,7 @@ export const titles: Record<PanelId, string> = {
   structure: "Document Structure",
   diagnostics: "Diagnostics",
   properties: "Properties",
+  data: "Data",
 };
 
 const floating = { minimized: false, x: 160, y: 180, width: 280, height: 260 };
@@ -34,6 +35,7 @@ export const defaultLayout: Layout = {
     structure: { ...floating, visible: true, dock: "left" },
     diagnostics: { ...floating, visible: false, dock: "left" },
     properties: { ...floating, visible: true, dock: "right" },
+    data: { ...floating, visible: false, dock: "left" },
   },
 };
 
@@ -73,6 +75,7 @@ export function parseLayout(stored: string | null): Layout {
       structure: panel("structure"),
       diagnostics: panel("diagnostics"),
       properties: panel("properties"),
+      data: panel("data"),
     },
   };
 }

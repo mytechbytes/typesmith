@@ -4,6 +4,7 @@ use serde::Deserialize;
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::data;
 use crate::find::{Query, search};
 use crate::format::{FormatOp, Styles, format, styles_of};
 use crate::fragment::{Block, fragment, to_source};
@@ -261,6 +262,9 @@ impl Document {
                     self.commit(start..*at, String::new(), *at, start, false);
                     return Ok(start);
                 }
+                if let Some(result) = self.remove_field(*at, true) {
+                    return result;
+                }
                 if let Some(length) = picture_before(&self.text()[..*at]) {
                     let start = at - length;
                     let (cursor, _) = self.picture(&PictureOp::Remove { at: start })?;
@@ -281,6 +285,9 @@ impl Document {
                     .or_else(|_| self.erase(range, *at))
             }
             Edit::Delete { at } => {
+                if let Some(result) = self.remove_field(*at, false) {
+                    return result;
+                }
                 let mut range = self.forward(*at)?;
                 // Joining the next block takes its marker with it.
                 if let Some(end) = self.marker_after(range.end) {
@@ -468,7 +475,7 @@ impl Document {
         }
     }
 
-    fn check(&self, at: usize) -> Result<(), EditError> {
+    pub(crate) fn check(&self, at: usize) -> Result<(), EditError> {
         self.text()
             .is_char_boundary(at)
             .then_some(())
@@ -1328,6 +1335,20 @@ fn collect(
         && node
             .children()
             .any(|c| c.kind() == SyntaxKind::Markup && covers(&c.range()));
+    // A selected data field goes as a whole, with its `#`.
+    if kind == SyntaxKind::FuncCall
+        && data::parse(&format!("#{}", node.get().full_text())).is_some()
+        && range.start < own.start
+        && own.end <= range.end
+    {
+        // And the `;` that kept it apart from what follows.
+        let end = node
+            .next_sibling_with_trivia()
+            .filter(|n| n.kind() == SyntaxKind::Semicolon)
+            .map_or(own.end, |n| n.range().end);
+        removed.push(own.start - 1..end);
+        return;
+    }
     if element && (covers(&own) || emptied) && !has_code(node) {
         removed.push(own);
         return;

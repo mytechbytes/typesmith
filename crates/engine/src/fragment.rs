@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use typst_syntax::ast::{self, AstNode};
 use typst_syntax::{LinkedNode, Source, SyntaxKind};
 
+use crate::data;
 use crate::document::{escape, is_prose};
 use crate::format::{Layer, Styles, layer};
 
@@ -137,6 +138,11 @@ impl Reader {
             }
             SyntaxKind::LetBinding | SyntaxKind::SetRule | SyntaxKind::ShowRule => return,
             SyntaxKind::FuncCall => {
+                // A data field is copied as the braces that make it again.
+                if let Some(path) = data::parse(&format!("#{}", node.get().full_text())) {
+                    self.push(&format!("{{{{{path}}}}}"), &style);
+                    return;
+                }
                 if let Some(call) = node.get().cast::<ast::FuncCall>() {
                     match call.callee().to_untyped().full_text().as_str() {
                         "strong" => style.bold = true,

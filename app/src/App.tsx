@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles, TableState } from "./api";
+import type {
+  DataInfo, Diagnostic, Edit, FontFamily, FormatOp, Page, PageSetup, PictureOp, Inline, InlineState, Component, Placed, ComponentState, HeaderOp, Headers, ParagraphOp, Query, Snapshot, StyleInfo, StyleOp, Styles, TableState } from "./api";
 import { fromHtml, type Block, cellsToPaste, type TableClip } from "./clipboard";
 import { everything, wordAt, type Range } from "./selection";
 import { FindBar } from "./FindBar";
@@ -23,6 +24,7 @@ import { ParagraphControls, ParagraphLayout } from "./ParagraphControls";
 import { DesignView, SCALE } from "./DesignView";
 import { atLine, fromEditor } from "./offsets";
 import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
+import { DataPanel } from "./DataPanel";
 import { DockColumn, FloatingPanels } from "./Panels";
 import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } from "./layout";
 import { Ribbon } from "./Ribbon";
@@ -846,7 +848,57 @@ export function App() {
     goTo(fromEditor(document.text, atLine(lines, problem.line, problem.column!)));
   };
 
+  const [dataInfo, setDataInfo] = useState<DataInfo | null>(null);
+  const [dataRevision, setDataRevision] = useState(0);
+  useEffect(() => {
+    const id = document?.id;
+    if (id === undefined) return setDataInfo(null);
+    let latest = true;
+    void invoke<DataInfo>("data_info", { id }).then((found) => latest && setDataInfo(found));
+    return () => {
+      latest = false;
+    };
+  }, [document?.id, document?.text, snapshot, dataRevision]);
+  const selectedField =
+    dataInfo?.fields.find((f) =>
+      anchor !== null && anchor !== cursor
+        ? f.from === Math.min(anchor, cursor) && f.to === Math.max(anchor, cursor)
+        : f.from < cursor && cursor <= f.to,
+    ) ?? null;
+  /** Lays the page out again after the data changed. */
+  const refreshData = () => {
+    setDataRevision((r) => r + 1);
+    void render(performance.now());
+  };
+  const changeData = (command: "save_data" | "load_data", args: Record<string, unknown> = {}) =>
+    run(async () => {
+      if (!open.current) return;
+      await invoke(command, { id: open.current.id, ...args });
+      // Loading may have saved the document first.
+      const next = await invoke<Snapshot>("state");
+      refreshData();
+      return next;
+    });
+
   const content = {
+    data: (
+      <DataPanel
+        info={dataInfo}
+        selected={selectedField}
+        disabled={!document || view !== "design" || failed > 0}
+        insert={(path) => {
+          const other = anchor ?? cursor;
+          onDocument("data_field", {
+            op: { op: "insert", from: Math.min(cursor, other), to: Math.max(cursor, other), path, file: "" },
+          });
+        }}
+        change={(at, path) => onDocument("data_field", { op: { op: "change", at, path } })}
+        remove={(at) => onDocument("data_field", { op: { op: "remove", at } })}
+        save={(text) => changeData("save_data", { text })}
+        load={() => changeData("load_data")}
+        reload={refreshData}
+      />
+    ),
     structure: <Structure document={document} go={goTo} />,
     diagnostics: <Diagnostics found={diagnostics} go={goToProblem} />,
     properties: (

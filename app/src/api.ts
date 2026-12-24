@@ -1,6 +1,18 @@
 import type { Glyph } from "./caret";
 import type { Block, TableClip } from "./clipboard";
 
+export interface DataField {
+  from: number;
+  to: number;
+  path: string;
+}
+
+export interface DataInfo {
+  file: string | null;
+  text: string | null;
+  fields: DataField[];
+}
+
 export interface Tab {
   id: number;
   name: string;

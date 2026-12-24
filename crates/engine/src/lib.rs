@@ -2,6 +2,7 @@
 //! compiled for display and export, and visual edits are small patches to it.
 
 mod component;
+mod data;
 mod document;
 mod find;
 mod format;
@@ -19,6 +20,7 @@ mod symbols;
 mod table;
 
 pub use component::{Component, ComponentOp, Kind, component_at};
+pub use data::{DataField, DataOp, data_fields, data_file, is_path, typed_field};
 pub use document::{Document, Edit, EditError, Replaced};
 pub use find::{Query, find};
 pub use format::{Case, FormatOp, Styles, styles_of};

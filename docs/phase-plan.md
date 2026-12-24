@@ -67,6 +67,8 @@ borders, line numbering and ruler dragging are deferred and not yet assigned to 
 
 Phase 4 is delivered in [parts](phase-4.md).
 
+Phase 5 is delivered in [parts](phase-5.md).
+
 Release v0.1 (Studio only) can follow Phase 5, the MVP release follows Phase 8, and version 1 follows Phase 11.
 
 ## 5. Checks that apply to every phase

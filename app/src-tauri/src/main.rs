@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod data;
 mod menu;
 
 use std::path::{Path, PathBuf};
@@ -180,8 +181,14 @@ fn save_tab(handle: &AppHandle, id: u32, choose: bool) -> Result<bool, String> {
             .unwrap()
             .save(id, chosen.as_deref(), overwrite)
     };
+    let before = existing.as_deref().and_then(Path::parent);
     match save(false) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            if let Some(file) = &chosen {
+                data::carry(&app, id, before, file);
+            }
+            Ok(true)
+        }
         Err(Error::ChangedOnDisk) => {
             let text =
                 format!("“{name}” was changed by another program. Replace it with this version?");
@@ -374,6 +381,7 @@ fn apply(app: State<App>, id: u32, edit: Edit) -> Result<Snapshot, String> {
         .document
         .apply(&edit)
         .map_err(|_| "That part of the document is code. Edit it in Source view.".to_owned())?;
+    let cursor = data::bind_typed(tab, &edit, cursor);
     Ok(snapshot(&workspace, Some(cursor)))
 }
 
@@ -967,6 +975,10 @@ fn main() {
             page_setup,
             picture,
             insert_picture,
+            data::data_info,
+            data::data_field,
+            data::save_data,
+            data::load_data,
             component,
             inline,
             inline_state,

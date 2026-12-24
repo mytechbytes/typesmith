@@ -296,9 +296,11 @@ fn valid(setup: &PageSetup) -> bool {
 
 /// Where a new rule goes: after the document's leading rules.
 fn insertion(text: &str) -> usize {
-    text.find("// styles:end")
+    let styles = text
+        .find("// styles:end")
         .map(|at| at + text[at..].find('\n').map_or(text.len() - at, |i| i + 1))
-        .unwrap_or(0)
+        .unwrap_or(0);
+    styles.max(crate::data::definition_end(text))
 }
 
 /// The text with `target` set to `parts`, keeping the arguments not in `names`.

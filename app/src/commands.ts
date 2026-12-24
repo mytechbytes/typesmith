@@ -1,4 +1,5 @@
 import {
+  Braces,
   Hash, PanelBottom, SeparatorHorizontal,
   BookMarked, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    MessageSquare, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
@@ -38,6 +39,7 @@ export const commands: Record<string, Command> = {
   "panel:structure": { label: "Structure", icon: TableOfContents, help: "Show or hide Document Structure" },
   "panel:diagnostics": { label: "Diagnostics", icon: SpellCheck, help: "Show or hide Diagnostics" },
   "panel:properties": { label: "Properties", icon: Settings2, help: "Show or hide Properties" },
+  "panel:data": { label: "Data", icon: Braces, help: "Show or hide sample data and fields" },
   resetLayout: { label: "Reset Layout", icon: RotateCcw, help: "Restore the default panels" },
 
   print: { label: "Print", icon: Printer, help: "Print the document", later: 7 },
@@ -120,7 +122,7 @@ export const ribbon: Record<string, Group[]> = {
     { name: "Appearance", items: ["ribbon", "theme"] },
   ],
   Window: [
-    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties"] },
+    { name: "Panels", items: ["panel:structure", "panel:diagnostics", "panel:properties", "panel:data"] },
     { name: "Layout", items: ["resetLayout"] },
   ],
   Help: [{ name: "Help", items: ["help"] }],
