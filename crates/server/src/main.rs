@@ -1,18 +1,23 @@
 //! TypeSmith Server: renders report templates on a machine without a screen.
 
 mod config;
+mod database;
 mod http;
 mod keys;
 mod pool;
 mod render;
+mod report;
+mod source;
 mod store;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::config::Config;
+use crate::database::Database;
 use crate::keys::Scope;
 use crate::pool::{Limits, Pool};
 use crate::render::{Failure, Job};
@@ -30,7 +35,7 @@ Usage:
   typesmith-server key create [--publish] [--name <label>]
   typesmith-server key list
   typesmith-server key revoke <id>
-  typesmith-server render <template folder> [--data <file.json>] -o <file.pdf>
+  typesmith-server render <template folder> [--data <file.json> | --params <file.json>] -o <file.pdf>
 
 Settings come from config.toml here, or the file --config names. An option
 takes the place of the same setting in the file.
@@ -82,6 +87,11 @@ impl Arguments {
     }
 }
 
+fn database(config: &Config) -> Result<Database, String> {
+    let timeout = Duration::from_secs(config.timeout_seconds as u64);
+    Database::new(&config.connections, timeout, config.max_rows)
+}
+
 fn pool(config: &Config, workers: usize) -> Result<Pool, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let limits = Limits {
@@ -118,6 +128,7 @@ async fn serve(words: &[String]) -> Result<(), String> {
     let no_keys = store.keys()?.iter().all(|k| k.revoked_at.is_some());
     let server = http::Server {
         store: Mutex::new(store),
+        database: database(&config)?,
         pool: pool(&config, config.workers)?,
     };
     let router = http::router(server, config.max_request_bytes);
@@ -264,6 +275,10 @@ fn key(words: &[String]) -> Result<(), String> {
 /// What went wrong, with each problem on a line of its own.
 fn explained(failure: Failure) -> String {
     let mut text = failure.message;
+    if let Some(detail) = failure.detail {
+        text.push(' ');
+        text.push_str(&detail);
+    }
     for problem in failure.problems {
         text.push_str("\n  ");
         text.push_str(&problem);
@@ -276,6 +291,7 @@ async fn render_once(words: &[String]) -> Result<(), String> {
         words,
         &[
             "--data",
+            "--params",
             "-o",
             "--config",
             "--timeout-seconds",
@@ -287,20 +303,23 @@ async fn render_once(words: &[String]) -> Result<(), String> {
         return Err("Give one template folder.".into());
     };
     let output = arguments.text("-o").ok_or("Give -o <file.pdf>.")?;
-    let data = match arguments.text("--data") {
-        Some(file) => {
-            std::fs::read_to_string(file).map_err(|e| format!("Cannot read {file}: {e}"))?
-        }
-        None => "{}".into(),
+    let read =
+        |file: &str| std::fs::read_to_string(file).map_err(|e| format!("Cannot read {file}: {e}"));
+    let data = arguments.text("--data").map(read).transpose()?;
+    let params = match arguments.text("--params").map(read).transpose()? {
+        Some(text) => Some(
+            serde_json::from_str::<BTreeMap<_, _>>(&text)
+                .map_err(|e| format!("The parameters must be a JSON object: {e}"))?,
+        ),
+        None => None,
     };
-    let job = Job {
-        folder: PathBuf::from(folder),
-        data,
-    };
-    let rendered = pool(&arguments.config()?, 1)?
-        .render(&job)
+    let config = arguments.config()?;
+    let folder = PathBuf::from(folder);
+    let data = source::data(&database(&config)?, &folder, data, params)
         .await
         .map_err(explained)?;
+    let job = Job { folder, data };
+    let rendered = pool(&config, 1)?.render(&job).await.map_err(explained)?;
     for warning in rendered.warnings {
         eprintln!("warning: {warning}");
     }

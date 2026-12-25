@@ -1,5 +1,6 @@
 //! The HTTP interface.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -13,13 +14,16 @@ use axum::routing::post;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use crate::database::Database;
 use crate::pool::Pool;
 use crate::render::{Failure, Job, Kind, Rendered};
+use crate::source::{self, Params};
 use crate::store::{Store, is_label, is_name};
 
 pub struct Server {
     pub store: Mutex<Store>,
     pub pool: Pool,
+    pub database: Database,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +33,8 @@ struct Request {
     /// The active one if not given.
     version: Option<String>,
     data: Option<Box<RawValue>>,
+    /// For a report with queries.
+    params: Option<Params>,
 }
 
 pub fn router(server: Server, max_request_bytes: usize) -> Router {
@@ -42,7 +48,8 @@ fn status(kind: Kind) -> StatusCode {
     match kind {
         Kind::BadRequest | Kind::BadData => StatusCode::BAD_REQUEST,
         Kind::Unauthorized => StatusCode::UNAUTHORIZED,
-        Kind::UnknownTemplate => StatusCode::NOT_FOUND,
+        Kind::UnknownTemplate | Kind::NoData => StatusCode::NOT_FOUND,
+        Kind::Database => StatusCode::BAD_GATEWAY,
         Kind::TemplateError => StatusCode::UNPROCESSABLE_ENTITY,
         Kind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         Kind::Busy => StatusCode::SERVICE_UNAVAILABLE,
@@ -92,7 +99,9 @@ fn key_of(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
 struct Found {
     template: String,
     version: String,
-    job: Job,
+    folder: PathBuf,
+    data: Option<String>,
+    params: Option<Params>,
 }
 
 fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Failure> {
@@ -128,17 +137,12 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Fa
         };
         return Err(Failure::new(Kind::UnknownTemplate, message));
     };
-    let data = match request.data {
-        Some(data) => data.get().to_owned(),
-        None => "{}".into(),
-    };
     Ok(Found {
         template: request.template,
         version: found.version,
-        job: Job {
-            folder: found.folder,
-            data,
-        },
+        folder: found.folder,
+        data: request.data.map(|data| data.get().to_owned()),
+        params: request.params,
     })
 }
 
@@ -159,12 +163,17 @@ async fn render(
     let Found {
         template,
         version,
-        job,
+        folder,
+        data,
+        params,
     } = match job(&server, body) {
         Ok(found) => found,
         Err(failure) => return refused(failure),
     };
-    let result = server.pool.render(&job).await;
+    let result = match source::data(&server.database, &folder, data, params).await {
+        Ok(data) => server.pool.render(&Job { folder, data }).await,
+        Err(failure) => Err(failure),
+    };
     let took = started.elapsed().as_millis();
     match result {
         Ok(Rendered { pdf, warnings }) => {
@@ -183,6 +192,9 @@ async fn render(
             println!(
                 "render template={template} version={version} key={key} status={code} ms={took}"
             );
+            if let Some(detail) = &failure.detail {
+                println!("error template={template} version={version} {detail}");
+            }
             refused(failure)
         }
     }

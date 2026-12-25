@@ -34,7 +34,7 @@ web portal come in later phases.
   file only the service can read. Logs go to standard output.
 - Server and Studio output are compared by page layout, not by file bytes.
 
-Still open: which database part 4 supports first.
+Part 4 supports PostgreSQL.
 
 ## Part 1: render service
 
@@ -66,10 +66,11 @@ returns the PDF. A refusal is `{"error": …, "message": …, "problems": […]}
 | --- | --- | --- |
 | 400 | `bad_request`, `bad_data` | The request or the data is wrong |
 | 401 | `unauthorized` | No key, or one that is not in force (part 3) |
-| 404 | `unknown_template` | No template of that name |
+| 404 | `unknown_template`, `no_data` | No template of that name, or a one-row query found nothing |
 | 413 | `too_large` | The request or the PDF is over its limit |
 | 422 | `template_error` | The template cannot be laid out |
 | 500 | `internal` | A worker failed |
+| 502 | `database` | The database could not be asked; the log says why |
 | 503 | `busy` | No worker became free in time |
 | 504 | `timeout` | The render took too long |
 
@@ -81,7 +82,6 @@ Limits of this part:
 - The server listens only to its own computer unless told otherwise.
 - A worker's memory is not limited.
 - A package has to be copied into the template by hand until publishing does it.
-- SQL reports are not there yet.
 
 ### Checked
 
@@ -187,3 +187,73 @@ front of it before it is reached from another computer.
 Automated tests of making, listing and revoking keys, the stored hash not
 holding the key, and a running server refusing no key, a wrong one and a revoked
 one. Not yet run on Linux or Windows.
+
+## Part 4: SQL reports
+
+A template with a `report.toml` gets its data from the server's database:
+
+```text
+gst-invoice/
+  report.typ
+  report.toml
+  queries/invoice.sql
+  queries/items.sql
+```
+
+```toml
+connection = "billing"
+
+[params]
+invoice_no = { type = "text", required = true }   # text, number, boolean, date
+
+[queries]
+invoice = { file = "queries/invoice.sql", rows = "one" }
+items = { file = "queries/items.sql", rows = "many" }
+```
+
+```sql
+select name, hsn, qty, rate, gst
+from invoice_items
+where invoice_no = :invoice_no
+order by line_no
+```
+
+The request is `{"template": "gst-invoice", "params": {"invoice_no": "A-1"}}`,
+and from the command line `render <folder> --params params.json -o out.pdf`.
+The data has each parameter under its name and each query's result under the
+query's: an object for `one`, a list for `many`. Queries run in the order
+written, and a later one can use `:invoice.customer_id` from an earlier query of
+one row. A request that sends `data` runs no query.
+
+The connection is in the server's `config.toml`, never in the template:
+
+```toml
+max_rows = 10000              # for one query
+
+[connections.billing]
+url = "postgres://report_reader@localhost:5432/billing"
+password_env = "BILLING_PASSWORD"   # or password_file = "…"
+```
+
+- Values are bound, never pasted into the SQL.
+- Each file holds one `SELECT`. All run in one read-only, repeatable-read
+  transaction, limited by `timeout_seconds`.
+- A `one` query must find exactly one row, so that a wrong number does not
+  print a blank report.
+- The database writes the JSON, so numbers arrive with their digits. Typst then
+  reads them as 64-bit numbers, exact to about 15 digits, as it does for sent
+  data.
+- Give the server a database user that can only read what reports need. A
+  read-only transaction does not stop every effect a function can have.
+
+Limits: PostgreSQL only; **connections are not encrypted**, so the database
+should be on the same machine or a private network; a new connection is made
+for each request.
+
+### Checked
+
+Automated tests against PostgreSQL 16: binding, a value written to change the
+query, the column of an earlier query, exact numbers, the row and time limits,
+writes refused, and the GST invoice rendering the same from queries as from the
+same data sent. They need `TYPESMITH_TEST_POSTGRES` and otherwise pass without
+running; CI sets it on Linux only.

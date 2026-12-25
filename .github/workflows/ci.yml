@@ -36,4 +36,11 @@ jobs:
       - uses: typst-community/setup-typst@v4
         with:
           typst-version: 0.15.1
+      # The server's database tests run where the runner has a PostgreSQL.
+      - name: Start PostgreSQL
+        if: runner.os == 'Linux'
+        run: |
+          sudo sed -i 's/scram-sha-256/trust/' /etc/postgresql/*/main/pg_hba.conf
+          sudo systemctl start postgresql.service
+          echo "TYPESMITH_TEST_POSTGRES=postgres://postgres@localhost:5432/postgres" >> "$GITHUB_ENV"
       - run: cargo test --locked --no-fail-fast

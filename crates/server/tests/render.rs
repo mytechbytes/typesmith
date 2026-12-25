@@ -297,6 +297,122 @@ fn nothing_is_rendered_without_a_key_in_force() {
     assert!(!key(root.path(), &["list"]).contains(&server.key));
 }
 
+/// Needs `TYPESMITH_TEST_POSTGRES`, and does nothing without it.
+#[test]
+fn a_report_with_queries_renders_as_the_same_data_sent() {
+    let Ok(url) = std::env::var("TYPESMITH_TEST_POSTGRES") else {
+        println!("skipped: TYPESMITH_TEST_POSTGRES is not set");
+        return;
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+            .batch_execute(
+                "drop schema if exists ts_render cascade;
+                 create schema ts_render;
+                 create table ts_render.document (number text, body json);",
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "insert into ts_render.document values ('INV-2026-0001', $1::text::json)",
+                &[&GST_INVOICE_DATA],
+            )
+            .await
+            .unwrap();
+    });
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("gst-invoice");
+    invoice(&source);
+    std::fs::create_dir(source.join("queries")).unwrap();
+    let mut manifest = "connection = \"billing\"\n[params]\n\
+        number = { type = \"text\", required = true }\n[queries]\n"
+        .to_owned();
+    let part = |name: &str, columns: &str| {
+        format!(
+            "select p.* from ts_render.document d, \
+             json_to_record(d.body->'{name}') as p({columns}) where d.number = :number"
+        )
+    };
+    let queries = [
+        (
+            "seller",
+            "one",
+            part(
+                "seller",
+                "name text, address text, gstin text, state text, upi text",
+            ),
+        ),
+        (
+            "buyer",
+            "one",
+            part("buyer", "name text, address text, gstin text, state text"),
+        ),
+        (
+            "invoice",
+            "one",
+            part("invoice", "number text, date date, due date"),
+        ),
+        (
+            "items",
+            "many",
+            "select p.* from ts_render.document d, json_to_recordset(d.body->'items') \
+             as p(name text, hsn text, qty int, rate numeric, gst int) where d.number = :number"
+                .to_owned(),
+        ),
+    ];
+    for (name, rows, sql) in queries {
+        manifest.push_str(&format!(
+            "{name} = {{ file = \"queries/{name}.sql\", rows = \"{rows}\" }}\n"
+        ));
+        std::fs::write(source.join(format!("queries/{name}.sql")), sql).unwrap();
+    }
+    std::fs::write(source.join("report.toml"), manifest).unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        format!("[connections.billing]\nurl = \"{url}\"\n"),
+    )
+    .unwrap();
+    template(root.path(), &["publish", "gst-invoice", "--version", "1"]);
+    let server = Running::serve(root.path(), &["--workers", "1"]);
+
+    let asked = r#"{"template":"gst-invoice","params":{"number":"INV-2026-0001"}}"#;
+    let (status, queried) = server.post(asked);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&queried));
+    let (_, sent) = server.post(&request("gst-invoice", GST_INVOICE_DATA));
+    assert_eq!(queried, sent);
+
+    let missing = asked.replace("0001", "9999");
+    assert_eq!(server.post(&missing).0, 404);
+    let (status, answer) = server.refused(r#"{"template":"gst-invoice"}"#);
+    assert_eq!(status, 400, "{answer}");
+    let both = r#"{"template":"gst-invoice","params":{},"data":{}}"#;
+    assert_eq!(server.post(both).0, 400);
+
+    let params = root.path().join("params.json");
+    std::fs::write(&params, r#"{"number":"INV-2026-0001"}"#).unwrap();
+    let status = Command::new(PROGRAM)
+        .args([
+            "render",
+            "gst-invoice",
+            "--params",
+            "params.json",
+            "-o",
+            "a.pdf",
+        ])
+        .current_dir(root.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(std::fs::read(root.path().join("a.pdf")).unwrap(), queried);
+}
+
 #[test]
 fn renders_from_the_command_line() {
     let folder = tempfile::tempdir().unwrap();

@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use typesmith_engine::data_setup;
 
 use crate::render::ENTRY;
+use crate::report::Report;
 
 /// Each step takes the database one version further.
 const MIGRATIONS: [&str; 2] = [
@@ -199,6 +200,9 @@ impl Store {
         }
         let text = std::fs::read_to_string(source.join(ENTRY))
             .map_err(|e| format!("Cannot read {}: {e}", source.join(ENTRY).display()))?;
+
+        // A report whose queries cannot be read is refused now, not when used.
+        Report::load(source)?;
 
         // The data file beside a template is a sample, and is not published.
         let mut skip: Vec<PathBuf> = data_setup(&text)

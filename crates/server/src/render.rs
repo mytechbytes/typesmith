@@ -25,6 +25,10 @@ pub enum Kind {
     BadRequest,
     Unauthorized,
     UnknownTemplate,
+    /// A query that must find a row found none.
+    NoData,
+    /// The database could not be asked.
+    Database,
     BadData,
     TemplateError,
     TooLarge,
@@ -40,6 +44,9 @@ pub struct Failure {
     pub message: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// For the server's log only.
+    #[serde(skip)]
+    pub detail: Option<String>,
 }
 
 impl Failure {
@@ -48,10 +55,11 @@ impl Failure {
             kind,
             message: message.into(),
             problems: Vec::new(),
+            detail: None,
         }
     }
 
-    fn with(mut self, problems: Vec<String>) -> Self {
+    pub fn with(mut self, problems: Vec<String>) -> Self {
         self.problems = problems;
         self
     }

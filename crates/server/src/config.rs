@@ -1,5 +1,6 @@
 //! Settings: `config.toml`, with arguments taking the place of what it says.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,52 @@ struct File {
     timeout_seconds: Option<usize>,
     max_request_bytes: Option<usize>,
     max_pdf_bytes: Option<usize>,
+    max_rows: Option<usize>,
+    #[serde(default)]
+    connections: BTreeMap<String, Connection>,
+}
+
+/// A database that reports may read. Its password is kept out of the file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    /// Such as `postgres://report_reader@localhost:5432/billing`.
+    url: String,
+    /// The environment variable that holds the password.
+    password_env: Option<String>,
+    /// Or the file that does.
+    password_file: Option<PathBuf>,
+}
+
+impl Connection {
+    pub fn settings(&self) -> Result<tokio_postgres::Config, String> {
+        let mut settings: tokio_postgres::Config =
+            self.url.parse().map_err(|_| "the url is not understood.")?;
+        if settings.get_password().is_some() {
+            return Err(
+                "take the password out of the url; use password_env or password_file.".into(),
+            );
+        }
+        let password = match (&self.password_env, &self.password_file) {
+            (Some(_), Some(_)) => {
+                return Err("give password_env or password_file, not both.".into());
+            }
+            (Some(name), None) => {
+                Some(std::env::var(name).map_err(|_| format!("{name} is not set."))?)
+            }
+            (None, Some(file)) => Some(
+                std::fs::read_to_string(file)
+                    .map_err(|e| format!("cannot read {}: {e}", file.display()))?
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned(),
+            ),
+            (None, None) => None,
+        };
+        if let Some(password) = password {
+            settings.password(password);
+        }
+        Ok(settings)
+    }
 }
 
 pub struct Config {
@@ -28,6 +75,9 @@ pub struct Config {
     pub timeout_seconds: usize,
     pub max_request_bytes: usize,
     pub max_pdf_bytes: usize,
+    /// The most rows one query may return.
+    pub max_rows: usize,
+    pub connections: BTreeMap<String, Connection>,
 }
 
 /// The options that set the same things as the file.
@@ -87,6 +137,8 @@ impl Config {
             timeout_seconds: number("--timeout-seconds", file.timeout_seconds, 30)?,
             max_request_bytes: number("--max-request-bytes", file.max_request_bytes, 5_000_000)?,
             max_pdf_bytes: number("--max-pdf-bytes", file.max_pdf_bytes, 50_000_000)?,
+            max_rows: number("max_rows", file.max_rows, 10_000)?,
+            connections: file.connections,
         })
     }
 }
@@ -113,6 +165,22 @@ mod tests {
         .unwrap();
         assert_eq!(config.data_dir, folder.path().join("store"));
         assert_eq!((config.workers, config.timeout_seconds), (5, 9));
+    }
+
+    #[test]
+    fn a_password_comes_from_outside_the_url() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("password");
+        std::fs::write(&file, "secret\n").unwrap();
+        let connection = |url: &str| Connection {
+            url: url.into(),
+            password_env: None,
+            password_file: Some(file.clone()),
+        };
+        let settings = connection("postgres://reader@localhost/billing").settings();
+        assert_eq!(settings.unwrap().get_password(), Some(&b"secret"[..]));
+        let written = connection("postgres://reader:secret@localhost/billing").settings();
+        assert!(written.unwrap_err().contains("take the password out"));
     }
 
     #[test]
