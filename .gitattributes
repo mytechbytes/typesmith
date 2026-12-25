@@ -1,0 +1,2 @@
+# The same line endings on every system: tests and bundled files depend on it.
+* text=auto eol=lf
