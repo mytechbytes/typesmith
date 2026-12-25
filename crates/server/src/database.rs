@@ -129,7 +129,15 @@ impl Database {
                 Some(code) if code.code().starts_with("22") => Kind::BadData,
                 _ => Kind::Database,
             };
+            // No code is a lost connection. The classes are a broken connection,
+            // a full server, a shutdown, and two transactions in each other's way.
+            let passing = error.code().is_none_or(|code| {
+                ["08", "53", "57", "40"]
+                    .iter()
+                    .any(|class| code.code().starts_with(class))
+            });
             let mut failure = Failure::new(kind, what);
+            failure.passing = passing && kind == Kind::Database;
             failure.detail = Some(detail);
             failure
         };

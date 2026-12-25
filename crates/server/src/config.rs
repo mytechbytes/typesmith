@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::jobs;
+
 /// The file read when `--config` names none.
 const DEFAULT_FILE: &str = "config.toml";
 
@@ -21,6 +23,11 @@ struct File {
     max_pdf_bytes: Option<usize>,
     max_rows: Option<usize>,
     max_template_bytes: Option<usize>,
+    job_workers: Option<usize>,
+    job_attempts: Option<usize>,
+    job_retry_seconds: Option<usize>,
+    job_hours: Option<usize>,
+    max_queued_jobs: Option<usize>,
     #[serde(default)]
     connections: BTreeMap<String, Connection>,
 }
@@ -80,6 +87,7 @@ pub struct Config {
     pub max_rows: usize,
     /// The most a published template may hold, packed or not.
     pub max_template_bytes: usize,
+    pub jobs: jobs::Settings,
     pub connections: BTreeMap<String, Connection>,
 }
 
@@ -133,10 +141,22 @@ impl Config {
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8080))),
         };
         let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let workers = number("--workers", file.workers, processors)?;
+        // Half, so that renders being waited for are not held up by the queue.
+        let job_workers = number("job_workers", file.job_workers, (workers / 2).max(1))?;
+        let attempts = number("job_attempts", file.job_attempts, 3)?;
+        let jobs = jobs::Settings {
+            workers: job_workers,
+            attempts: u32::try_from(attempts).map_err(|_| "job_attempts is too large.")?,
+            retry_seconds: number("job_retry_seconds", file.job_retry_seconds, 30)? as u64,
+            keep_hours: number("job_hours", file.job_hours, 24)? as u64,
+            max_queued: number("max_queued_jobs", file.max_queued_jobs, 10_000)? as u64,
+        };
         Ok(Self {
             data_dir,
             listen,
-            workers: number("--workers", file.workers, processors)?,
+            workers,
+            jobs,
             timeout_seconds: number("--timeout-seconds", file.timeout_seconds, 30)?,
             max_request_bytes: number("--max-request-bytes", file.max_request_bytes, 5_000_000)?,
             max_pdf_bytes: number("--max-pdf-bytes", file.max_pdf_bytes, 50_000_000)?,

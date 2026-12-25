@@ -307,3 +307,56 @@ and query data being returned to a publish key. A version and a draft were
 published from the dialog on macOS, and the version rendered. Getting query data
 and using it as sample data have not been tried in the app, and nothing here has
 run on Linux or Windows.
+
+## Part 6: background jobs
+
+A job is a render that is asked for now and collected later. Its request is the
+same as for `/api/v1/render`, and either scope of key can send one.
+
+| Request | What it does |
+| --- | --- |
+| `POST /api/v1/jobs` | Accepts a job: `202` with `{"id": …, "status": "queued"}` |
+| `GET /api/v1/jobs` | The newest 200 jobs; `?status=failed` for one status |
+| `GET /api/v1/jobs/{id}` | How it stands, with why it failed |
+| `GET /api/v1/jobs/{id}/pdf` | The PDF, once the status is `done` |
+| `POST /api/v1/jobs/{id}/cancel` | Cancels one that has not finished |
+| `POST /api/v1/jobs/{id}/retry` | Queues a failed or cancelled one again |
+
+A render key sees only the jobs it sent; a publish key sees all. On the server's
+machine there are `job list`, `job retry` and `job cancel`.
+
+The status is `queued`, `running`, `done`, `failed` or `cancelled`.
+
+- The job is written to SQLite before it is accepted. What was running when the
+  server stopped is queued again at the next start.
+- The version is fixed when the job is accepted. A report's queries run when the
+  job does, so the PDF shows the data of that moment.
+- A lost or full database and a crashed worker are tried again, three times in
+  all, after 30 seconds and then 2 minutes. Anything else, a timeout included,
+  fails at once.
+- A finished job, with its request and PDF, is removed after 24 hours.
+
+```toml
+job_workers = 2               # at once; default half of workers
+job_attempts = 3              # 1 for no automatic retries
+job_retry_seconds = 30        # before the second; each later wait is 4 times it
+job_hours = 24                # how long a finished job is kept
+max_queued_jobs = 10000       # more are refused with `busy`
+```
+
+Limits:
+
+- A job stopped part way is done again, so it may be rendered twice.
+- Cancelling a job that is being rendered throws the result away, but does not
+  stop the worker.
+- A request sent twice makes two jobs.
+- One server for a data folder.
+- A client has to ask for the status. Webhooks and email come in Phase 10.
+
+### Checked
+
+Automated tests: a job's PDF being the same as a direct render, keys seeing only
+their own jobs, a broken template failing once, an unreachable database being
+tried three times, the state changes, and a server killed with jobs waiting
+finishing all of them after a restart. Not tried: a power cut, a large queue,
+and speed. Not yet run on Linux or Windows.

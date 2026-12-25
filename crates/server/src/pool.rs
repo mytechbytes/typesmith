@@ -139,7 +139,10 @@ impl Pool {
 
     pub async fn render(&self, job: &Job) -> Result<Rendered, Failure> {
         let internal = |error: std::io::Error| {
-            Failure::new(Kind::Internal, format!("The render worker failed: {error}"))
+            let mut failure =
+                Failure::new(Kind::Internal, format!("The render worker failed: {error}"));
+            failure.passing = true;
+            failure
         };
         let mut line = serde_json::to_vec(job).map_err(|e| internal(e.into()))?;
         line.push(b'\n');

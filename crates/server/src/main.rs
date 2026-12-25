@@ -4,6 +4,7 @@ mod config;
 mod database;
 mod example;
 mod http;
+mod jobs;
 mod keys;
 mod pool;
 mod publish;
@@ -15,11 +16,12 @@ mod store;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::config::Config;
 use crate::database::Database;
+use crate::jobs::Jobs;
 use crate::keys::Scope;
 use crate::pool::{Limits, Pool};
 use crate::render::{Failure, Job};
@@ -37,6 +39,9 @@ Usage:
   typesmith-server key create [--publish] [--name <label>]
   typesmith-server key list
   typesmith-server key revoke <id>
+  typesmith-server job list [--status <status>]
+  typesmith-server job retry <id>
+  typesmith-server job cancel <id>
   typesmith-server render <template folder> [--data <file.json> | --params <file.json>] -o <file.pdf>
 
 Settings come from config.toml here, or the file --config names. An option
@@ -128,14 +133,18 @@ async fn serve(words: &[String]) -> Result<(), String> {
     let config = arguments.config()?;
     let store = Store::open(&config.data_dir)?;
     let no_keys = store.keys()?.iter().all(|k| k.revoked_at.is_some());
-    let server = http::Server {
+    let database = database(&config)?;
+    let pool = pool(&config, config.workers)?;
+    let jobs = Jobs::new(config.data_dir.join("jobs"), config.jobs)?;
+    let server = Arc::new(http::Server {
         store: Mutex::new(store),
-        database: database(&config)?,
+        database,
         uploads: config.data_dir.join("uploads"),
         max_template_bytes: config.max_template_bytes,
-        pool: pool(&config, config.workers)?,
-    };
-    let router = http::router(server, config.max_request_bytes);
+        pool,
+        jobs,
+    });
+    let router = http::router(server.clone(), config.max_request_bytes);
 
     let listen = config.listen;
     let listener = tokio::net::TcpListener::bind(listen)
@@ -150,6 +159,17 @@ async fn serve(words: &[String]) -> Result<(), String> {
     if !address.ip().is_loopback() {
         println!("warning: this is plain HTTP; put TLS in front so keys cannot be read");
     }
+    // After the address is taken, so that a second server started by mistake
+    // does not queue again what the first is rendering.
+    let interrupted = server
+        .store
+        .lock()
+        .map_err(|_| "The store is not usable.")?
+        .recover_jobs()?;
+    if interrupted > 0 {
+        println!("queued again {interrupted} job(s) that were stopped part way");
+    }
+    tokio::spawn(jobs::run(server));
     axum::serve(listener, router)
         .with_graceful_shutdown(stopped())
         .await
@@ -276,6 +296,45 @@ fn key(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn job(words: &[String]) -> Result<(), String> {
+    let (action, rest) = words.split_first().ok_or(USAGE)?;
+    let arguments = Arguments::read(rest, &["--config", "--data-dir", "--status"], &[])?;
+    let status = arguments.text("--status");
+    if status.is_some() && action != "list" {
+        return Err("--status belongs to job list.".into());
+    }
+    if status.is_some_and(|s| !jobs::STATUSES.contains(&s)) {
+        return Err(format!("The statuses are {}.", jobs::STATUSES.join(", ")));
+    }
+    let mut store = Store::open(&arguments.config()?.data_dir)?;
+    let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
+    match (action.as_str(), plain.as_slice()) {
+        ("list", []) => {
+            for j in store.jobs(None, status)? {
+                let mut line = format!(
+                    "{}  {}  {} {}  attempts={}  {}",
+                    j.id, j.status, j.template, j.version, j.attempts, j.created_at
+                );
+                let message = j.failure.as_ref().and_then(|f| f["message"].as_str());
+                if let Some(message) = message {
+                    line.push_str(&format!("  {message}"));
+                }
+                println!("{line}");
+            }
+        }
+        ("retry", [id]) => match store.retry_job(id)? {
+            true => println!("Queued {id} again."),
+            false => return Err("No failed or cancelled job has that id.".into()),
+        },
+        ("cancel", [id]) => match store.cancel_job(id)? {
+            true => println!("Cancelled {id}."),
+            false => return Err("No unfinished job has that id.".into()),
+        },
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
 /// What went wrong, with each problem on a line of its own.
 fn explained(failure: Failure) -> String {
     let mut text = failure.message;
@@ -341,6 +400,7 @@ fn run() -> Result<(), String> {
         "worker" => pool::work().map_err(|e| e.to_string()),
         "template" => template(rest),
         "key" => key(rest),
+        "job" => job(rest),
         "serve" | "render" => {
             let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
             match command {

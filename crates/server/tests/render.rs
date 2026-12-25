@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use typesmith_engine::{GST_INVOICE_DATA, Renderer, gst_invoice};
 
@@ -495,4 +496,173 @@ fn renders_from_the_command_line() {
         .unwrap();
     assert!(status.success());
     assert!(std::fs::read(output).unwrap().starts_with(b"%PDF"));
+}
+
+impl Running {
+    fn submit(&self, body: &str) -> String {
+        let (status, answer) = self.request("POST", "/api/v1/jobs", &self.key, body.as_bytes());
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(status, 202, "{answer}");
+        field(&answer, "id")
+    }
+
+    fn job(&self, id: &str) -> String {
+        let (status, answer) = self.request("GET", &format!("/api/v1/jobs/{id}"), &self.key, b"");
+        assert_eq!(status, 200);
+        String::from_utf8(answer).unwrap()
+    }
+
+    /// Waits for a job to finish one way or another.
+    fn finished(&self, id: &str) -> String {
+        let started = Instant::now();
+        loop {
+            let job = self.job(id);
+            if !["queued", "running"].contains(&field(&job, "status").as_str()) {
+                return job;
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "{job}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn field(json: &str, name: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    match &value[name] {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn a_job_gives_the_same_pdf_as_a_render() {
+    let templates = tempfile::tempdir().unwrap();
+    invoice(&templates.path().join("gst-invoice"));
+    simple(&templates.path().join("broken"), "#nothing");
+    let server = Running::start(templates.path(), &["--workers", "1"]);
+    let body = request("gst-invoice", GST_INVOICE_DATA);
+
+    let id = server.submit(&body);
+    assert_eq!(field(&server.finished(&id), "status"), "done");
+    let (status, pdf) = server.request("GET", &format!("/api/v1/jobs/{id}/pdf"), &server.key, b"");
+    assert_eq!(status, 200);
+    assert_eq!(pdf, server.post(&body).1);
+
+    // Another render key is told nothing of it; a publish key is.
+    let other = key(templates.path(), &["create"]);
+    let path = format!("/api/v1/jobs/{id}");
+    assert_eq!(server.request("GET", &path, &other, b"").0, 404);
+    let (_, list) = server.request("GET", "/api/v1/jobs", &other, b"");
+    assert_eq!(String::from_utf8(list).unwrap(), r#"{"jobs":[]}"#);
+    let publisher = key(templates.path(), &["create", "--publish"]);
+    assert_eq!(server.request("GET", &path, &publisher, b"").0, 200);
+
+    // A broken template fails at once, and again when asked to retry.
+    let id = server.submit(r#"{"template":"broken"}"#);
+    let job = server.finished(&id);
+    assert_eq!(
+        (
+            field(&job, "status").as_str(),
+            field(&job, "attempts").as_str()
+        ),
+        ("failed", "1"),
+        "{job}"
+    );
+    assert!(job.contains("template_error"), "{job}");
+    let path = format!("/api/v1/jobs/{id}");
+    assert_eq!(
+        server
+            .request("GET", &format!("{path}/pdf"), &server.key, b"")
+            .0,
+        409
+    );
+    assert_eq!(
+        server
+            .request("POST", &format!("{path}/cancel"), &server.key, b"")
+            .0,
+        409
+    );
+    assert_eq!(
+        server
+            .request("POST", &format!("{path}/retry"), &server.key, b"")
+            .0,
+        200
+    );
+    assert_eq!(field(&server.finished(&id), "status"), "failed");
+
+    let refused = br#"{"template":"gst-invoice","params":{}}"#;
+    assert_eq!(
+        server
+            .request("POST", "/api/v1/jobs", &server.key, refused)
+            .0,
+        400
+    );
+    assert_eq!(
+        server.request("POST", "/api/v1/jobs", "wrong", refused).0,
+        401
+    );
+}
+
+#[test]
+fn no_accepted_job_is_lost_when_the_server_is_killed() {
+    let templates = tempfile::tempdir().unwrap();
+    simple(
+        &templates.path().join("long"),
+        "#for i in range(4000) [Line #i \\ ]",
+    );
+    let server = Running::start(templates.path(), &["--workers", "1"]);
+    let ids: Vec<String> = (0..6)
+        .map(|_| server.submit(r#"{"template":"long"}"#))
+        .collect();
+    let old = server.key.clone();
+    let unfinished = ids
+        .iter()
+        .filter(|id| field(&server.job(id), "status") != "done")
+        .count();
+    assert!(
+        unfinished > 0,
+        "the jobs were done before the server was killed"
+    );
+    drop(server);
+
+    let mut server = Running::serve(templates.path(), &["--workers", "2"]);
+    server.key = old;
+    for id in ids {
+        let job = server.finished(&id);
+        assert_eq!(field(&job, "status"), "done", "{job}");
+        assert_eq!(field(&job, "attempts"), "1", "{job}");
+    }
+}
+
+#[test]
+fn a_passing_fault_is_tried_three_times() {
+    let templates = tempfile::tempdir().unwrap();
+    let report = templates.path().join("report");
+    simple(&report, "Hello");
+    std::fs::write(
+        report.join("report.toml"),
+        "connection = \"gone\"\n[queries]\nq = { file = \"q.sql\", rows = \"many\" }",
+    )
+    .unwrap();
+    std::fs::write(report.join("q.sql"), "select 1 as a").unwrap();
+    // Nothing listens on port 1.
+    std::fs::write(
+        templates.path().join("config.toml"),
+        "job_retry_seconds = 1\n[connections.gone]\nurl = \"postgres://reader@127.0.0.1:1/none\"",
+    )
+    .unwrap();
+    template(templates.path(), &["publish", "report", "--version", "1"]);
+    let server = Running::serve(templates.path(), &[]);
+
+    let id = server.submit(r#"{"template":"report"}"#);
+    let job = server.finished(&id);
+    assert_eq!(
+        (
+            field(&job, "status").as_str(),
+            field(&job, "attempts").as_str()
+        ),
+        ("failed", "3"),
+        "{job}"
+    );
+    assert!(job.contains("\"database\""), "{job}");
 }

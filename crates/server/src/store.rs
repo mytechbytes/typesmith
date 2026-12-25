@@ -14,7 +14,7 @@ use crate::render::ENTRY;
 use crate::report::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "
     create table versions (
         template text not null,
@@ -46,6 +46,23 @@ const MIGRATIONS: [&str; 2] = [
         created_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
         revoked_at text
     );
+",
+    "
+    create table jobs (
+        id text primary key,
+        key_id text not null,
+        template text not null,
+        version text not null,
+        data text,
+        params text,
+        status text not null default 'queued',
+        attempts integer not null default 0,
+        run_after integer not null default 0,
+        failure text,
+        created_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        finished integer
+    );
+    create index jobs_by_status on jobs (status);
 ",
 ];
 
@@ -130,6 +147,9 @@ impl Store {
         let mut db = Connection::open(root.join("typesmith.db")).map_err(database)?;
         db.busy_timeout(Duration::from_secs(5)).map_err(database)?;
         db.pragma_update(None, "journal_mode", "wal")
+            .map_err(database)?;
+        // An accepted job has to survive a power cut.
+        db.pragma_update(None, "synchronous", "full")
             .map_err(database)?;
         let change = db
             .transaction_with_behavior(TransactionBehavior::Immediate)

@@ -18,6 +18,7 @@ use serde_json::value::RawValue;
 
 use crate::database::Database;
 use crate::example::example;
+use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
 use crate::keys::Scope;
 use crate::pool::Pool;
 use crate::publish::unpack;
@@ -33,6 +34,7 @@ pub struct Server {
     /// Where uploads are unpacked, inside the data folder.
     pub uploads: PathBuf,
     pub max_template_bytes: usize,
+    pub jobs: Jobs,
 }
 
 #[derive(Deserialize)]
@@ -46,16 +48,21 @@ struct Request {
     params: Option<Params>,
 }
 
-pub fn router(server: Server, max_request_bytes: usize) -> Router {
+pub fn router(server: Arc<Server>, max_request_bytes: usize) -> Router {
     let small = DefaultBodyLimit::max(max_request_bytes);
     let large = DefaultBodyLimit::max(server.max_template_bytes);
     let version = "/api/v1/templates/{name}/versions/{version}";
     Router::new()
         .route("/api/v1/render", post(render).layer(small))
+        .route("/api/v1/jobs", post(submit).layer(small).get(list_jobs))
+        .route("/api/v1/jobs/{id}", get(show_job))
+        .route("/api/v1/jobs/{id}/pdf", get(job_pdf))
+        .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/v1/jobs/{id}/retry", post(retry_job))
         .route(version, post(publish).layer(large))
         .route(&format!("{version}/example"), get(show_example))
         .route(&format!("{version}/data"), post(report_data).layer(small))
-        .with_state(Arc::new(server))
+        .with_state(server)
 }
 
 fn status(kind: Kind) -> StatusCode {
@@ -63,7 +70,8 @@ fn status(kind: Kind) -> StatusCode {
         Kind::BadRequest | Kind::BadData => StatusCode::BAD_REQUEST,
         Kind::Unauthorized => StatusCode::UNAUTHORIZED,
         Kind::Forbidden => StatusCode::FORBIDDEN,
-        Kind::UnknownTemplate | Kind::NoData => StatusCode::NOT_FOUND,
+        Kind::UnknownTemplate | Kind::UnknownJob | Kind::NoData => StatusCode::NOT_FOUND,
+        Kind::Conflict => StatusCode::CONFLICT,
         Kind::Database => StatusCode::BAD_GATEWAY,
         Kind::TemplateError => StatusCode::UNPROCESSABLE_ENTITY,
         Kind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -232,7 +240,7 @@ fn publisher(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
     }
 }
 
-fn store<'a>(server: &'a Server) -> Result<MutexGuard<'a, Store>, Failure> {
+pub(crate) fn store<'a>(server: &'a Server) -> Result<MutexGuard<'a, Store>, Failure> {
     server
         .store
         .lock()
@@ -374,4 +382,185 @@ async fn report_data(
         }
         Err(failure) => answered(Err(failure)),
     }
+}
+
+fn internal(error: String) -> Failure {
+    Failure::new(Kind::Internal, error)
+}
+
+/// Accepts a job. What can be seen to be wrong is refused now rather than later.
+fn accept_job(
+    server: &Server,
+    key: &str,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<serde_json::Value, Failure> {
+    let found = job(server, body)?;
+    if found.data.is_some() && found.params.is_some() {
+        let message = "Send data or params, not both.";
+        return Err(Failure::new(Kind::BadRequest, message));
+    }
+    if found.data.is_none() {
+        let report =
+            Report::load(&found.folder).map_err(|e| Failure::new(Kind::TemplateError, e))?;
+        match (report, &found.params) {
+            (Some(report), params) => {
+                let none = Params::new();
+                report
+                    .values(params.as_ref().unwrap_or(&none))
+                    .map_err(|problems| {
+                        Failure::new(Kind::BadData, "The parameters do not fit.").with(problems)
+                    })?;
+            }
+            (None, Some(_)) => {
+                let message = "This template takes data, not params.";
+                return Err(Failure::new(Kind::BadRequest, message));
+            }
+            (None, None) => {}
+        }
+    }
+    let params = found
+        .params
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| internal(e.to_string()))?;
+    let wanted = Wanted {
+        template: found.template,
+        version: found.version,
+        data: found.data,
+        params,
+    };
+    let mut store = store(server)?;
+    if store.waiting_jobs().map_err(internal)? >= server.jobs.settings.max_queued {
+        let message = "The queue is full. Try again later.";
+        return Err(Failure::new(Kind::Busy, message));
+    }
+    let id = store.add_job(key, &wanted).map_err(internal)?;
+    let (template, version) = (&wanted.template, &wanted.version);
+    println!("job id={id} template={template} version={version} key={key} status=queued");
+    Ok(json!({ "id": id, "status": "queued", "template": template, "version": version }))
+}
+
+async fn submit(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    match key_of(&server, &headers).and_then(|(key, _)| accept_job(&server, &key, body)) {
+        Ok(value) => {
+            server.jobs.wake();
+            let kind = [(header::CONTENT_TYPE, "application/json")];
+            (StatusCode::ACCEPTED, kind, value.to_string()).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
+    }
+}
+
+/// A job the key may see: its own, or any for a publish key.
+fn visible(server: &Server, headers: &HeaderMap, id: &str) -> Result<JobState, Failure> {
+    let (key, scope) = key_of(server, headers)?;
+    let found = store(server)?.job(id).map_err(internal)?;
+    found
+        .filter(|job| job.key == key || matches!(scope, Scope::Publish))
+        .ok_or_else(|| Failure::new(Kind::UnknownJob, "There is no such job."))
+}
+
+fn told<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, Failure> {
+    serde_json::to_value(value).map_err(|e| internal(e.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Which {
+    status: Option<String>,
+}
+
+async fn list_jobs(
+    State(server): State<Arc<Server>>,
+    Query(which): Query<Which>,
+    headers: HeaderMap,
+) -> Response {
+    let result = key_of(&server, &headers).and_then(|(key, scope)| {
+        let status = which.status.as_deref();
+        if status.is_some_and(|s| !STATUSES.contains(&s)) {
+            let message = format!("The statuses are {}.", STATUSES.join(", "));
+            return Err(Failure::new(Kind::BadRequest, message));
+        }
+        let own = matches!(scope, Scope::Render).then_some(key.as_str());
+        let jobs = store(&server)?.jobs(own, status).map_err(internal)?;
+        Ok(json!({ "jobs": told(&jobs)? }))
+    });
+    answered(result)
+}
+
+async fn show_job(
+    State(server): State<Arc<Server>>,
+    Parts(id): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    answered(visible(&server, &headers, &id).and_then(|job| told(&job)))
+}
+
+async fn job_pdf(
+    State(server): State<Arc<Server>>,
+    Parts(id): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    let read = visible(&server, &headers, &id).and_then(|job| {
+        if job.status != "done" {
+            let message = format!("The job is {}, so it has no PDF.", job.status);
+            return Err(Failure::new(Kind::Conflict, message));
+        }
+        let pdf = std::fs::read(server.jobs.pdf(&job.id))
+            .map_err(|e| internal(format!("The PDF cannot be read: {e}")))?;
+        Ok((job.version, pdf))
+    });
+    match read {
+        Ok((version, pdf)) => {
+            let headers = [
+                (header::CONTENT_TYPE.as_str(), "application/pdf".to_owned()),
+                ("x-template-version", version),
+            ];
+            (headers, pdf).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
+    }
+}
+
+/// Cancels or retries a job, and tells how it now stands.
+fn change(
+    server: &Server,
+    headers: &HeaderMap,
+    id: &str,
+    how: fn(&mut Store, &str) -> Result<bool, String>,
+    done: &str,
+) -> Result<serde_json::Value, Failure> {
+    let job = visible(server, headers, id)?;
+    let mut store = store(server)?;
+    if !how(&mut store, id).map_err(internal)? {
+        let message = format!("The job is {}, so it cannot be {done}.", job.status);
+        return Err(Failure::new(Kind::Conflict, message));
+    }
+    println!("job id={id} {done}");
+    let now = store.job(id).map_err(internal)?;
+    told(&now)
+}
+
+async fn cancel_job(
+    State(server): State<Arc<Server>>,
+    Parts(id): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    let done = change(&server, &headers, &id, Store::cancel_job, "cancelled");
+    answered(done)
+}
+
+async fn retry_job(
+    State(server): State<Arc<Server>>,
+    Parts(id): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    let done = change(&server, &headers, &id, Store::retry_job, "retried");
+    server.jobs.wake();
+    answered(done)
 }

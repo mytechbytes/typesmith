@@ -27,6 +27,9 @@ pub enum Kind {
     /// The key may not do this.
     Forbidden,
     UnknownTemplate,
+    UnknownJob,
+    /// The job is not in a state that allows this.
+    Conflict,
     /// A query that must find a row found none.
     NoData,
     /// The database could not be asked.
@@ -49,6 +52,9 @@ pub struct Failure {
     /// For the server's log only.
     #[serde(skip)]
     pub detail: Option<String>,
+    /// It may not happen again, so a job is worth another attempt.
+    #[serde(skip)]
+    pub passing: bool,
 }
 
 impl Failure {
@@ -58,6 +64,7 @@ impl Failure {
             message: message.into(),
             problems: Vec::new(),
             detail: None,
+            passing: false,
         }
     }
 
