@@ -15,8 +15,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::config::{self, Config, EDITABLE};
-use crate::http::{Server, answered, key_of, parsed, rejected, store};
-use crate::keys::Scope;
+use crate::http::{Server, answered, parsed, permitted, rejected, store};
+use crate::keys::Permissions;
 use crate::render::{Failure, Kind};
 use crate::store::is_name;
 
@@ -29,7 +29,14 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/api/v1/admin/status", get(status))
         .route("/api/v1/admin/templates", get(templates))
         .route(template, get(history))
+        .route("/api/v1/admin/pending", get(pending))
+        .route(&format!("{template}/approve"), post(approve))
+        .route(&format!("{template}/reject"), post(reject))
         .route(&format!("{template}/activate"), post(activate))
+        .route(
+            "/api/v1/admin/auto-approve",
+            get(auto_approve).put(set_auto_approve),
+        )
         .route(&format!("{template}/rollback"), post(rollback))
         .route(&format!("{template}/tags"), post(tag))
         .route("/api/v1/admin/keys", get(keys).post(create_key))
@@ -52,10 +59,18 @@ fn refused(error: String) -> Failure {
 
 /// The id of the admin key a request carries.
 fn admin(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
-    match key_of(server, headers)? {
-        (id, Scope::Admin) => Ok(id),
-        _ => Err(Failure::new(Kind::Forbidden, "This needs an admin key.")),
-    }
+    permitted(server, headers, Permissions::ADMIN, "is an admin's").map(|(id, _)| id)
+}
+
+/// The id of a key that may decide what is in use.
+fn approver(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
+    permitted(server, headers, Permissions::APPROVE, "can approve").map(|(id, _)| id)
+}
+
+/// A key that may see the reports.
+fn viewer(server: &Server, headers: &HeaderMap) -> Result<(), Failure> {
+    let wanted = Permissions::READ.and(Permissions::APPROVE);
+    permitted(server, headers, wanted, "can read").map(|_| ())
 }
 
 fn body_of<T: serde::de::DeserializeOwned>(
@@ -96,7 +111,7 @@ async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respon
 }
 
 async fn templates(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    answered(admin(&server, &headers).and_then(|_| {
+    answered(viewer(&server, &headers).and_then(|()| {
         let listed = store(&server)?.list().map_err(internal)?;
         Ok(json!({ "templates": told(&listed)? }))
     }))
@@ -116,7 +131,7 @@ async fn history(
     Parts(name): Parts<String>,
     headers: HeaderMap,
 ) -> Response {
-    answered(admin(&server, &headers).and_then(|_| versions(&server, &name)))
+    answered(viewer(&server, &headers).and_then(|()| versions(&server, &name)))
 }
 
 #[derive(Deserialize)]
@@ -125,15 +140,100 @@ struct Version {
     version: String,
 }
 
+async fn pending(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(approver(&server, &headers).and_then(|_| {
+        let waiting = store(&server)?.waiting().map_err(internal)?;
+        Ok(json!({ "pending": told(&waiting)? }))
+    }))
+}
+
+async fn approve(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(approver(&server, &headers).and_then(|key| {
+        let Version { version } = body_of(body)?;
+        store(&server)?
+            .approve(&name, &version, &key)
+            .map_err(refused)?;
+        println!("admin key={key} approve template={name} version={version}");
+        versions(&server, &name)
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Refusal {
+    version: String,
+    reason: String,
+}
+
+async fn reject(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(approver(&server, &headers).and_then(|key| {
+        let Refusal { version, reason } = body_of(body)?;
+        store(&server)?
+            .reject(&name, &version, &reason, &key)
+            .map_err(refused)?;
+        println!("admin key={key} reject template={name} version={version}");
+        versions(&server, &name)
+    }))
+}
+
+fn approvals(server: &Server) -> Result<Value, Failure> {
+    let (all, reports) = store(server)?.auto_approve().map_err(internal)?;
+    Ok(json!({ "server": all, "reports": reports }))
+}
+
+async fn auto_approve(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(admin(&server, &headers).and_then(|_| approvals(&server)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoApprove {
+    /// The whole server's setting if not given.
+    template: Option<String>,
+    /// Null to do as the server does.
+    enabled: Option<bool>,
+}
+
+/// Takes effect at once.
+async fn set_auto_approve(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let AutoApprove { template, enabled } = body_of(body)?;
+        store(&server)?
+            .set_auto_approve(template.as_deref(), enabled)
+            .map_err(refused)?;
+        println!(
+            "admin key={key} auto-approve template={} enabled={enabled:?}",
+            template.as_deref().unwrap_or("*")
+        );
+        approvals(&server)
+    }))
+}
+
 async fn activate(
     State(server): State<Arc<Server>>,
     Parts(name): Parts<String>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    answered(admin(&server, &headers).and_then(|key| {
+    answered(approver(&server, &headers).and_then(|key| {
         let Version { version } = body_of(body)?;
-        store(&server)?.activate(&name, &version).map_err(refused)?;
+        store(&server)?
+            .activate(&name, &version, &key)
+            .map_err(refused)?;
         println!("admin key={key} activate template={name} version={version}");
         versions(&server, &name)
     }))
@@ -152,10 +252,10 @@ async fn rollback(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    answered(admin(&server, &headers).and_then(|key| {
+    answered(approver(&server, &headers).and_then(|key| {
         let Back { version } = body_of(body)?;
         let now = store(&server)?
-            .rollback(&name, version.as_deref())
+            .rollback(&name, version.as_deref(), &key)
             .map_err(refused)?;
         println!("admin key={key} rollback template={name} version={now}");
         versions(&server, &name)
@@ -175,7 +275,7 @@ async fn tag(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    answered(admin(&server, &headers).and_then(|key| {
+    answered(approver(&server, &headers).and_then(|key| {
         let Tag { version, tag } = body_of(body)?;
         store(&server)?
             .tag(&name, &version, &tag)
@@ -194,7 +294,7 @@ async fn keys(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response
             .map(|k| {
                 json!({
                     "id": k.id,
-                    "scope": k.scope.name(),
+                    "permissions": k.permissions.names(),
                     "name": k.name,
                     "created_at": k.created_at,
                     "revoked_at": k.revoked_at,
@@ -208,34 +308,33 @@ async fn keys(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewKey {
-    scope: String,
+    permissions: Vec<String>,
     #[serde(default)]
     name: String,
 }
 
-/// Makes a render or publish key. An admin key is made only on the server's
-/// machine, so that one that leaks cannot leave others behind.
+/// Makes a key without admin. An admin key is made only on the server's machine,
+/// so that one that leaks cannot leave others behind.
 async fn create_key(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let made = admin(&server, &headers).and_then(|by| {
-        let NewKey { scope, name } = body_of(body)?;
-        let allowed = match scope.as_str() {
-            "render" => Scope::Render,
-            "publish" => Scope::Publish,
-            _ => {
-                let message = "The scope is render or publish.";
-                return Err(Failure::new(Kind::BadRequest, message));
-            }
-        };
+        let NewKey { permissions, name } = body_of(body)?;
+        let allowed = Permissions::named(permissions.iter().map(String::as_str))
+            .filter(|p| !p.is_empty() && !p.any(Permissions::ADMIN))
+            .ok_or_else(|| refused("The permissions are read, write and approve.".into()))?;
         let key = store(&server)?
             .create_key(allowed, &name)
             .map_err(internal)?;
         let id = key.split('_').nth(1).unwrap_or_default();
-        println!("admin key={by} created key={id} scope={scope}");
-        Ok(json!({ "id": id, "key": key, "scope": scope }))
+        let held = allowed.names();
+        println!(
+            "admin key={by} created key={id} permissions={}",
+            held.join(",")
+        );
+        Ok(json!({ "id": id, "key": key, "permissions": held }))
     });
     match made {
         // The only time the key is said. Nothing may keep a copy of the answer.

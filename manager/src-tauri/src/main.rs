@@ -75,28 +75,39 @@ fn request(
     })
 }
 
-/// Fetches a job's PDF and saves it where the person chooses.
+/// Fetches a PDF and saves it where the person chooses. With a body it is asked
+/// for by sending that, as a preview is. A refusal is given back to the screens.
 #[tauri::command(async)]
-fn save_pdf(handle: AppHandle, server: String, key: String, id: String) -> Result<(), String> {
-    if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("That is not a job.".into());
-    }
-    let url = address(&server, &format!("/api/v1/jobs/{id}/pdf"))?;
-    let (status, pdf) = send(&url, &key, "GET", None)?;
+fn save_pdf(
+    handle: AppHandle,
+    server: String,
+    key: String,
+    path: String,
+    body: Option<String>,
+    name: String,
+) -> Result<Option<Answer>, String> {
+    let url = address(&server, &path)?;
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let (status, pdf) = send(&url, &key, method, body.as_deref())?;
     if status != 200 {
-        return Err(format!("The server answered {status}."));
+        return Ok(Some(Answer {
+            status,
+            body: String::from_utf8_lossy(&pdf).into_owned(),
+        }));
     }
     let chosen = handle
         .dialog()
         .file()
         .add_filter("PDF", &["pdf"])
-        .set_file_name(format!("{id}.pdf"))
+        .set_file_name(name)
         .blocking_save_file();
     let Some(file) = chosen else {
-        return Ok(());
+        return Ok(None);
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path, pdf).map_err(|e| format!("Cannot write {}: {e}", path.display()))
+    std::fs::write(&path, pdf)
+        .map(|()| None)
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
 fn main() {

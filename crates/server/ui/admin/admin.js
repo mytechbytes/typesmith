@@ -15,9 +15,12 @@ const nav = document.getElementById("nav");
 const signInPage = document.getElementById("sign-in-page");
 const signIn = document.getElementById("sign-in");
 const message = document.getElementById("message");
-// The app keeps the key only while it is open.
+// A key, or the token of a signed-in user. The app keeps it only while open.
 let key = app ? "" : (sessionStorage.getItem(KEY) ?? "");
 let server = "";
+// Who is signed in, and what they may do.
+let me = { id: "", user: null, permissions: [] };
+const can = (...wanted) => wanted.some((permission) => me.permissions.includes(permission));
 
 // The looks of things, from the Tailwind Plus components.
 const FIELD =
@@ -41,7 +44,7 @@ const COLOURS = {
   yellow: "bg-yellow-50 text-yellow-800 inset-ring-yellow-600/20 dark:bg-yellow-400/10 dark:text-yellow-500 dark:inset-ring-yellow-400/20",
   blue: "bg-blue-50 text-blue-700 inset-ring-blue-700/10 dark:bg-blue-400/10 dark:text-blue-400 dark:inset-ring-blue-400/30",
 };
-const STATES = { active: "green", done: "green", failed: "red", queued: "yellow", running: "blue", draft: "yellow" };
+const STATES = { active: "green", done: "green", failed: "red", queued: "yellow", running: "blue", draft: "yellow", pending: "yellow", rejected: "red" };
 
 function element(tag, props = {}, ...children) {
   const made = Object.assign(document.createElement(tag), props);
@@ -61,6 +64,7 @@ function ask(text, typed = false) {
   const input = document.getElementById("answer");
   document.getElementById("asked").textContent = text;
   input.hidden = !typed;
+  input.type = typed === "password" ? "password" : "text";
   input.value = "";
   return new Promise((resolve) => {
     let answer = null;
@@ -82,6 +86,7 @@ function signOut() {
   sessionStorage.removeItem(KEY);
   document.getElementById("where").textContent = "";
   view.replaceChildren();
+  me = { id: "", user: null, permissions: [] };
   side.hidden = true;
   signInPage.hidden = false;
 }
@@ -98,7 +103,7 @@ async function request(method, path, body) {
   return { status: response.status, body: await response.text() };
 }
 
-/** Why a request was refused. A key the server will not take is dropped. */
+/** Why a request was refused. A key or sign-in no longer taken is dropped. */
 function refusal(status, text) {
   let answer = {};
   try {
@@ -106,7 +111,7 @@ function refusal(status, text) {
   } catch {
     // Not from a TypeSmith Server.
   }
-  if (status === 401 || status === 403) signOut();
+  if (status === 401) signOut();
   return new Error([answer.message ?? `The server answered ${status}.`, ...(answer.problems ?? [])].join("\n"));
 }
 
@@ -116,12 +121,22 @@ async function send(method, path, body) {
   return JSON.parse(text);
 }
 
-async function savePdf(id) {
-  if (app) return app.invoke("save_pdf", { server, key, id });
-  const response = await fetch(`/api/v1/jobs/${id}/pdf`, { headers: { Authorization: `Bearer ${key}` } });
+/** Saves the PDF at `path` as `name`. With a `body` of JSON text, it is sent. */
+async function savePdf(path, name, body = null) {
+  if (app) {
+    const refused = await app.invoke("save_pdf", { server, key, path, body, name });
+    if (refused) throw refusal(refused.status, refused.body);
+    return;
+  }
+  const response = await fetch(path, {
+    method: body === null ? "GET" : "POST",
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${key}` },
+    body,
+  });
   if (!response.ok) throw refusal(response.status, await response.text());
   const url = URL.createObjectURL(await response.blob());
-  element("a", { href: url, download: `${id}.pdf` }).click();
+  element("a", { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -144,7 +159,7 @@ function button(label, onclick, look = SECONDARY) {
   return element("button", { type: "button", className: look, textContent: label, onclick });
 }
 
-const badge = (text) => element("span", { className: BADGE + COLOURS[STATES[text] ?? "gray"], textContent: text });
+const badge = (kind, text = kind) => element("span", { className: BADGE + COLOURS[STATES[kind] ?? "gray"], textContent: text });
 const hint = (text) => element("p", { className: HINT, textContent: text });
 const code = (text, title = "") => element("code", { className: "text-xs", textContent: text, title });
 
@@ -221,57 +236,192 @@ async function overview() {
   ];
 }
 
+const link = (href, textContent) =>
+  element("a", { href, textContent, className: "font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-400" });
+const reportLink = (name) => link(`#templates/${encodeURIComponent(name)}`, name);
+const versionAt = (name, version) => `#templates/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+const reportPath = (name) => admin(`templates/${encodeURIComponent(name)}`);
+const states = (v) =>
+  element("div", { className: "flex gap-1" }, ...[v.active && "active", v.state !== "approved" && v.state].filter(Boolean).map((s) => badge(s)));
+
+/** Does `action` to a report, and draws the page again. */
+const change = (name, action, body, done) =>
+  act(async () => {
+    await send("POST", `${reportPath(name)}/${action}`, body);
+    await show();
+  }, done);
+
+async function makeActive(name, version) {
+  if (await ask(`Render ${name} with version ${version} from now on?`))
+    change(name, "activate", { version }, `${version} is now active.`);
+}
+
+const setAutoApprove = (template, enabled) =>
+  act(async () => {
+    await send("PUT", admin("auto-approve"), { template, enabled });
+    await show();
+  }, "Saved.");
+
 async function templates() {
   const { templates: listed } = await get(admin("templates"));
   const rows = listed.map((t) => [
-    element("a", {
-      href: `#templates/${encodeURIComponent(t.name)}`,
-      className: "font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-400",
-      textContent: t.name,
-    }),
+    reportLink(t.name),
     t.active ?? "none",
     t.versions,
+    t.pending ? badge("pending", `${t.pending} waiting`) : "",
   ]);
   return [
     heading("Templates"),
-    table(["Name", "Active version", "Versions"], rows, "Nothing has been published."),
+    table(["Name", "Active version", "Versions", ""], rows, "Nothing has been published."),
     hint("Publish from Studio, or with the template publish command."),
   ];
 }
 
+async function approvals() {
+  const { pending } = await get(admin("pending"));
+  const rows = pending.map((w) => [
+    reportLink(w.template),
+    w.version,
+    w.published_at,
+    actions(button("Review", () => (location.hash = versionAt(w.template, w.version)))),
+  ]);
+  return [
+    heading("Approvals", button("Refresh", () => act(show))),
+    table(["Report", "Version", "Published", ""], rows, "Nothing is waiting to be approved."),
+    hint("The longest waiting is first. The version in use goes on rendering until a newer one is accepted."),
+  ];
+}
+
 async function template(name) {
-  const path = admin(`templates/${encodeURIComponent(name)}`);
-  const { versions } = await get(path);
-  const change = (action, body, done) => act(async () => {
-    await send("POST", `${path}/${action}`, body);
-    await show();
-  }, done);
+  const [{ versions }, automatic] = await Promise.all([
+    get(reportPath(name)),
+    can("admin") ? get(admin("auto-approve")) : null,
+  ]);
   const rows = versions.map((v) => [
-    v.version,
-    element("div", { className: "flex gap-1" }, ...[v.active && "active", v.draft && "draft"].filter(Boolean).map(badge)),
+    link(versionAt(name, v.version), v.version),
+    states(v),
     v.published_at,
     v.tags.join(", "),
-    actions(
-      v.active || v.draft
-        ? null
-        : button("Make active", async () => {
-            if (await ask(`Render ${name} with version ${v.version} from now on?`))
-              change("activate", { version: v.version }, `${v.version} is now active.`);
+    can("approve")
+      ? actions(
+          v.state === "pending" ? button("Review", () => (location.hash = versionAt(name, v.version))) : null,
+          v.state === "approved" && !v.active ? button("Make active", () => makeActive(name, v.version)) : null,
+          button("Tag…", async () => {
+            const tag = await ask(`Tag for ${name} ${v.version}`, true);
+            if (tag) change(name, "tags", { version: v.version, tag }, "Tagged.");
           }),
-      button("Tag…", async () => {
-        const tag = await ask(`Tag for ${name} ${v.version}`, true);
-        if (tag) change("tags", { version: v.version, tag }, "Tagged.");
-      }),
-    ),
+        )
+      : "",
   ]);
+  const own = automatic?.reports[name];
+  const choice = automatic && element(
+    "select",
+    { id: "auto", className: `w-56! ${FIELD}` },
+    ...[
+      ["", `As the server (${automatic.server ? "on" : "off"})`],
+      ["true", "On"],
+      ["false", "Off"],
+    ].map(([value, textContent]) => element("option", { value, textContent, selected: value === String(own ?? "") })),
+  );
+  if (choice) choice.onchange = () => setAutoApprove(name, choice.value === "" ? null : choice.value === "true");
   return [
     heading(
       name,
-      button("Roll back", async () => {
-        if (await ask(`Go back to the version of ${name} that was active before?`)) change("rollback", {}, "Rolled back.");
-      }),
+      can("approve")
+        ? button("Roll back", async () => {
+            if (await ask(`Go back to the version of ${name} that was active before?`))
+              change(name, "rollback", {}, "Rolled back.");
+          })
+        : null,
+    ),
+    choice && element(
+      "div",
+      { className: "mb-6 flex flex-wrap items-center gap-3" },
+      element("label", { htmlFor: "auto", className: "text-sm font-medium", textContent: "Auto-approve" }),
+      choice,
     ),
     table(["Version", "State", "Published", "Tags", ""], rows, "No versions."),
+  ];
+}
+
+/** Renders a version with data that can be changed first, and saves the PDF. */
+async function preview(name, version) {
+  const { data, params } = await get(
+    `/api/v1/templates/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}/example`,
+  );
+  // A report with queries takes parameters, and any other takes data.
+  const kind = params === undefined ? "data" : "params";
+  const text = element("textarea", {
+    id: "sent",
+    rows: 10,
+    spellcheck: false,
+    className: `font-mono ${FIELD}`,
+    value: JSON.stringify(params ?? data ?? {}, null, 2),
+  });
+  const draw = () =>
+    act(async () => {
+      try {
+        JSON.parse(text.value);
+      } catch (error) {
+        throw new Error(`That is not JSON. ${error.message}`);
+      }
+      // Sent as typed, so that no figure is rounded on the way.
+      const body = `{"version":${JSON.stringify(version)},"${kind}":${text.value}}`;
+      await savePdf(`${reportPath(name)}/preview`, `${name}-${version}.pdf`, body);
+    });
+  return element(
+    "div",
+    { className: `mb-6 px-4 py-5 sm:p-6 ${CARD}` },
+    element("h3", { className: "text-base font-semibold", textContent: "Preview" }),
+    element("label", {
+      htmlFor: "sent",
+      className: "mt-1 mb-2 block text-sm text-gray-500 dark:text-gray-400",
+      textContent: kind === "data" ? "The data to render with, made up from the report." : "The parameters for the report’s queries.",
+    }),
+    text,
+    element("div", { className: "mt-3" }, button("Save PDF", draw)),
+  );
+}
+
+/** Who did something: the server's own machine, or a key by its label. */
+const actor = (keys, id) => {
+  if (id === "local") return "the server’s machine";
+  if (id.startsWith("user:")) return id.slice(5);
+  const label = keys.find((k) => k.id === id)?.name;
+  return label ? `${label} (${id})` : `key ${id}`;
+};
+
+async function review(name, number) {
+  const [{ versions }, { keys: listed }] = await Promise.all([
+    get(reportPath(name)),
+    // Only an admin sees the keys' labels.
+    can("admin") ? get(admin("keys")) : { keys: [] },
+  ]);
+  const v = versions.find((one) => one.version === number);
+  if (!v) throw new Error(`There is no version ${number} of ${name}.`);
+  const accept = button(
+    "Accept",
+    async () => {
+      if (await ask(`Accept ${name} ${number}? It becomes the version in use.`))
+        change(name, "approve", { version: number }, `Accepted. ${number} is now active.`);
+    },
+    PRIMARY,
+  );
+  const reject = button("Reject…", async () => {
+    const reason = await ask(`Why is ${name} ${number} rejected?`, true);
+    if (reason !== null) change(name, "reject", { version: number, reason }, "Rejected.");
+  });
+  const rows = v.history.map((e) => [e.action, actor(listed, e.by), e.at, e.note ?? ""]);
+  return [
+    heading(
+      `${name} ${number}`,
+      ...(can("approve") && v.state === "pending" ? [reject, accept] : []),
+      can("approve") && v.state === "approved" && !v.active ? button("Make active", () => makeActive(name, number)) : null,
+    ),
+    element("div", { className: "mb-6 flex items-center gap-3 text-sm" }, reportLink(name), states(v)),
+    can("approve") ? await preview(name, number) : null,
+    element("h3", { className: "mb-3 text-base font-semibold", textContent: "History" }),
+    table(["What", "By", "When", "Reason"], rows, "Nothing was recorded for this version."),
   ];
 }
 
@@ -286,28 +436,32 @@ async function keys() {
     placeholder: "Label, such as billing",
     maxLength: 100,
   });
-  const scope = element(
-    "select",
-    { ariaLabel: "Kind of key", className: `sm:max-w-40 ${FIELD}` },
-    element("option", { value: "render", textContent: "Render" }),
-    element("option", { value: "publish", textContent: "Publish" }),
+  const boxes = ["read", "write", "approve"].map((value) =>
+    element("input", { type: "checkbox", value, checked: value === "read", className: "size-4 accent-indigo-600" }),
+  );
+  const chosen = element(
+    "div",
+    { className: "flex items-center gap-4", role: "group", ariaLabel: "What the key may do" },
+    ...boxes.map((box) =>
+      element("label", { className: "flex items-center gap-1.5 text-sm font-medium capitalize" }, box, box.value),
+    ),
   );
   const create = element(
     "form",
     { className: "mb-6 flex flex-col gap-3 sm:flex-row" },
     label,
-    scope,
+    chosen,
     element("button", { className: `shrink-0 ${PRIMARY}`, textContent: "Create key" }),
   );
   const rows = () =>
     listed.map((k) => [
       k.id,
-      badge(k.scope),
+      element("div", { className: "flex max-w-32 flex-wrap gap-1" }, ...k.permissions.map((p) => badge(p))),
       k.name,
       k.created_at,
       k.revoked_at
         ? `revoked ${k.revoked_at}`
-        : k.id === key.split("_")[1]
+        : k.id === me.id
           ? "in use here"
           : actions(button("Revoke", async () => {
             if (await ask(`Revoke key ${k.id} ${k.name}? Whatever uses it stops working at once.`))
@@ -322,7 +476,8 @@ async function keys() {
   create.onsubmit = (event) => {
     event.preventDefault();
     act(async () => {
-      const answer = await send("POST", admin("keys"), { scope: scope.value, name: label.value });
+      const permissions = boxes.filter((box) => box.checked).map((box) => box.value);
+      const answer = await send("POST", admin("keys"), { permissions, name: label.value });
       made.replaceChildren(
         element("strong", { textContent: "Copy this key now. It is not shown again." }),
         element("p", {}, element("code", { textContent: answer.key })),
@@ -343,6 +498,102 @@ async function keys() {
     list,
     hint("Admin keys are made only on the server’s machine."),
   ];
+}
+
+const ROLES = ["viewer", "publisher", "approver"];
+
+const field = (type, label, more = {}) =>
+  element("input", { type, ariaLabel: label, placeholder: label, required: true, className: `sm:max-w-xs ${FIELD}`, ...more });
+
+const roleChoice = (chosen, look = "w-40!") =>
+  element(
+    "select",
+    { ariaLabel: "Role", className: `${look} ${FIELD}` },
+    ...ROLES.map((value) => element("option", { value, textContent: value, selected: value === chosen })),
+  );
+
+async function users() {
+  const { users: listed } = await get(admin("users"));
+  const name = field("text", "Username", { autocomplete: "off", autocapitalize: "none" });
+  const password = field("password", "Password", { autocomplete: "new-password", minLength: 8 });
+  const role = roleChoice("viewer");
+  const create = element(
+    "form",
+    { className: "mb-6 flex flex-col gap-3 sm:flex-row" },
+    name,
+    password,
+    role,
+    element("button", { className: `shrink-0 ${PRIMARY}`, textContent: "Add user" }),
+  );
+  const update = (user, changes, done) =>
+    act(async () => {
+      await send("PATCH", admin(`users/${encodeURIComponent(user)}`), changes);
+      await show();
+    }, done);
+  create.onsubmit = (event) => {
+    event.preventDefault();
+    act(async () => {
+      await send("POST", admin("users"), { name: name.value.trim(), password: password.value, role: role.value });
+      await show();
+    }, "Added.");
+  };
+  const rows = listed.map((u) => {
+    // Admins are changed only on the server's machine.
+    const fixed = u.role === "admin";
+    const choice = fixed ? null : roleChoice(u.role, "w-32!");
+    if (choice) choice.onchange = () => update(u.name, { role: choice.value }, `${u.name} is now ${choice.value}.`);
+    return [
+      u.name,
+      fixed ? badge("admin") : choice,
+      u.disabled ? badge("rejected", "disabled") : "",
+      u.created_at,
+      fixed
+        ? ""
+        : element(
+            "div",
+            { className: "flex min-w-28 flex-wrap justify-end gap-2" },
+            button("Set password…", async () => {
+              const password = await ask(`New password for ${u.name}`, "password");
+              if (password !== null) update(u.name, { password }, `Changed. ${u.name} is signed out.`);
+            }),
+            button(u.disabled ? "Enable" : "Disable", async () => {
+              if (u.disabled) update(u.name, { disabled: false }, `${u.name} can sign in again.`);
+              else if (await ask(`Disable ${u.name}? They are signed out at once.`))
+                update(u.name, { disabled: true }, `${u.name} is disabled.`);
+            }),
+          ),
+    ];
+  });
+  return [
+    heading("Users"),
+    create,
+    table(["Username", "Role", "", "Added", ""], rows, "No users."),
+    hint("Admin users are made and changed on the server’s machine, with the user command."),
+  ];
+}
+
+async function account() {
+  const old = field("password", "Present password", { autocomplete: "current-password" });
+  const fresh = field("password", "New password", { autocomplete: "new-password", minLength: 8 });
+  const again = field("password", "New password again", { autocomplete: "new-password", minLength: 8 });
+  const form = element(
+    "form",
+    { className: `flex max-w-md flex-col gap-3 px-4 py-5 sm:p-6 ${CARD}` },
+    element("h3", { className: "text-base font-semibold", textContent: "Change password" }),
+    old,
+    fresh,
+    again,
+    element("div", {}, element("button", { className: PRIMARY, textContent: "Change password" })),
+  );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    act(async () => {
+      if (fresh.value !== again.value) throw new Error("The two new passwords are not the same.");
+      await send("POST", "/api/v1/session/password", { old: old.value, new: fresh.value });
+      form.reset();
+    }, "Changed. Other places you were signed in are signed out.");
+  };
+  return [heading(me.user), form];
 }
 
 let wanted = "";
@@ -372,7 +623,7 @@ async function jobs() {
     j.created_at,
     j.failure ? [j.failure.message, ...(j.failure.problems ?? [])].join(" ") : "",
     actions(
-      j.status === "done" ? button("PDF", () => act(() => savePdf(j.id))) : null,
+      j.status === "done" ? button("PDF", () => act(() => savePdf(`/api/v1/jobs/${j.id}/pdf`, `${j.id}.pdf`))) : null,
       j.status === "queued" || j.status === "running" ? button("Cancel", () => change(j.id, "cancel")) : null,
       j.status === "failed" || j.status === "cancelled" ? button("Retry", () => change(j.id, "retry")) : null,
     ),
@@ -385,7 +636,9 @@ async function jobs() {
 }
 
 async function settings() {
-  const shown = await get(admin("settings"));
+  const [shown, automatic] = await Promise.all([get(admin("settings")), get(admin("auto-approve"))]);
+  const accepting = element("input", { type: "checkbox", checked: automatic.server, className: "size-4 accent-indigo-600" });
+  accepting.onchange = () => setAutoApprove(null, accepting.checked);
   const inputs = Object.entries(shown.limits).map(([name, limit]) => {
     const input = element("input", {
       type: "number",
@@ -432,6 +685,15 @@ async function settings() {
         if (await ask("Restart the server? Requests are refused until it is back.")) act(restart, "Restarted.");
       }),
     ),
+    element(
+      "div",
+      { className: `mb-6 px-4 py-5 sm:p-6 ${CARD}` },
+      element("label", { className: "flex items-center gap-2 text-sm font-semibold" }, accepting, "Approve published versions automatically"),
+      element("p", {
+        className: "mt-2 text-sm text-gray-500 dark:text-gray-400",
+        textContent: "For every report without its own setting. It takes effect at once.",
+      }),
+    ),
     form,
     hint(
       `Listening on ${shown.listen}. Data in ${shown.data_dir}. PDFs of jobs in ${shown.storage === "s3" ? "S3" : "the data folder"}. Connections: ${shown.connections.join(", ") || "none"}. These are set in config.toml.`,
@@ -457,18 +719,40 @@ async function restart() {
   throw new Error("The server has not come back. Look at its log.");
 }
 
-const pages = { overview, templates, keys, jobs, settings };
+const pages = { overview, templates, approvals, keys, users, jobs, settings, account };
 let showing = 0;
+
+/** Shows the links to what may be done, and gives the pages they lead to. */
+function offered() {
+  const open = [];
+  for (const link of nav.querySelectorAll("a")) {
+    const needs = link.dataset.needs.split(" ");
+    link.hidden = needs[0] === "user" ? !me.user : !can(...needs);
+    // The class that lays a link out would otherwise show it.
+    link.classList.toggle("hidden!", link.hidden);
+    if (!link.hidden) open.push(link.hash.slice(1));
+  }
+  return open;
+}
 
 async function show() {
   if (!key) return;
-  const [page, name] = location.hash.slice(1).split("/");
-  const current = pages[page] ? page : "overview";
-  for (const link of nav.querySelectorAll("a")) link.toggleAttribute("aria-current", link.hash === `#${current}`);
   const turn = ++showing;
-  const content = current === "templates" && name ? await template(decodeURIComponent(name)) : await pages[current]();
+  // Asked each time, so that a changed role shows.
+  me = await get("/api/v1/session");
+  const open = offered();
+  const [page, name, version] = location.hash.slice(1).split("/").map(decodeURIComponent);
+  const current = open.includes(page) ? page : (open[0] ?? "account");
+  for (const link of nav.querySelectorAll("a")) link.toggleAttribute("aria-current", link.hash === `#${current}`);
+  const one = current === "templates" && name;
+  const content = await (!one ? pages[current]() : version ? review(name, version) : template(name));
   // A slower page asked for earlier must not take the place of this one.
-  if (turn === showing) view.replaceChildren(...content.filter(Boolean));
+  if (turn !== showing) return;
+  view.replaceChildren(...content.filter(Boolean));
+  const pending = can("approve") ? (await get(admin("pending"))).pending : [];
+  const waiting = document.getElementById("waiting");
+  waiting.textContent = String(pending.length);
+  waiting.hidden = !pending.length;
 }
 
 const known = () => JSON.parse(localStorage.getItem(SERVERS) ?? "[]");
@@ -487,29 +771,55 @@ function warn() {
 }
 
 async function enter() {
-  await get(admin("status"));
+  me = await get("/api/v1/session");
   if (app) {
     localStorage.setItem(SERVERS, JSON.stringify([server, ...known().filter((s) => s !== server)].slice(0, 20)));
-    document.getElementById("where").textContent = server;
     offerServers();
   } else {
     sessionStorage.setItem(KEY, key);
   }
+  document.getElementById("where").textContent = [me.user, app && server].filter(Boolean).join(" on ");
   signInPage.hidden = true;
   side.hidden = false;
   await show();
 }
 
+let withKey = false;
+
+document.getElementById("other-way").onclick = (event) => {
+  withKey = !withKey;
+  event.target.textContent = withKey ? "Use a username instead" : "Use a key instead";
+  for (const [id, on] of [["by-key", withKey], ["by-password", !withKey]]) {
+    const part = document.getElementById(id);
+    part.hidden = !on;
+    for (const input of part.querySelectorAll("input")) input.required = on;
+  }
+};
+
 signIn.onsubmit = (event) => {
   event.preventDefault();
-  const input = document.getElementById("key");
+  const typed = (id) => {
+    const input = document.getElementById(id);
+    const value = input.value;
+    if (input.type === "password") input.value = "";
+    return value;
+  };
   server = document.getElementById("server").value.trim().replace(/\/+$/, "");
-  key = input.value.trim();
-  input.value = "";
-  act(enter);
+  act(async () => {
+    if (withKey) {
+      key = typed("key").trim();
+    } else {
+      key = "";
+      const body = { user: typed("user").trim(), password: typed("password") };
+      key = (await send("POST", "/api/v1/session", body)).token;
+    }
+    await enter();
+  });
 };
 for (const id of ["sign-out", "sign-out-wide"]) {
   document.getElementById(id).onclick = () => {
+    // The server ends a user's sign-in; a key stays as it is.
+    if (key.startsWith("ss_")) request("DELETE", "/api/v1/session").catch(() => {});
     signOut();
     say("");
   };

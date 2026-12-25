@@ -37,6 +37,8 @@ pub enum Kind {
     BadData,
     TemplateError,
     TooLarge,
+    /// Too many wrong passwords.
+    TooManyTries,
     Busy,
     Timeout,
     Internal,

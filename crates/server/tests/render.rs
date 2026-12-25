@@ -479,10 +479,18 @@ fn what_studio_gathers_can_be_published_and_rendered() {
     );
     let (status, _) = server.request("GET", &format!("{path}/example"), &publisher, b"");
     assert_eq!(status, 200);
+    assert!(answer.contains("\"state\":\"pending\""), "{answer}");
     let left = std::fs::read_dir(root.path().join("data/uploads")).unwrap();
     assert_eq!(left.count(), 0);
 
-    let (status, pdf) = server.post(&request("gst-invoice", GST_INVOICE_DATA));
+    // Nothing is rendered until it is approved.
+    let body = request("gst-invoice", GST_INVOICE_DATA);
+    assert_eq!(server.post(&body).0, 404);
+    let approver = key(root.path(), &["create", "--approve"]);
+    let approve = "/api/v1/admin/templates/gst-invoice/approve";
+    let (status, _) = server.ask("POST", approve, &approver, r#"{"version":"1.0.0"}"#);
+    assert_eq!(status, 200);
+    let (status, pdf) = server.post(&body);
     assert_eq!(status, 200);
     assert!(pdf.starts_with(b"%PDF"));
 }
@@ -864,6 +872,210 @@ impl Running {
 }
 
 #[test]
+fn a_published_version_waits_to_be_approved() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("plain");
+    simple(&folder, "One");
+    template(root.path(), &["publish", "plain", "--version", "1"]);
+    let server = Running::serve(root.path(), &[]);
+    let writer = key(root.path(), &["create", "--write"]);
+    let approver = key(root.path(), &["create", "--approve"]);
+    let admin = key(root.path(), &["create", "--admin"]);
+    let at = "/api/v1/admin";
+    let plain = format!("{at}/templates/plain");
+
+    let publish = |version: &str| {
+        let packed =
+            typesmith_engine::zip(&[("report.typ".to_owned(), version.as_bytes().to_vec())])
+                .unwrap();
+        let path = format!("/api/v1/templates/plain/versions/{version}");
+        let (status, answer) = server.request("POST", &path, &writer, &packed);
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, 200, "{answer}");
+        answer
+    };
+    let render = |version: &str| {
+        let body = format!(r#"{{"template":"plain"{version}}}"#);
+        server
+            .request("POST", "/api/v1/render", &server.key, body.as_bytes())
+            .0
+    };
+    let act = |action: &str, key: &str, body: &str| {
+        server.ask("POST", &format!("{plain}/{action}"), key, body)
+    };
+
+    assert!(publish("2").contains("\"state\":\"pending\""));
+    // The one in use goes on rendering, and the new one is not rendered.
+    assert_eq!(render(""), 200);
+    assert_eq!(render(r#","version":"2""#), 409);
+    let job = br#"{"template":"plain","version":"2"}"#;
+    assert_eq!(
+        server.request("POST", "/api/v1/jobs", &server.key, job).0,
+        409
+    );
+    let two = r#"{"version":"2"}"#;
+    assert_eq!(act("activate", &approver, two).0, 400);
+    let (_, waiting) = server.ask("GET", &format!("{at}/pending"), &approver, "");
+    assert_eq!(waiting["pending"][0]["version"], "2", "{waiting}");
+
+    // Writing is not approving, and approving is not managing the server.
+    for action in ["approve", "preview", "activate", "rollback"] {
+        assert_eq!(act(action, &writer, two).0, 403, "{action}");
+    }
+    for path in ["keys", "settings", "auto-approve"] {
+        let asked = server.ask("GET", &format!("{at}/{path}"), &approver, "");
+        assert_eq!(asked.0, 403, "{path}");
+    }
+    let preview = format!("{plain}/preview");
+    let (status, pdf) = server.request("POST", &preview, &approver, two.as_bytes());
+    assert_eq!(status, 200);
+    assert!(pdf.starts_with(b"%PDF"));
+
+    let (status, history) = act("approve", &approver, two);
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history["versions"][0]["active"], true, "{history}");
+    let by = approver.split('_').nth(1).unwrap();
+    assert!(history.to_string().contains(by), "{history}");
+    assert_eq!(act("approve", &approver, two).0, 400);
+    // Any approved version can be gone back to.
+    assert_eq!(act("activate", &approver, r#"{"version":"1"}"#).0, 200);
+
+    publish("3");
+    let no_reason = r#"{"version":"3","reason":" "}"#;
+    assert_eq!(act("reject", &approver, no_reason).0, 400);
+    let why = r#"{"version":"3","reason":"Wrong total"}"#;
+    let (status, history) = act("reject", &approver, why);
+    assert_eq!(status, 200);
+    assert_eq!(history["versions"][0]["state"], "rejected", "{history}");
+    assert!(history.to_string().contains("Wrong total"), "{history}");
+    assert_eq!(render(r#","version":"3""#), 409);
+    assert_eq!(act("activate", &approver, r#"{"version":"3"}"#).0, 400);
+
+    // Auto-approve: the server's setting, and a report's own before it.
+    let set = |body: &str| server.ask("PUT", &format!("{at}/auto-approve"), &admin, body);
+    assert_eq!(set(r#"{"enabled":true}"#).0, 200);
+    assert!(publish("4").contains("\"state\":\"approved\""));
+    assert_eq!(set(r#"{"template":"plain","enabled":false}"#).0, 200);
+    assert!(publish("5").contains("\"state\":\"pending\""));
+    let (status, now) = set(r#"{"template":"plain","enabled":null}"#);
+    assert_eq!(status, 200);
+    assert_eq!(now["server"], true, "{now}");
+    assert!(publish("6").contains("\"state\":\"approved\""));
+}
+
+/// Runs `user create` with the password on standard input.
+fn user(root: &Path, name: &str, role: &str, password: &str) -> bool {
+    let mut child = Command::new(PROGRAM)
+        .args(["user", "create", name, "--role", role, "--data-dir", "data"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{password}").unwrap();
+    child.wait().unwrap().success()
+}
+
+#[test]
+fn a_user_signs_in_and_does_what_their_role_allows() {
+    let root = tempfile::tempdir().unwrap();
+    simple(&root.path().join("plain"), "One");
+    template(root.path(), &["publish", "plain", "--version", "1"]);
+    let server = Running::serve(root.path(), &[]);
+    assert!(user(root.path(), "root", "admin", "a long password"));
+    assert!(!user(root.path(), "root", "admin", "a long password"));
+    assert!(!user(root.path(), "brief", "viewer", "short"));
+
+    let sign_in = |name: &str, password: &str| {
+        let body = format!(r#"{{"user":"{name}","password":"{password}"}}"#);
+        server.ask("POST", "/api/v1/session", "", &body)
+    };
+    let token = |name: &str, password: &str| {
+        let (status, answer) = sign_in(name, password);
+        assert_eq!(status, 200, "{answer}");
+        answer["token"].as_str().unwrap().to_owned()
+    };
+    let admin = token("root", "a long password");
+    let status = |method: &str, path: &str, token: &str, body: &str| {
+        server
+            .ask(method, &format!("/api/v1/{path}"), token, body)
+            .0
+    };
+
+    let add = |name: &str, role: &str| {
+        let body = format!(r#"{{"name":"{name}","role":"{role}","password":"{name} password"}}"#);
+        status("POST", "admin/users", &admin, &body)
+    };
+    for role in ["viewer", "publisher", "approver"] {
+        assert_eq!(add(role, role), 201, "{role}");
+    }
+    // Admins are made and changed only on the server's machine.
+    assert_eq!(add("other", "admin"), 403);
+    let promote = r#"{"role":"admin"}"#;
+    assert_eq!(status("PATCH", "admin/users/viewer", &admin, promote), 403);
+    let off = r#"{"disabled":true}"#;
+    assert_eq!(status("PATCH", "admin/users/root", &admin, off), 403);
+
+    let viewer = token("viewer", "viewer password");
+    let publisher = token("publisher", "publisher password");
+    let approver = token("approver", "approver password");
+    let render = r#"{"template":"plain"}"#;
+    assert_eq!(
+        server
+            .request("POST", "/api/v1/render", &viewer, render.as_bytes())
+            .0,
+        200
+    );
+    assert_eq!(status("GET", "admin/templates", &viewer, ""), 200);
+    for other in [&viewer, &publisher] {
+        assert_eq!(status("GET", "admin/pending", other, ""), 403);
+    }
+    for other in [&viewer, &publisher, &approver] {
+        assert_eq!(status("GET", "admin/users", other, ""), 403);
+    }
+
+    // What is published waits, and the history says who did what.
+    let packed = typesmith_engine::zip(&[("report.typ".to_owned(), b"Two".to_vec())]).unwrap();
+    let path = "/api/v1/templates/plain/versions/2";
+    assert_eq!(server.request("POST", path, &viewer, &packed).0, 403);
+    assert_eq!(server.request("POST", path, &publisher, &packed).0, 200);
+    let two = r#"{"version":"2"}"#;
+    let approve = "admin/templates/plain/approve";
+    assert_eq!(status("POST", approve, &publisher, two), 403);
+    let (code, history) = server.ask("POST", &format!("/api/v1/{approve}"), &approver, two);
+    assert_eq!(code, 200, "{history}");
+    let history = history.to_string();
+    assert!(history.contains("user:publisher"), "{history}");
+    assert!(history.contains("user:approver"), "{history}");
+
+    // One's own password: the other sign-ins end.
+    let again = token("viewer", "viewer password");
+    let own = "session/password";
+    let wrong = r#"{"old":"not it","new":"a newer password"}"#;
+    assert_eq!(status("POST", own, &viewer, wrong), 400);
+    let right = r#"{"old":"viewer password","new":"a newer password"}"#;
+    assert_eq!(status("POST", own, &viewer, right), 200);
+    assert_eq!(status("GET", "session", &viewer, ""), 200);
+    assert_eq!(status("GET", "session", &again, ""), 401);
+    assert_eq!(sign_in("viewer", "viewer password").0, 401);
+
+    assert_eq!(status("DELETE", "session", &viewer, ""), 200);
+    assert_eq!(status("GET", "session", &viewer, ""), 401);
+    assert_eq!(status("PATCH", "admin/users/approver", &admin, off), 200);
+    assert_eq!(status("GET", "session", &approver, ""), 401);
+    assert_eq!(sign_in("approver", "approver password").0, 401);
+
+    // Five wrong passwords, and even the right one waits.
+    for _ in 0..5 {
+        assert_eq!(sign_in("publisher", "a guess").0, 401);
+    }
+    assert_eq!(sign_in("publisher", "publisher password").0, 429);
+    assert_eq!(sign_in("root", "a long password").0, 200);
+    assert_eq!(sign_in("nobody", "a guess").0, 401);
+}
+
+#[test]
 fn only_an_admin_key_manages_templates_and_keys() {
     let templates = tempfile::tempdir().unwrap();
     let folder = templates.path().join("plain");
@@ -876,10 +1088,13 @@ fn only_an_admin_key_manages_templates_and_keys() {
     let at = "/api/v1/admin";
 
     for other in [&server.key, &publisher] {
-        for path in ["status", "templates", "keys", "settings"] {
+        for path in ["status", "keys", "settings"] {
             let asked = server.ask("GET", &format!("{at}/{path}"), other, "");
             assert_eq!(asked.0, 403, "{path}");
         }
+        // Reading includes seeing which reports there are.
+        let listed = server.ask("GET", &format!("{at}/templates"), other, "");
+        assert_eq!(listed.0, 200);
         let restart = server.ask("POST", &format!("{at}/restart"), other, "");
         assert_eq!(restart.0, 403);
     }
@@ -901,7 +1116,7 @@ fn only_an_admin_key_manages_templates_and_keys() {
     let refused = server.ask("POST", &format!("{plain}/activate"), &admin, unknown);
     assert_eq!(refused.0, 400);
 
-    let new = r#"{"scope":"render","name":"billing"}"#;
+    let new = r#"{"permissions":["read"],"name":"billing"}"#;
     let (status, made) = server.ask("POST", &format!("{at}/keys"), &admin, new);
     assert_eq!(status, 201, "{made}");
     let render = made["key"].as_str().unwrap().to_owned();
@@ -917,7 +1132,7 @@ fn only_an_admin_key_manages_templates_and_keys() {
     assert_eq!(server.ask("DELETE", &revoke, &admin, "").0, 200);
     assert_eq!(rendered(&render), 401);
     // Not an admin key from here, nor the one in use taken away.
-    let more = r#"{"scope":"admin"}"#;
+    let more = r#"{"permissions":["admin"]}"#;
     assert_eq!(
         server.ask("POST", &format!("{at}/keys"), &admin, more).0,
         400

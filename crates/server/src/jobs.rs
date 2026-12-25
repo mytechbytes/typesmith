@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Notify;
 
+use crate::http::renderable;
 use crate::http::{Server, store};
 use crate::outputs::Outputs;
 use crate::render::{Failure, Job, Kind, Rendered};
@@ -338,6 +339,8 @@ async fn render(server: &Server, wanted: Wanted) -> Result<Rendered, Failure> {
         let message = "There is no such version any more.";
         return Err(Failure::new(Kind::UnknownTemplate, message));
     };
+    // A draft that a job was made for may since have been published.
+    renderable(&found.version, found.state)?;
     let params = wanted
         .params
         .map(|text| serde_json::from_str::<Params>(&text))

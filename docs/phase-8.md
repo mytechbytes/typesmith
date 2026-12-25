@@ -163,6 +163,11 @@ Linux or Windows.
 
 ## Part 3: API keys
 
+There are also users with password sign-in. Keys now carry permissions, and publishing over HTTP waits for approval: see
+[approval, users and permissions](approvals-and-users.md). Where this document
+says a render key, read a key with read permission; a publish key has read and
+write.
+
 ```sh
 typesmith-server key create --name billing
 typesmith-server key create --publish
@@ -261,8 +266,10 @@ running; CI sets it on Linux only.
 ## Part 5: publish from Studio
 
 **File → Publish…**, or Publish on the ribbon, asks for the server's address, a
-publish key, the template's name and a version, and whether it is a draft. The
-server name is remembered; the key is kept only until Studio closes. The
+username and password or a publish key, the template's name and a version, and
+whether it is a draft. The server name and username are remembered; the password
+or key is kept only until Studio closes. A version that is not a draft then
+[waits to be approved](approvals-and-users.md). The
 document has to be saved, so that the files beside it can be found.
 
 Studio lays the document out and sends what that read:
@@ -457,7 +464,7 @@ All paths start with `/api/v1/admin`:
 | `POST /templates/{name}/rollback` | `{}` for the one before, or `{"version": "1"}` |
 | `POST /templates/{name}/tags` | `{"version": "1", "tag": "approved"}` |
 | `GET /keys`, `DELETE /keys/{id}` | Lists and revokes keys; a key cannot revoke itself |
-| `POST /keys` | `{"scope": "render", "name": "billing"}`; `render` or `publish`. The key is shown once |
+| `POST /keys` | `{"permissions": ["read"], "name": "billing"}`; any of `read`, `write`, `approve`. The key is shown once |
 | `GET /settings`, `PATCH /settings` | The limits, and changes to them |
 | `POST /restart` | Starts again with the settings as they are now |
 
@@ -494,11 +501,11 @@ are in force. Not run in Docker or under `systemd`, or on Windows.
 ## Admin page
 
 The server has a page at `/admin`, in the program itself, for use in a browser.
-It signs in with an admin key and has:
+It signs in with a username and password, or a key, and has:
 
 - **Overview:** version, running time, busy workers and jobs by status
 - **Templates:** versions of each, make active, roll back, tag
-- **Keys:** create render and publish keys, revoke
+- **Keys:** create keys with read, write and approve permissions, revoke
 - **Jobs:** filter, fetch a PDF, cancel, retry
 - **Settings:** change the limits, restart
 
@@ -543,7 +550,7 @@ in the built app.
 servers, in `manager/`. Its screens are the admin page's files, built into the
 app; it loads nothing from a server but data.
 
-Give the server's address and an admin key. The addresses of the last 20 servers
+Give the server's address, and a username and password or a key. The addresses of the last 20 servers
 are remembered. The key is held only while the app is open, and to change to
 another server, sign out. It warns when an address away from this computer is
 not `https`. A PDF is saved where you choose.

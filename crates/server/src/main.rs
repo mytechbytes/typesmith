@@ -1,5 +1,6 @@
 //! TypeSmith Server: renders report templates on a machine without a screen.
 
+mod accounts;
 mod admin;
 mod backup;
 mod config;
@@ -17,8 +18,10 @@ mod render;
 mod report;
 mod source;
 mod store;
+mod users;
 
 use std::collections::BTreeMap;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,12 +33,13 @@ use tokio::sync::Notify;
 use crate::config::Config;
 use crate::database::Database;
 use crate::jobs::Jobs;
-use crate::keys::Scope;
+use crate::keys::Permissions;
 use crate::metrics::Metrics;
 use crate::outputs::Outputs;
 use crate::pool::{Limits, Pool};
 use crate::render::{Failure, Job};
-use crate::store::Store;
+use crate::store::{LOCAL, State, Store};
+use crate::users::Role;
 
 const USAGE: &str = "\
 Usage:
@@ -46,9 +50,15 @@ Usage:
   typesmith-server template activate <name> <version>
   typesmith-server template rollback <name> [<version>]
   typesmith-server template tag <name> <version> <tag>
-  typesmith-server key create [--publish | --admin] [--name <label>]
+  typesmith-server key create [--read] [--write] [--approve] [--admin] [--name <label>]
   typesmith-server key list
   typesmith-server key revoke <id>
+  typesmith-server user create <name> --role <viewer|publisher|approver|admin>
+  typesmith-server user list
+  typesmith-server user password <name>
+  typesmith-server user role <name> <role>
+  typesmith-server user disable <name>
+  typesmith-server user enable <name>
   typesmith-server job list [--status <status>]
   typesmith-server job retry <id>
   typesmith-server job cancel <id>
@@ -145,7 +155,8 @@ async fn serve(words: &[String]) -> Result<bool, String> {
     }
     let config = arguments.config()?;
     let store = Store::open(&config.data_dir)?;
-    let no_keys = store.keys()?.iter().all(|k| k.revoked_at.is_some());
+    let no_keys = store.keys()?.iter().all(|k| k.revoked_at.is_some())
+        && store.users()?.iter().all(|u| u.disabled);
     let limits = config.limits();
     let database = database(&config)?;
     let pool = pool(&config, config.workers)?;
@@ -170,6 +181,7 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         changing: Mutex::new(()),
         restarting: AtomicBool::new(false),
         restart: Notify::new(),
+        accounts: accounts::Accounts::default(),
     });
     let router = http::router(server.clone(), config.max_request_bytes, config.admin_page);
 
@@ -181,7 +193,9 @@ async fn serve(words: &[String]) -> Result<bool, String> {
     println!("listening on http://{address}");
     println!("templates are kept in {}", config.data_dir.display());
     if no_keys {
-        println!("warning: there is no key in force, so every request is refused; see key create");
+        println!(
+            "warning: there is no key or user, so every request is refused; see key create and user create"
+        );
     }
     if !address.ip().is_loopback() {
         println!("warning: this is plain HTTP; put TLS in front so keys cannot be read");
@@ -261,7 +275,11 @@ fn template(words: &[String]) -> Result<(), String> {
         ("list", []) => {
             for t in store.list()? {
                 let active = t.active.unwrap_or_else(|| "none".into());
-                println!("{}  active={active}  versions={}", t.name, t.versions);
+                let mut line = format!("{}  active={active}  versions={}", t.name, t.versions);
+                if t.pending > 0 {
+                    line.push_str(&format!("  waiting={}", t.pending));
+                }
+                println!("{line}");
             }
         }
         ("history", [name]) => {
@@ -270,8 +288,8 @@ fn template(words: &[String]) -> Result<(), String> {
                 if v.active {
                     line.push_str("  active");
                 }
-                if v.draft {
-                    line.push_str("  draft");
+                if v.state != State::Approved {
+                    line.push_str(&format!("  {}", v.state.name()));
                 }
                 if !v.tags.is_empty() {
                     line.push_str(&format!("  tags={}", v.tags.join(",")));
@@ -280,11 +298,11 @@ fn template(words: &[String]) -> Result<(), String> {
             }
         }
         ("activate", [name, version]) => {
-            store.activate(name, version)?;
+            store.activate(name, version, LOCAL)?;
             println!("{name} {version} is now active.");
         }
         ("rollback", [name, version @ ..]) if version.len() <= 1 => {
-            let now = store.rollback(name, version.first().copied())?;
+            let now = store.rollback(name, version.first().copied(), LOCAL)?;
             println!("{name} {now} is now active.");
         }
         ("tag", [name, version, tag]) => {
@@ -301,30 +319,39 @@ fn key(words: &[String]) -> Result<(), String> {
     let arguments = Arguments::read(
         rest,
         &["--config", "--data-dir", "--name"],
-        &["--publish", "--admin"],
+        &["--read", "--write", "--approve", "--publish", "--admin"],
     )?;
     let creating_only = !arguments.flags.is_empty() || arguments.text("--name").is_some();
     if creating_only && action != "create" {
-        return Err("--publish, --admin and --name belong to key create.".into());
+        return Err("--read, --write, --approve, --admin and --name belong to key create.".into());
     }
     let mut store = Store::open(&arguments.config()?.data_dir)?;
     let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
     match (action.as_str(), plain.as_slice()) {
         ("create", []) => {
-            let scope = match arguments.flags.as_slice() {
-                [] => Scope::Render,
-                [flag] if flag == "--publish" => Scope::Publish,
-                [flag] if flag == "--admin" => Scope::Admin,
-                _ => return Err("Give --publish or --admin, not both.".into()),
-            };
-            let key = store.create_key(scope, arguments.text("--name").unwrap_or(""))?;
+            let mut allowed = Permissions::default();
+            for flag in &arguments.flags {
+                allowed = allowed.and(match flag.as_str() {
+                    "--read" => Permissions::READ,
+                    "--write" => Permissions::WRITE,
+                    "--approve" => Permissions::APPROVE,
+                    // What a publish key has been.
+                    "--publish" => Permissions::READ.and(Permissions::WRITE),
+                    _ => Permissions::ALL,
+                });
+            }
+            if allowed.is_empty() {
+                allowed = Permissions::READ;
+            }
+            let key = store.create_key(allowed, arguments.text("--name").unwrap_or(""))?;
             // Only the key goes to standard output, so that a script can keep it.
             eprintln!("Keep this key now. It cannot be shown again.");
             println!("{key}");
         }
         ("list", []) => {
             for k in store.keys()? {
-                let mut line = format!("{}  {}  {}", k.id, k.scope.name(), k.created_at);
+                let held = k.permissions.names().join(",");
+                let mut line = format!("{}  {held}  {}", k.id, k.created_at);
                 if !k.name.is_empty() {
                     line.push_str(&format!("  name={}", k.name));
                 }
@@ -337,6 +364,82 @@ fn key(words: &[String]) -> Result<(), String> {
         ("revoke", [id]) => {
             store.revoke_key(id)?;
             println!("Revoked {id}.");
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+/// Asks twice at a terminal, without showing what is typed. Anything else is
+/// read from: one line, so that a script can set a password.
+fn new_password() -> Result<String, String> {
+    let read = |e: std::io::Error| format!("The password could not be read: {e}");
+    if !std::io::stdin().is_terminal() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(read)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_owned());
+    }
+    let first = rpassword::prompt_password("Password: ").map_err(read)?;
+    let again = rpassword::prompt_password("The same again: ").map_err(read)?;
+    match first == again {
+        true => Ok(first),
+        false => Err("The two were not the same.".into()),
+    }
+}
+
+fn role(name: &str) -> Result<Role, String> {
+    Role::named(name).ok_or("The roles are viewer, publisher, approver and admin.".into())
+}
+
+fn user(words: &[String]) -> Result<(), String> {
+    let (action, rest) = words.split_first().ok_or(USAGE)?;
+    let arguments = Arguments::read(rest, &["--config", "--data-dir", "--role"], &[])?;
+    let wanted = arguments.text("--role");
+    if wanted.is_some() && action != "create" {
+        return Err("--role belongs to user create.".into());
+    }
+    let mut store = Store::open(&arguments.config()?.data_dir)?;
+    let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
+    match (action.as_str(), plain.as_slice()) {
+        ("create", [name]) => {
+            let role = role(wanted.ok_or("Give --role.")?)?;
+            if store.user(name)?.is_some() {
+                return Err(format!("There is already a user {name}."));
+            }
+            store.create_user(name, &users::hash_password(&new_password()?)?, role)?;
+            println!("Made {name}, {}.", role.name());
+        }
+        ("list", []) => {
+            for u in store.users()? {
+                let mut line = format!("{}  {}  {}", u.name, u.role.name(), u.created_at);
+                if u.disabled {
+                    line.push_str("  disabled");
+                }
+                println!("{line}");
+            }
+        }
+        ("password", [name]) => {
+            if store.user(name)?.is_none() {
+                return Err(format!("There is no user {name}."));
+            }
+            store.set_password(name, &users::hash_password(&new_password()?)?, None)?;
+            println!("Changed the password of {name}. Their sign-ins have ended.");
+        }
+        ("role", [name, to]) => {
+            let to = role(to)?;
+            store.set_role(name, to)?;
+            println!("{name} is now {}.", to.name());
+        }
+        ("disable" | "enable", [name]) => {
+            store.set_disabled(name, action == "disable")?;
+            println!(
+                "{}d {name}.",
+                if action == "disable" {
+                    "Disable"
+                } else {
+                    "Enable"
+                }
+            );
         }
         _ => return Err(USAGE.into()),
     }
@@ -467,6 +570,7 @@ fn run() -> Result<(), String> {
         "worker" => pool::work().map_err(|e| e.to_string()),
         "template" => template(rest),
         "key" => key(rest),
+        "user" => user(rest),
         "job" => job(rest),
         "backup" | "restore" => copy(command, rest),
         // A restart drops everything and reads the settings again, so it needs

@@ -12,6 +12,8 @@ interface Published {
     template: string;
     version: string;
     draft: boolean;
+    /** "pending" while it waits to be approved. */
+    state?: string;
     example: unknown;
     params: Param[];
     warnings: string[];
@@ -20,18 +22,25 @@ interface Published {
   fonts: string[];
 }
 
+export interface Secret {
+  key: string;
+  password: string;
+}
+
 interface Props {
   id: number;
   /** The document's file name, without its ending. */
   name: string;
   /** Kept by the window until the app closes. */
-  secret: { current: string };
+  secret: { current: Secret };
   /** Replaces the document's sample data. */
   keepData: (json: string) => void;
   close: () => void;
 }
 
 const SERVER = "typesmith.server";
+const USER = "typesmith.user";
+const WITH_KEY = "typesmith.publishWithKey";
 
 /** A file name made fit to be a template name. */
 export const templateName = (name: string) => name.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -51,7 +60,10 @@ export function paramValues(params: Param[], typed: Record<string, string>) {
 
 export function PublishDialog({ id, name, secret, keepData, close }: Props) {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER) ?? "http://127.0.0.1:8080");
-  const [key, setKey] = useState(secret.current);
+  const [withKey, setWithKey] = useState(() => localStorage.getItem(WITH_KEY) === "yes");
+  const [user, setUser] = useState(() => localStorage.getItem(USER) ?? "");
+  const [key, setKey] = useState(secret.current.key);
+  const [password, setPassword] = useState(secret.current.password);
   const [template, setTemplate] = useState(() => templateName(name));
   const [version, setVersion] = useState("");
   const [draft, setDraft] = useState(false);
@@ -62,7 +74,8 @@ export function PublishDialog({ id, name, secret, keepData, close }: Props) {
   const [data, setData] = useState("");
   const [kept, setKept] = useState(false);
 
-  const target = { server, key, name: template, version };
+  const who = withKey ? { server, key } : { server, user, password };
+  const target = { ...who, name: template, version };
   const ask = async (work: () => Promise<void>) => {
     setBusy(true);
     setError("");
@@ -79,7 +92,9 @@ export function PublishDialog({ id, name, secret, keepData, close }: Props) {
       setDone(null);
       setData("");
       localStorage.setItem(SERVER, server);
-      secret.current = key;
+      localStorage.setItem(WITH_KEY, withKey ? "yes" : "no");
+      if (!withKey) localStorage.setItem(USER, user);
+      secret.current = { key, password };
       setDone(await invoke<Published>("publish_document", { id, target, draft }));
     });
   };
@@ -88,7 +103,7 @@ export function PublishDialog({ id, name, secret, keepData, close }: Props) {
       setKept(false);
       const answer = done!.answer;
       // The version that was published, whatever the fields now say.
-      const published = { server, key, name: answer.template, version: answer.version };
+      const published = { ...who, name: answer.template, version: answer.version };
       setData(await invoke<string>("published_data", { target: published, params: paramValues(answer.params, typed) }));
     });
   const unsafe = /^http:\/\/(?!(127\.0\.0\.1|localhost|\[::1\])([:/]|$))/.test(server.trim());
@@ -102,13 +117,35 @@ export function PublishDialog({ id, name, secret, keepData, close }: Props) {
           <input value={server} onChange={(e) => setServer(e.target.value)} required />
         </label>
         <label>
-          Publish key
-          <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} required />
+          Sign in with
+          <select value={withKey ? "key" : "password"} onChange={(e) => setWithKey(e.target.value === "key")}>
+            <option value="password">Username and password</option>
+            <option value="key">Key</option>
+          </select>
         </label>
-        {unsafe && <p className="problem">This address is not encrypted: others on the network could read the key.</p>}
+        {withKey ? (
+          <label>
+            Publish key
+            <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} required />
+          </label>
+        ) : (
+          <>
+            <label>
+              Username
+              <input autoCapitalize="none" autoCorrect="off" spellCheck={false} value={user} onChange={(e) => setUser(e.target.value)} required />
+            </label>
+            <label>
+              Password
+              <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            </label>
+          </>
+        )}
+        {unsafe && (
+          <p className="problem">This address is not encrypted: others on the network could read what you type.</p>
+        )}
         <label>
           Template name
-          <input value={template} onChange={(e) => setTemplate(e.target.value)} required />
+          <input autoCapitalize="none" autoCorrect="off" spellCheck={false} value={template} onChange={(e) => setTemplate(e.target.value)} required />
         </label>
         <label>
           Version
@@ -122,8 +159,12 @@ export function PublishDialog({ id, name, secret, keepData, close }: Props) {
         {done && (
           <>
             <h3>
-              {done.answer.draft ? "Saved as a draft" : "Published"}: {done.answer.template} {done.answer.version}
+              {done.answer.draft ? "Saved as a draft" : done.answer.state === "pending" ? "Sent for approval" : "Published"}:{" "}
+              {done.answer.template} {done.answer.version}
             </h3>
+            {done.answer.state === "pending" && (
+              <p>It is not used until an approver accepts it on the server. The version in use stays as it was.</p>
+            )}
             {done.answer.warnings.map((w) => (
               <p className="problem" key={w}>
                 {w}

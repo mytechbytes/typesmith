@@ -2,8 +2,11 @@
 //! versions there are and which one is used.
 //!
 //! A published version is a copy that is never changed. A draft may be
-//! published over, and is rendered only when asked for by its number.
+//! published over, and is rendered only when asked for by its number. A version
+//! published over HTTP waits to be approved, unless auto-approve is on, and only
+//! an approved version can be made active.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +17,7 @@ use crate::render::ENTRY;
 use crate::report::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 5] = [
     "
     create table versions (
         template text not null,
@@ -64,7 +67,81 @@ const MIGRATIONS: [&str; 3] = [
     );
     create index jobs_by_status on jobs (status);
 ",
+    "
+    alter table versions add column state text not null default 'approved';
+    update versions set state = 'draft' where draft;
+    alter table versions drop column draft;
+    -- Who did what to a version, and when.
+    create table events (
+        id integer primary key,
+        template text not null,
+        version text not null,
+        action text not null,
+        actor text not null,
+        note text,
+        at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    -- Auto-approve. The row with no template is for the whole server.
+    create table auto_approve (
+        template text primary key,
+        enabled integer not null
+    );
+    alter table keys rename column scope to permissions;
+    update keys set permissions = case permissions
+        when 'render' then 'read'
+        when 'publish' then 'read,write'
+        else 'read,write,approve,admin'
+    end;
+",
+    "
+    create table users (
+        name text primary key,
+        password text not null,
+        role text not null,
+        disabled integer not null default 0,
+        created_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    create table sessions (
+        hash text primary key,
+        user text not null,
+        expires_at text not null
+    );
+",
 ];
+
+/// Who is said to have done what is done on the server's own machine.
+pub const LOCAL: &str = "local";
+
+/// Where a version stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Draft,
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    fn named(name: &str) -> Self {
+        match name {
+            "draft" => Self::Draft,
+            "approved" => Self::Approved,
+            "rejected" => Self::Rejected,
+            // What is not understood is not let through.
+            _ => Self::Pending,
+        }
+    }
+}
 
 pub struct Store {
     pub(crate) db: Connection,
@@ -76,15 +153,37 @@ pub struct Listed {
     pub name: String,
     pub active: Option<String>,
     pub versions: u32,
+    /// How many wait to be approved.
+    pub pending: u32,
+}
+
+/// One thing done to a version.
+#[derive(serde::Serialize)]
+pub struct Event {
+    pub action: String,
+    /// The id of the key that did it, or `local`.
+    pub by: String,
+    pub at: String,
+    pub note: Option<String>,
+}
+
+/// A version waiting to be approved.
+#[derive(serde::Serialize)]
+pub struct Waiting {
+    pub template: String,
+    pub version: String,
+    pub published_at: String,
 }
 
 #[derive(serde::Serialize)]
 pub struct Version {
     pub version: String,
-    pub draft: bool,
+    pub state: State,
     pub active: bool,
     pub published_at: String,
     pub tags: Vec<String>,
+    /// The first first.
+    pub history: Vec<Event>,
 }
 
 /// The version to render.
@@ -92,6 +191,7 @@ pub struct Version {
 pub struct Found {
     pub version: String,
     pub folder: PathBuf,
+    pub state: State,
 }
 
 /// Names that cannot point outside a folder.
@@ -114,6 +214,31 @@ pub fn is_label(label: &str) -> bool {
 
 pub(crate) fn database(error: rusqlite::Error) -> String {
     format!("The database failed: {error}")
+}
+
+fn note(
+    db: &Connection,
+    name: &str,
+    version: &str,
+    action: &str,
+    by: &str,
+    why: Option<&str>,
+) -> Result<(), String> {
+    db.execute(
+        "insert into events (template, version, action, actor, note) values (?1, ?2, ?3, ?4, ?5)",
+        params![name, version, action, by, why],
+    )
+    .map(|_| ())
+    .map_err(database)
+}
+
+fn make_active(db: &Connection, name: &str, version: &str, by: &str) -> Result<(), String> {
+    db.execute(
+        "insert into activations (template, version) values (?1, ?2)",
+        [name, version],
+    )
+    .map_err(database)?;
+    note(db, name, version, "activated", by, None)
 }
 
 /// Copies a template, leaving out hidden files and `skip`.
@@ -186,25 +311,79 @@ impl Store {
             .map_err(database)
     }
 
-    /// Whether the version is a draft and where its files are.
-    fn version(&self, name: &str, version: &str) -> Result<Option<(bool, String)>, String> {
+    /// Where the version stands and where its files are.
+    fn version(&self, name: &str, version: &str) -> Result<Option<(State, String)>, String> {
         self.db
             .query_row(
-                "select draft, folder from versions where template = ?1 and version = ?2",
+                "select state, folder from versions where template = ?1 and version = ?2",
                 [name, version],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((State::named(&row.get::<_, String>(0)?), row.get(1)?)),
             )
             .optional()
             .map_err(database)
     }
 
-    fn known(&self, name: &str, version: &str) -> Result<(bool, String), String> {
+    fn known(&self, name: &str, version: &str) -> Result<(State, String), String> {
         self.version(name, version)?
             .ok_or(format!("There is no version {version} of {name}."))
     }
 
-    /// Copies the template folder `source` in. A version that is not a draft
-    /// becomes the active one.
+    /// Whether a version published over HTTP is approved without being asked.
+    pub fn auto_approved(&self, name: &str) -> Result<bool, String> {
+        self.db
+            .query_row(
+                // The report's own setting comes before the server's.
+                "select enabled from auto_approve where template in (?1, '')
+                 order by template = '' limit 1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|found| found.unwrap_or(false))
+            .map_err(database)
+    }
+
+    /// The server's setting, and the reports that have their own.
+    pub fn auto_approve(&self) -> Result<(bool, BTreeMap<String, bool>), String> {
+        let mut reports: BTreeMap<String, bool> = self
+            .db
+            .prepare("select template, enabled from auto_approve")
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .map_err(database)?;
+        let server = reports.remove("").unwrap_or(false);
+        Ok((server, reports))
+    }
+
+    /// With no name, for the server. With none for `enabled`, a report goes back
+    /// to doing as the server does.
+    pub fn set_auto_approve(
+        &mut self,
+        name: Option<&str>,
+        enabled: Option<bool>,
+    ) -> Result<(), String> {
+        if let Some(name) = name.filter(|n| !is_name(n)) {
+            return Err(format!("{name} cannot be a template name."));
+        }
+        let name = name.unwrap_or("");
+        match enabled {
+            Some(enabled) => self.db.execute(
+                "insert or replace into auto_approve (template, enabled) values (?1, ?2)",
+                params![name, enabled],
+            ),
+            None => self
+                .db
+                .execute("delete from auto_approve where template = ?1", [name]),
+        }
+        .map(|_| ())
+        .map_err(database)
+    }
+
+    /// Copies the template folder `source` in, from the server's own machine. A
+    /// version that is not a draft is approved and becomes the active one.
     pub fn publish(
         &mut self,
         source: &Path,
@@ -212,6 +391,38 @@ impl Store {
         version: &str,
         draft: bool,
     ) -> Result<(), String> {
+        let state = if draft { State::Draft } else { State::Approved };
+        self.add(source, name, version, state, LOCAL).map(|_| ())
+    }
+
+    /// As `publish`, for what arrives over HTTP: a version that is not a draft
+    /// waits to be approved, unless auto-approve is on. Returns where it stands.
+    pub fn submit(
+        &mut self,
+        source: &Path,
+        name: &str,
+        version: &str,
+        draft: bool,
+        by: &str,
+    ) -> Result<State, String> {
+        let state = if draft {
+            State::Draft
+        } else if self.auto_approved(name)? {
+            State::Approved
+        } else {
+            State::Pending
+        };
+        self.add(source, name, version, state, by)
+    }
+
+    fn add(
+        &mut self,
+        source: &Path,
+        name: &str,
+        version: &str,
+        state: State,
+        by: &str,
+    ) -> Result<State, String> {
         if !is_name(name) {
             return Err(format!(
                 "{name} cannot be a template name: use letters, digits, - and _."
@@ -243,14 +454,14 @@ impl Store {
             .map_or(0, |d| d.as_nanos());
         let folder = format!("files/{stamp}-{}", std::process::id());
         let target = self.root.join(&folder);
-        let recorded =
-            copy(source, &target, &skip).and_then(|()| self.record(name, version, draft, &folder));
+        let recorded = copy(source, &target, &skip)
+            .and_then(|()| self.record(name, version, state, &folder, by));
         match recorded {
             Ok(replaced) => {
                 if let Some(old) = replaced {
                     let _ = std::fs::remove_dir_all(self.root.join(old));
                 }
-                Ok(())
+                Ok(state)
             }
             Err(error) => {
                 let _ = std::fs::remove_dir_all(target);
@@ -264,67 +475,133 @@ impl Store {
         &mut self,
         name: &str,
         version: &str,
-        draft: bool,
+        state: State,
         folder: &str,
+        by: &str,
     ) -> Result<Option<String>, String> {
         let change = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database)?;
-        let before: Option<(bool, String)> = change
+        let before: Option<(String, String)> = change
             .query_row(
-                "select draft, folder from versions where template = ?1 and version = ?2",
+                "select state, folder from versions where template = ?1 and version = ?2",
                 [name, version],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(database)?;
-        if let Some((false, _)) = before {
+        if before.as_ref().is_some_and(|(was, _)| was != "draft") {
             return Err(format!(
                 "Version {version} of {name} is published and cannot be changed. Use a new number."
             ));
         }
         change
             .execute(
-                "insert or replace into versions (template, version, draft, folder)
+                "insert or replace into versions (template, version, state, folder)
                  values (?1, ?2, ?3, ?4)",
-                params![name, version, draft, folder],
+                params![name, version, state.name(), folder],
             )
             .map_err(database)?;
-        if !draft {
-            change
-                .execute(
-                    "insert into activations (template, version) values (?1, ?2)",
-                    [name, version],
-                )
-                .map_err(database)?;
+        let action = match state {
+            State::Draft => "saved as a draft",
+            _ => "published",
+        };
+        note(&change, name, version, action, by, None)?;
+        if state == State::Approved {
+            make_active(&change, name, version, by)?;
         }
         change.commit().map_err(database)?;
         Ok(before.map(|(_, folder)| folder))
     }
 
-    pub fn activate(&mut self, name: &str, version: &str) -> Result<(), String> {
-        if self.known(name, version)?.0 {
+    /// Accepts a waiting version, which becomes the active one.
+    pub fn approve(&mut self, name: &str, version: &str, by: &str) -> Result<(), String> {
+        self.review(name, version, State::Approved, by, None)
+    }
+
+    /// Turns a waiting version down, saying why.
+    pub fn reject(
+        &mut self,
+        name: &str,
+        version: &str,
+        reason: &str,
+        by: &str,
+    ) -> Result<(), String> {
+        let reason = reason.trim();
+        if reason.is_empty() || reason.len() > 1000 {
+            return Err("Give a reason, of no more than 1000 characters.".into());
+        }
+        self.review(name, version, State::Rejected, by, Some(reason))
+    }
+
+    fn review(
+        &mut self,
+        name: &str,
+        version: &str,
+        to: State,
+        by: &str,
+        why: Option<&str>,
+    ) -> Result<(), String> {
+        let (now, _) = self.known(name, version)?;
+        let change = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database)?;
+        // Said again here, so that two reviewers cannot both decide.
+        let changed = change
+            .execute(
+                "update versions set state = ?3
+                 where template = ?1 and version = ?2 and state = 'pending'",
+                params![name, version, to.name()],
+            )
+            .map_err(database)?;
+        if changed == 0 {
             return Err(format!(
-                "Version {version} of {name} is a draft. Publish it first."
+                "Version {version} of {name} is {}, not waiting to be approved.",
+                now.name()
             ));
         }
+        note(&change, name, version, to.name(), by, why)?;
+        if to == State::Approved {
+            make_active(&change, name, version, by)?;
+        }
+        change.commit().map_err(database)
+    }
+
+    pub fn activate(&mut self, name: &str, version: &str, by: &str) -> Result<(), String> {
+        match self.known(name, version)?.0 {
+            State::Approved => {}
+            State::Draft => {
+                return Err(format!(
+                    "Version {version} of {name} is a draft. Publish it first."
+                ));
+            }
+            State::Pending => {
+                return Err(format!(
+                    "Version {version} of {name} is waiting to be approved."
+                ));
+            }
+            State::Rejected => {
+                return Err(format!("Version {version} of {name} was rejected."));
+            }
+        }
         if self.active(name)?.as_deref() != Some(version) {
-            self.db
-                .execute(
-                    "insert into activations (template, version) values (?1, ?2)",
-                    [name, version],
-                )
-                .map_err(database)?;
+            make_active(&self.db, name, version, by)?;
         }
         Ok(())
     }
 
     /// Makes `version` active, or with none the one that was active before.
     /// Returns the version now in use.
-    pub fn rollback(&mut self, name: &str, version: Option<&str>) -> Result<String, String> {
+    pub fn rollback(
+        &mut self,
+        name: &str,
+        version: Option<&str>,
+        by: &str,
+    ) -> Result<String, String> {
         if let Some(version) = version {
-            self.activate(name, version)?;
+            self.activate(name, version, by)?;
             return Ok(version.to_owned());
         }
         let change = self
@@ -347,6 +624,7 @@ impl Store {
         change
             .execute("delete from activations where id = ?1", [current])
             .map_err(database)?;
+        note(&change, name, before, "activated", by, Some("rolled back"))?;
         change.commit().map_err(database)?;
         Ok(before.clone())
     }
@@ -367,34 +645,80 @@ impl Store {
     }
 
     pub fn list(&self) -> Result<Vec<Listed>, String> {
-        let names: Vec<(String, u32)> = self
+        let names: Vec<(String, u32, u32)> = self
             .db
-            .prepare("select template, count(*) from versions group by template order by template")
+            .prepare(
+                "select template, count(*), sum(state = 'pending') from versions
+                 group by template order by template",
+            )
             .and_then(|mut query| {
                 query
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect()
             })
             .map_err(database)?;
         names
             .into_iter()
-            .map(|(name, versions)| {
+            .map(|(name, versions, pending)| {
                 Ok(Listed {
                     active: self.active(&name)?,
                     name,
                     versions,
+                    pending,
                 })
             })
             .collect()
     }
 
+    /// Everything waiting to be approved, the longest waiting first.
+    pub fn waiting(&self) -> Result<Vec<Waiting>, String> {
+        self.db
+            .prepare(
+                "select template, version, published_at from versions
+                 where state = 'pending' order by rowid",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| {
+                        Ok(Waiting {
+                            template: row.get(0)?,
+                            version: row.get(1)?,
+                            published_at: row.get(2)?,
+                        })
+                    })?
+                    .collect()
+            })
+            .map_err(database)
+    }
+
+    fn events(&self, name: &str, version: &str) -> Result<Vec<Event>, String> {
+        self.db
+            .prepare(
+                "select action, actor, at, note from events
+                 where template = ?1 and version = ?2 order by id",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([name, version], |row| {
+                        Ok(Event {
+                            action: row.get(0)?,
+                            by: row.get(1)?,
+                            at: row.get(2)?,
+                            note: row.get(3)?,
+                        })
+                    })?
+                    .collect()
+            })
+            .map_err(database)
+    }
+
     /// The versions of a template, the latest first.
     pub fn history(&self, name: &str) -> Result<Vec<Version>, String> {
         let active = self.active(name)?;
-        let rows: Vec<(String, bool, String, Option<String>)> = self
+        let rows: Vec<(String, String, String, Option<String>)> = self
             .db
             .prepare(
-                "select v.version, v.draft, v.published_at,
+                "select v.version, v.state, v.published_at,
                      (select group_concat(t.tag, ',') from tags t
                       where t.template = v.template and t.version = v.version)
                  from versions v where v.template = ?1 order by v.rowid desc",
@@ -410,16 +734,18 @@ impl Store {
         if rows.is_empty() {
             return Err(format!("There is no template {name}."));
         }
-        Ok(rows
-            .into_iter()
-            .map(|(version, draft, published_at, tags)| Version {
-                active: active.as_deref() == Some(version.as_str()),
-                tags: tags.map_or_else(Vec::new, |t| t.split(',').map(str::to_owned).collect()),
-                version,
-                draft,
-                published_at,
+        rows.into_iter()
+            .map(|(version, state, published_at, tags)| {
+                Ok(Version {
+                    active: active.as_deref() == Some(version.as_str()),
+                    tags: tags.map_or_else(Vec::new, |t| t.split(',').map(str::to_owned).collect()),
+                    history: self.events(name, &version)?,
+                    state: State::named(&state),
+                    version,
+                    published_at,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// The version asked for, or the active one. `None` if there is none.
@@ -431,9 +757,10 @@ impl Store {
         let Some(version) = version else {
             return Ok(None);
         };
-        Ok(self.version(name, &version)?.map(|(_, folder)| Found {
+        Ok(self.version(name, &version)?.map(|(state, folder)| Found {
             folder: self.root.join(folder),
             version,
+            state,
         }))
     }
 }
@@ -466,12 +793,46 @@ mod tests {
         assert!(store.publish(&source, "bill", "1", false).is_err());
         assert!(store.publish(&source, "bill", "1", true).is_err());
 
-        assert_eq!(store.rollback("bill", None).unwrap(), "2");
-        assert_eq!(store.rollback("bill", None).unwrap(), "1");
-        assert!(store.rollback("bill", None).is_err());
-        store.activate("bill", "3").unwrap();
-        assert_eq!(store.rollback("bill", Some("2")).unwrap(), "2");
+        assert_eq!(store.rollback("bill", None, LOCAL).unwrap(), "2");
+        assert_eq!(store.rollback("bill", None, LOCAL).unwrap(), "1");
+        assert!(store.rollback("bill", None, LOCAL).is_err());
+        store.activate("bill", "3", LOCAL).unwrap();
+        assert_eq!(store.rollback("bill", Some("2"), LOCAL).unwrap(), "2");
         assert_eq!(text(&store, None), "two");
+    }
+
+    #[test]
+    fn an_older_database_keeps_what_it_had() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = Connection::open(folder.path().join("typesmith.db")).unwrap();
+        for step in &MIGRATIONS[..3] {
+            db.execute_batch(step).unwrap();
+        }
+        db.execute_batch(
+            "pragma user_version = 3;
+             insert into versions (template, version, draft, folder)
+                 values ('bill', '1', 0, 'a'), ('bill', '2', 1, 'b');
+             insert into activations (template, version) values ('bill', '1');
+             insert into keys (id, hash, scope, name)
+                 values ('r', 'x', 'render', ''), ('p', 'y', 'publish', ''),
+                        ('a', 'z', 'admin', '');",
+        )
+        .unwrap();
+        drop(db);
+
+        let store = Store::open(folder.path()).unwrap();
+        let versions = store.history("bill").unwrap();
+        let states: Vec<State> = versions.iter().map(|v| v.state).collect();
+        assert_eq!(states, [State::Draft, State::Approved]);
+        assert!(versions[1].active);
+        assert!(!store.auto_approved("bill").unwrap());
+        let held: Vec<String> = store
+            .keys()
+            .unwrap()
+            .iter()
+            .map(|k| k.permissions.names().join(","))
+            .collect();
+        assert_eq!(held, ["read", "read,write", "read,write,approve,admin"]);
     }
 
     #[test]
@@ -483,7 +844,7 @@ mod tests {
         template(&source, "one");
         store.publish(&source, "bill", "1", true).unwrap();
         assert!(store.find("bill", None).unwrap().is_none());
-        assert!(store.activate("bill", "1").is_err());
+        assert!(store.activate("bill", "1", LOCAL).is_err());
         template(&source, "two");
         store.publish(&source, "bill", "1", true).unwrap();
         assert_eq!(text(&store, Some("1")), "two");

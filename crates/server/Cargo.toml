@@ -6,10 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+argon2 = "0.6.0"
 axum = "0.8"
 bytes = "1.12.2"
 getrandom = "0.3"
 object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
+rpassword = "8.0.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

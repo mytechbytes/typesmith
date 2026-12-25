@@ -573,7 +573,7 @@ export function App() {
   const [exporting, setExporting] = useState(false);
   const [help, setHelp] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const publishKey = useRef("");
+  const publishSecret = useRef({ key: "", password: "" });
   /** Says that output carries tracked changes as if accepted. */
   const noteAccepted = () => {
     const waiting = review.current.tracked.changes.length;
@@ -1721,7 +1721,7 @@ export function App() {
         <PublishDialog
           id={document.id}
           name={snapshot.tabs.find((t) => t.id === document.id)?.name.replace(/\.typ$/, "") ?? ""}
-          secret={publishKey}
+          secret={publishSecret}
           keepData={(text) => run(async () => void (await invoke("save_data", { id: document.id, text })))}
           close={() => setPublishing(false)}
         />

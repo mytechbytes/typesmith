@@ -18,11 +18,12 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::Notify;
 
+use crate::accounts::{self, Accounts};
 use crate::admin;
 use crate::database::Database;
 use crate::example::example;
 use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
-use crate::keys::Scope;
+use crate::keys::Permissions;
 use crate::metrics::Metrics;
 use crate::page;
 use crate::pool::Pool;
@@ -30,7 +31,8 @@ use crate::publish::unpack;
 use crate::render::{Failure, Job, Kind, Rendered};
 use crate::report::Report;
 use crate::source::{self, Params};
-use crate::store::{Store, is_label, is_name};
+use crate::store::{State as Version, Store, is_label, is_name};
+use crate::users::TOKEN;
 
 pub struct Server {
     pub store: Mutex<Store>,
@@ -50,6 +52,7 @@ pub struct Server {
     pub changing: Mutex<()>,
     pub restarting: AtomicBool,
     pub restart: Notify,
+    pub accounts: Accounts,
 }
 
 impl Server {
@@ -84,9 +87,14 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -
         .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
         .route("/api/v1/jobs/{id}/retry", post(retry_job))
         .route(version, post(publish).layer(large))
+        .route(
+            "/api/v1/admin/templates/{name}/preview",
+            post(preview).layer(small),
+        )
         .route(&format!("{version}/example"), get(show_example))
         .route(&format!("{version}/data"), post(report_data).layer(small))
         .merge(admin::routes())
+        .merge(accounts::routes())
         .merge(if admin_page {
             page::routes()
         } else {
@@ -105,6 +113,7 @@ fn status(kind: Kind) -> StatusCode {
         Kind::Database => StatusCode::BAD_GATEWAY,
         Kind::TemplateError => StatusCode::UNPROCESSABLE_ENTITY,
         Kind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        Kind::TooManyTries => StatusCode::TOO_MANY_REQUESTS,
         Kind::Busy => StatusCode::SERVICE_UNAVAILABLE,
         Kind::Timeout => StatusCode::GATEWAY_TIMEOUT,
         Kind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -124,26 +133,42 @@ fn refused(failure: Failure) -> Response {
     response
 }
 
-/// The id of the key a request carries.
-pub(crate) fn key_of(server: &Server, headers: &HeaderMap) -> Result<(String, Scope), Failure> {
-    let key = headers
+/// What a request carries after "Authorization: Bearer".
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    let found = match key {
-        Some(key) => server
-            .store
-            .lock()
-            .map_err(|_| Failure::new(Kind::Internal, "The key store is not usable."))?
-            .check_key(key.trim())
-            .map_err(|e| Failure::new(Kind::Internal, e))?,
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+}
+
+/// Who a request is from, by its key or its session: the key's id, or
+/// `user:<name>`, and what they may do.
+pub(crate) fn key_of(
+    server: &Server,
+    headers: &HeaderMap,
+) -> Result<(String, Permissions), Failure> {
+    let found = match bearer(headers) {
+        Some(token) => {
+            let store = server
+                .store
+                .lock()
+                .map_err(|_| Failure::new(Kind::Internal, "The key store is not usable."))?;
+            let found = if token.starts_with(TOKEN) {
+                store.check_session(token).map(|found| {
+                    found.map(|(name, role)| (format!("user:{name}"), role.permissions()))
+                })
+            } else {
+                store.check_key(token)
+            };
+            found.map_err(|e| Failure::new(Kind::Internal, e))?
+        }
         None => None,
     };
-    // Either scope may render.
     found.ok_or_else(|| {
         Failure::new(
             Kind::Unauthorized,
-            "Send a key in force as \"Authorization: Bearer <key>\".",
+            "Send a key in force as \"Authorization: Bearer <key>\", or sign in.",
         )
     })
 }
@@ -163,6 +188,45 @@ pub(crate) fn parsed<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, F
             format!("The request is not understood: {error}"),
         )
     })
+}
+
+/// The id of a key that has one of `wanted`, and all it may do. `what` says what
+/// is needed, to someone whose key has none of them.
+pub(crate) fn permitted(
+    server: &Server,
+    headers: &HeaderMap,
+    wanted: Permissions,
+    what: &str,
+) -> Result<(String, Permissions), Failure> {
+    let (id, held) = key_of(server, headers)?;
+    match held.any(wanted) {
+        true => Ok((id, held)),
+        false => Err(Failure::new(
+            Kind::Forbidden,
+            match id.starts_with("user:") {
+                true => "Your role does not allow this.".to_owned(),
+                false => format!("This needs a key that {what}."),
+            },
+        )),
+    }
+}
+
+/// A key that may render and run jobs.
+fn reader(server: &Server, headers: &HeaderMap) -> Result<(String, Permissions), Failure> {
+    permitted(server, headers, Permissions::READ, "can read")
+}
+
+/// Only a draft or an approved version is rendered for those who render.
+pub(crate) fn renderable(version: &str, state: Version) -> Result<(), Failure> {
+    let why = match state {
+        Version::Draft | Version::Approved => return Ok(()),
+        Version::Pending => "is waiting to be approved",
+        Version::Rejected => "was rejected",
+    };
+    Err(Failure::new(
+        Kind::Conflict,
+        format!("Version {version} {why}."),
+    ))
 }
 
 /// What to render, and the names to say it by.
@@ -195,6 +259,7 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Fa
         };
         return Err(Failure::new(Kind::UnknownTemplate, message));
     };
+    renderable(&found.version, found.state)?;
     Ok(Found {
         template: request.template,
         version: found.version,
@@ -223,7 +288,7 @@ async fn rendered(
 ) -> Response {
     let started = Instant::now();
     // Nothing is said about templates to someone without a key.
-    let key = match key_of(server, &headers) {
+    let key = match reader(server, &headers) {
         Ok((key, _)) => key,
         Err(failure) => {
             println!("render status={}", status(failure.kind).as_u16());
@@ -270,16 +335,9 @@ async fn rendered(
     }
 }
 
-/// Publishing and seeing a report's data take a publish key.
+/// Publishing and seeing a report's data take a key that can write.
 fn publisher(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
-    let (id, scope) = key_of(server, headers)?;
-    match scope {
-        Scope::Publish | Scope::Admin => Ok(id),
-        Scope::Render => Err(Failure::new(
-            Kind::Forbidden,
-            "This needs a publish key; the one sent only renders.",
-        )),
-    }
+    permitted(server, headers, Permissions::WRITE, "can publish").map(|(id, _)| id)
 }
 
 pub(crate) fn store<'a>(server: &'a Server) -> Result<MutexGuard<'a, Store>, Failure> {
@@ -289,7 +347,7 @@ pub(crate) fn store<'a>(server: &'a Server) -> Result<MutexGuard<'a, Store>, Fai
         .map_err(|_| Failure::new(Kind::Internal, "The template store is not usable."))
 }
 
-fn folder_of(server: &Server, name: &str, version: &str) -> Result<PathBuf, Failure> {
+fn version_of(server: &Server, name: &str, version: &str) -> Result<(PathBuf, Version), Failure> {
     let missing = || Failure::new(Kind::UnknownTemplate, "There is no such version.");
     if !(is_name(name) && is_label(version)) {
         return Err(missing());
@@ -297,7 +355,7 @@ fn folder_of(server: &Server, name: &str, version: &str) -> Result<PathBuf, Fail
     let found = store(server)?
         .find(name, Some(version))
         .map_err(|e| Failure::new(Kind::Internal, e))?;
-    found.map(|f| f.folder).ok_or_else(missing)
+    found.map(|f| (f.folder, f.state)).ok_or_else(missing)
 }
 
 #[derive(Deserialize)]
@@ -313,6 +371,7 @@ fn accept(
     version: &str,
     draft: bool,
     packed: &[u8],
+    key: &str,
 ) -> Result<serde_json::Value, Failure> {
     static UPLOADS: AtomicU64 = AtomicU64::new(0);
     let number = UPLOADS.fetch_add(1, Ordering::Relaxed);
@@ -324,13 +383,13 @@ fn accept(
         .map_err(refused)
         .and_then(|()| {
             store(server)?
-                .publish(&unpacked, name, version, draft)
+                .submit(&unpacked, name, version, draft, key)
                 .map_err(refused)
         });
     let _ = std::fs::remove_dir_all(&unpacked);
-    published?;
+    let state = published?;
 
-    let folder = folder_of(server, name, version)?;
+    let (folder, _) = version_of(server, name, version)?;
     let (request, params) = example(&folder, name).map_err(|e| Failure::new(Kind::Internal, e))?;
     let warnings: Vec<String> = Report::load(&folder)
         .ok()
@@ -343,6 +402,7 @@ fn accept(
         "template": name,
         "version": version,
         "draft": draft,
+        "state": state,
         "example": request,
         "params": params,
         "warnings": warnings,
@@ -373,10 +433,10 @@ async fn publish(
 ) -> Response {
     let result = publisher(&server, &headers).and_then(|key| {
         let body = body.map_err(rejected)?;
-        let done = accept(&server, &name, &version, options.draft, &body);
-        if done.is_ok() {
-            let draft = options.draft;
-            println!("publish template={name} version={version} draft={draft} key={key}");
+        let done = accept(&server, &name, &version, options.draft, &body, &key);
+        if let Ok(done) = &done {
+            let state = done["state"].as_str().unwrap_or_default();
+            println!("publish template={name} version={version} state={state} key={key}");
         }
         done
     });
@@ -388,8 +448,9 @@ async fn show_example(
     Parts((name, version)): Parts<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let result = publisher(&server, &headers).and_then(|_| {
-        let folder = folder_of(&server, &name, &version)?;
+    let wanted = Permissions::WRITE.and(Permissions::APPROVE);
+    let result = permitted(&server, &headers, wanted, "can publish or approve").and_then(|_| {
+        let (folder, _) = version_of(&server, &name, &version)?;
         let (request, _) = example(&folder, &name).map_err(|e| Failure::new(Kind::Internal, e))?;
         Ok(request)
     });
@@ -412,7 +473,12 @@ async fn report_data(
 ) -> Response {
     let gathered = async {
         let key = publisher(&server, &headers)?;
-        let folder = folder_of(&server, &name, &version)?;
+        // Offered for a version that waits, as for a draft: whoever may
+        // publish it may design against it.
+        let (folder, state) = version_of(&server, &name, &version)?;
+        if state == Version::Rejected {
+            renderable(&version, state)?;
+        }
         let request: DataRequest = parsed(&body.map_err(rejected)?)?;
         println!("data template={name} version={version} key={key}");
         source::data(&server.database, &folder, None, Some(request.params)).await
@@ -421,6 +487,47 @@ async fn report_data(
         Ok(data) => {
             let kind = [(header::CONTENT_TYPE, "application/json")];
             (kind, data).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewRequest {
+    version: String,
+    data: Option<Box<RawValue>>,
+    params: Option<Params>,
+}
+
+/// Renders a version that may not have been approved, for whoever decides.
+async fn preview(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let drawn = async {
+        let (key, _) = permitted(&server, &headers, Permissions::APPROVE, "can approve")?;
+        let PreviewRequest {
+            version,
+            data,
+            params,
+        } = parsed(&body.map_err(rejected)?)?;
+        let (folder, _) = version_of(&server, &name, &version)?;
+        println!("preview template={name} version={version} key={key}");
+        let data = data.map(|data| data.get().to_owned());
+        let data = source::data(&server.database, &folder, data, params).await?;
+        let drawn = server.pool.render(&Job { folder, data }).await?;
+        Ok((version, drawn.pdf))
+    };
+    match drawn.await {
+        Ok((version, pdf)) => {
+            let headers = [
+                (header::CONTENT_TYPE.as_str(), "application/pdf".to_owned()),
+                ("x-template-version", version),
+            ];
+            (headers, pdf).into_response()
         }
         Err(failure) => answered(Err(failure)),
     }
@@ -488,7 +595,7 @@ async fn submit(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    match key_of(&server, &headers).and_then(|(key, _)| accept_job(&server, &key, body)) {
+    match reader(&server, &headers).and_then(|(key, _)| accept_job(&server, &key, body)) {
         Ok(value) => {
             server.jobs.wake();
             let kind = [(header::CONTENT_TYPE, "application/json")];
@@ -498,12 +605,17 @@ async fn submit(
     }
 }
 
-/// A job the key may see: its own, or any for a publish key.
+/// Whether the key sees the jobs of others.
+fn sees_all(held: Permissions) -> bool {
+    held.any(Permissions::WRITE.and(Permissions::ADMIN))
+}
+
+/// A job the key may see: its own, or any for a key that can publish.
 fn visible(server: &Server, headers: &HeaderMap, id: &str) -> Result<JobState, Failure> {
-    let (key, scope) = key_of(server, headers)?;
+    let (key, held) = reader(server, headers)?;
     let found = store(server)?.job(id).map_err(internal)?;
     found
-        .filter(|job| job.key == key || !matches!(scope, Scope::Render))
+        .filter(|job| job.key == key || sees_all(held))
         .ok_or_else(|| Failure::new(Kind::UnknownJob, "There is no such job."))
 }
 
@@ -522,13 +634,13 @@ async fn list_jobs(
     Query(which): Query<Which>,
     headers: HeaderMap,
 ) -> Response {
-    let result = key_of(&server, &headers).and_then(|(key, scope)| {
+    let result = reader(&server, &headers).and_then(|(key, held)| {
         let status = which.status.as_deref();
         if status.is_some_and(|s| !STATUSES.contains(&s)) {
             let message = format!("The statuses are {}.", STATUSES.join(", "));
             return Err(Failure::new(Kind::BadRequest, message));
         }
-        let own = matches!(scope, Scope::Render).then_some(key.as_str());
+        let own = (!sees_all(held)).then_some(key.as_str());
         let jobs = store(&server)?.jobs(own, status).map_err(internal)?;
         Ok(json!({ "jobs": told(&jobs)? }))
     });
