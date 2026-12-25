@@ -8915,6 +8915,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "typesmith-manager"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "ureq",
+]
+
+[[package]]
 name = "typesmith-server"
 version = "0.1.0"
 dependencies = [

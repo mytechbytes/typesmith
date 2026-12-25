@@ -10,6 +10,8 @@ use axum::routing::get;
 
 use crate::http::Server;
 
+// The same files are the screens of the manager app, in `manager/`.
+
 /// Only the page's own files run or load, and no other page may frame it.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -37,12 +39,17 @@ pub fn routes() -> Router<Arc<Server>> {
             get(|| async {
                 file(
                     "text/javascript; charset=utf-8",
-                    include_str!("../ui/admin.js"),
+                    include_str!("../ui/admin/admin.js"),
                 )
             }),
         )
         .route(
             "/admin/admin.css",
-            get(|| async { file("text/css; charset=utf-8", include_str!("../ui/admin.css")) }),
+            get(|| async {
+                file(
+                    "text/css; charset=utf-8",
+                    include_str!("../ui/admin/admin.css"),
+                )
+            }),
         )
 }

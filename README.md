@@ -41,6 +41,7 @@ To open a file at start, pass its full path to the built application.
 | `crates/engine` | Typst compilation, page and PDF output, source editing |
 | `crates/workspace` | Open documents, saving and recovery |
 | `crates/server` | The report server, [in progress](docs/phase-8.md) |
+| `manager` | TypeSmith Server Manager, a desktop app for running servers |
 | `app/src` | Studio interface |
 | `app/src-tauri` | Desktop shell |
 | `fixtures` | Sample documents |

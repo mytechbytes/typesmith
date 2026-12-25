@@ -6,3 +6,6 @@
 !app/src-tauri
 app/src-tauri/target
 app/src-tauri/gen
+# Not built, but a member of the workspace.
+!manager/src-tauri
+manager/src-tauri/gen

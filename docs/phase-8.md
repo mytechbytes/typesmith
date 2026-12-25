@@ -502,14 +502,15 @@ It signs in with an admin key and has:
 - **Jobs:** filter, fetch a PDF, cancel, retry
 - **Settings:** change the limits, restart
 
-The key is kept until the tab is closed or **Sign out**. `admin_page = false` in
+The key is kept until the tab is closed or **Sign out**. Questions before a
+change are asked inside the page. `admin_page = false` in
 `config.toml` turns the page off; the API stays.
 
 The server speaks plain HTTP, so from another computer put HTTPS in front of it
 or the key can be read on the way. From this computer it is
 `http://127.0.0.1:8080/admin`.
 
-The page is three plain files in `crates/server/ui`, built into the program. It
+The page is three plain files under `crates/server/ui`, built into the program. It
 loads nothing from anywhere else, and the server tells the browser to run only
 those files and to let no other page frame it.
 
@@ -519,3 +520,32 @@ An automated test that the page is served, and not when turned off. By hand in a
 browser on macOS: signing in and out, making a version active, tagging, creating
 and revoking a key, retrying a job, saving a setting and restarting. Not tried:
 roll back, cancelling a job, fetching a PDF, other browsers, and a phone.
+
+## Server Manager app
+
+**TypeSmith Server Manager** is a desktop app for looking after one or more
+servers, in `manager/`. Its screens are the admin page's files, built into the
+app; it loads nothing from a server but data.
+
+Give the server's address and an admin key. The addresses of the last 20 servers
+are remembered. The key is held only while the app is open, and to change to
+another server, sign out. It warns when an address away from this computer is
+not `https`. A PDF is saved where you choose.
+
+The app sends requests itself, only to paths under `/api/v1/`, and follows no
+redirects. It does not start or stop a server.
+
+```sh
+cargo run -p typesmith-manager                          # to try it
+cd manager/src-tauri && ../../app/node_modules/.bin/tauri build   # installers
+```
+
+The release workflow does not build or publish it yet.
+
+### Checked
+
+Automated tests of the addresses it will ask and of a refusal and a redirect. In
+the built app on macOS, a temporary script signed in to a server and went
+through overview, a template, keys, settings, a question and sign-out. It has
+not been used by hand, saving a PDF has not been tried, and it has not been
+built on Linux or Windows.

@@ -4,11 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TypeSmith Server</title>
-    <link rel="stylesheet" href="/admin/admin.css" />
+    <link rel="stylesheet" href="admin/admin.css" />
   </head>
   <body>
     <header>
       <h1>TypeSmith Server</h1>
+      <span id="where" class="hint"></span>
       <nav id="nav" hidden>
         <a href="#overview">Overview</a>
         <a href="#templates">Templates</a>
@@ -21,6 +22,11 @@
     <p id="message" role="status" hidden></p>
     <main>
       <form id="sign-in" hidden>
+        <!-- Only in the manager app: a server's own page knows where it is. -->
+        <label for="server" class="app-only" hidden>Server</label>
+        <input id="server" class="app-only" list="servers" placeholder="https://reports.example.com" hidden />
+        <datalist id="servers"></datalist>
+        <p id="unsafe" class="bad" hidden>This address is not encrypted: others on the network could read the key.</p>
         <label for="key">Admin key</label>
         <input id="key" type="password" autocomplete="off" required />
         <button>Sign in</button>
@@ -28,6 +34,14 @@
       </form>
       <section id="view"></section>
     </main>
-    <script src="/admin/admin.js"></script>
+    <dialog id="question">
+      <p id="asked"></p>
+      <input id="answer" aria-labelledby="asked" />
+      <div class="actions">
+        <button type="button" id="yes">OK</button>
+        <button type="button" id="no">Cancel</button>
+      </div>
+    </dialog>
+    <script src="admin/admin.js"></script>
   </body>
 </html>

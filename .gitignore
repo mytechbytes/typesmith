@@ -4,4 +4,5 @@ dist/
 .DS_Store
 .pnpm-store/
 app/src-tauri/gen/
+manager/src-tauri/gen/
 *.log

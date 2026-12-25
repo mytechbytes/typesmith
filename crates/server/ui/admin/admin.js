@@ -1,14 +1,21 @@
 "use strict";
 
+// The server's page at /admin, and the screens of TypeSmith Server Manager. In
+// the app, requests go through the app itself, to the server that was chosen.
+
 // Everything shown is put in as text, never as markup: names, keys' labels and
 // failure messages come from other people.
 
 const KEY = "typesmith.admin";
+const SERVERS = "typesmith.servers";
+const app = window.__TAURI__?.core;
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
 const signIn = document.getElementById("sign-in");
 const message = document.getElementById("message");
-let key = sessionStorage.getItem(KEY) ?? "";
+// The app keeps the key only while it is open.
+let key = app ? "" : (sessionStorage.getItem(KEY) ?? "");
+let server = "";
 
 function element(tag, props = {}, ...children) {
   const made = Object.assign(document.createElement(tag), props);
@@ -22,28 +29,77 @@ function say(text, bad = false) {
   message.classList.toggle("bad", bad);
 }
 
+/** Asks a question in the page. Gives null if cancelled. */
+function ask(text, typed = false) {
+  const dialog = document.getElementById("question");
+  const input = document.getElementById("answer");
+  document.getElementById("asked").textContent = text;
+  input.hidden = !typed;
+  input.value = "";
+  return new Promise((resolve) => {
+    let answer = null;
+    document.getElementById("yes").onclick = () => {
+      answer = typed ? input.value : true;
+      dialog.close();
+    };
+    document.getElementById("no").onclick = () => dialog.close();
+    input.onkeydown = (event) => {
+      if (event.key === "Enter") document.getElementById("yes").click();
+    };
+    dialog.onclose = () => resolve(answer);
+    dialog.showModal();
+  });
+}
+
 function signOut() {
   key = "";
   sessionStorage.removeItem(KEY);
+  document.getElementById("where").textContent = "";
   view.replaceChildren();
   nav.hidden = true;
   signIn.hidden = false;
 }
 
-async function send(method, path, body) {
+async function request(method, path, body) {
+  const sent = body === undefined ? null : JSON.stringify(body);
+  if (app) return app.invoke("request", { server, key, method, path, body: sent });
   const response = await fetch(path, {
     method,
     cache: "no-store",
     headers: { Authorization: `Bearer ${key}` },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: sent,
   });
-  if (response.ok) return response;
-  const answer = await response.json().catch(() => ({}));
-  if (response.status === 401 || response.status === 403) signOut();
-  throw new Error([answer.message ?? `The server answered ${response.status}.`, ...(answer.problems ?? [])].join("\n"));
+  return { status: response.status, body: await response.text() };
 }
 
-const get = async (path) => (await send("GET", path)).json();
+/** Why a request was refused. A key the server will not take is dropped. */
+function refusal(status, text) {
+  let answer = {};
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    // Not from a TypeSmith Server.
+  }
+  if (status === 401 || status === 403) signOut();
+  return new Error([answer.message ?? `The server answered ${status}.`, ...(answer.problems ?? [])].join("\n"));
+}
+
+async function send(method, path, body) {
+  const { status, body: text } = await request(method, path, body);
+  if (status < 200 || status > 299) throw refusal(status, text);
+  return JSON.parse(text);
+}
+
+async function savePdf(id) {
+  if (app) return app.invoke("save_pdf", { server, key, id });
+  const response = await fetch(`/api/v1/jobs/${id}/pdf`, { headers: { Authorization: `Bearer ${key}` } });
+  if (!response.ok) throw refusal(response.status, await response.text());
+  const url = URL.createObjectURL(await response.blob());
+  element("a", { href: url, download: `${id}.pdf` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const get = (path) => send("GET", path);
 const admin = (path) => `/api/v1/admin/${path}`;
 
 /** Does something a person asked for, and shows what went wrong. */
@@ -53,7 +109,8 @@ async function act(work, done = "") {
     await work();
     say(done);
   } catch (error) {
-    say(error.message, true);
+    // The app gives its own failures as text.
+    say(error.message ?? String(error), true);
   }
 }
 
@@ -128,12 +185,12 @@ async function template(name) {
       { className: "actions" },
       v.active || v.draft
         ? null
-        : button("Make active", () => {
-            if (confirm(`Render ${name} with version ${v.version} from now on?`))
+        : button("Make active", async () => {
+            if (await ask(`Render ${name} with version ${v.version} from now on?`))
               change("activate", { version: v.version }, `${v.version} is now active.`);
           }),
-      button("Tag…", () => {
-        const tag = prompt(`Tag for ${name} ${v.version}`);
+      button("Tag…", async () => {
+        const tag = await ask(`Tag for ${name} ${v.version}`, true);
         if (tag) change("tags", { version: v.version, tag }, "Tagged.");
       }),
     ),
@@ -141,8 +198,8 @@ async function template(name) {
   return [
     element("h2", { textContent: name }),
     table(["Version", "State", "Published", "Tags", ""], rows, "No versions."),
-    button("Roll back", () => {
-      if (confirm(`Go back to the version of ${name} that was active before?`)) change("rollback", {}, "Rolled back.");
+    button("Roll back", async () => {
+      if (await ask(`Go back to the version of ${name} that was active before?`)) change("rollback", {}, "Rolled back.");
     }),
   ];
 }
@@ -168,8 +225,8 @@ async function keys() {
         ? `revoked ${k.revoked_at}`
         : k.id === key.split("_")[1]
           ? "in use here"
-          : button("Revoke", () => {
-            if (confirm(`Revoke key ${k.id} ${k.name}? Whatever uses it stops working at once.`))
+          : button("Revoke", async () => {
+            if (await ask(`Revoke key ${k.id} ${k.name}? Whatever uses it stops working at once.`))
               act(async () => {
                 await send("DELETE", admin(`keys/${k.id}`));
                 await show();
@@ -181,7 +238,7 @@ async function keys() {
   create.onsubmit = (event) => {
     event.preventDefault();
     act(async () => {
-      const answer = await (await send("POST", admin("keys"), { scope: scope.value, name: label.value })).json();
+      const answer = await send("POST", admin("keys"), { scope: scope.value, name: label.value });
       made.replaceChildren(
         element("strong", { textContent: "Copy this key now. It is not shown again." }),
         element("p", {}, element("code", { textContent: answer.key })),
@@ -223,12 +280,6 @@ async function jobs() {
     await send("POST", `/api/v1/jobs/${id}/${action}`);
     await show();
   });
-  const download = (id) => act(async () => {
-    const blob = await (await send("GET", `/api/v1/jobs/${id}/pdf`)).blob();
-    const url = URL.createObjectURL(blob);
-    element("a", { href: url, download: `${id}.pdf` }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
   const rows = listed.map((j) => [
     element("code", { textContent: j.id.slice(0, 8), title: j.id }),
     `${j.template} ${j.version}`,
@@ -239,7 +290,7 @@ async function jobs() {
     element(
       "div",
       { className: "actions" },
-      j.status === "done" ? button("PDF", () => download(j.id)) : null,
+      j.status === "done" ? button("PDF", () => act(() => savePdf(j.id))) : null,
       j.status === "queued" || j.status === "running" ? button("Cancel", () => change(j.id, "cancel")) : null,
       j.status === "failed" || j.status === "cancelled" ? button("Retry", () => change(j.id, "retry")) : null,
     ),
@@ -295,8 +346,8 @@ async function settings() {
   return [
     element("h2", { textContent: "Settings" }),
     form,
-    button("Restart server", () => {
-      if (confirm("Restart the server? Requests are refused until it is back.")) act(restart, "Restarted.");
+    button("Restart server", async () => {
+      if (await ask("Restart the server? Requests are refused until it is back.")) act(restart, "Restarted.");
     }),
     element("p", {
       className: "hint",
@@ -337,9 +388,30 @@ async function show() {
   if (turn === showing) view.replaceChildren(...content.filter(Boolean));
 }
 
+const known = () => JSON.parse(localStorage.getItem(SERVERS) ?? "[]");
+
+/** The servers signed in to before, the last one first. */
+function offerServers() {
+  const list = known();
+  document.getElementById("servers").replaceChildren(...list.map((value) => element("option", { value })));
+  document.getElementById("server").value = list[0] ?? "";
+  warn();
+}
+
+function warn() {
+  const address = document.getElementById("server").value.trim();
+  document.getElementById("unsafe").hidden = !/^http:\/\/(?!(127\.0\.0\.1|localhost|\[::1\])([:/]|$))/.test(address);
+}
+
 async function enter() {
   await get(admin("status"));
-  sessionStorage.setItem(KEY, key);
+  if (app) {
+    localStorage.setItem(SERVERS, JSON.stringify([server, ...known().filter((s) => s !== server)].slice(0, 20)));
+    document.getElementById("where").textContent = server;
+    offerServers();
+  } else {
+    sessionStorage.setItem(KEY, key);
+  }
   signIn.hidden = true;
   nav.hidden = false;
   await show();
@@ -348,6 +420,7 @@ async function enter() {
 signIn.onsubmit = (event) => {
   event.preventDefault();
   const input = document.getElementById("key");
+  server = document.getElementById("server").value.trim().replace(/\/+$/, "");
   key = input.value.trim();
   input.value = "";
   act(enter);
@@ -358,5 +431,12 @@ document.getElementById("sign-out").onclick = () => {
 };
 window.onhashchange = () => act(show);
 
+if (app) {
+  for (const part of document.querySelectorAll(".app-only")) part.hidden = false;
+  const address = document.getElementById("server");
+  address.required = true;
+  address.oninput = warn;
+  offerServers();
+}
 if (key) act(enter);
 else signOut();
