@@ -55,7 +55,7 @@ export const commands: Record<string, Command> = {
 
   print: { label: "Print", icon: Printer, keys: "Mod+P", help: "Print the document from your PDF viewer", needsDocument: doc },
   templates: { label: "Templates", icon: BookMarked, help: "Create from a template", later: 6 },
-  publish: { label: "Publish", icon: FileDown, help: "Publish to TypeSmith Server", later: 8 },
+  publish: { label: "Publish", icon: FileDown, help: "Publish to TypeSmith Server", needsDocument: doc },
   cut: { label: "Cut", icon: Scissors, keys: "Mod+X", help: "Cut the selection", needsDocument: doc },
   copy: { label: "Copy", icon: Copy, keys: "Mod+C", help: "Copy the selection", needsDocument: doc },
   paste: { label: "Paste", icon: ClipboardPaste, keys: "Mod+V", help: "Paste with formatting", needsDocument: doc },

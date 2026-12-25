@@ -32,6 +32,7 @@ pub fn build(handle: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &line()?,
             &item("exportPdf", "Export…", "CmdOrCtrl+E")?,
             &item("print", "Print…", "CmdOrCtrl+P")?,
+            &item("publish", "Publish…", "")?,
             &item("properties", "Document Properties", "")?,
             &line()?,
             &item("close", "Close", "CmdOrCtrl+W")?,

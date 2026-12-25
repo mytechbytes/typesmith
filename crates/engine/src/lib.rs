@@ -1,6 +1,7 @@
 //! The TypeSmith engine. The `.typ` text is the only document model: it is
 //! compiled for display and export, and visual edits are small patches to it.
 
+mod bundle;
 mod citation;
 mod code;
 mod comment;
@@ -32,6 +33,7 @@ mod symbols;
 mod table;
 mod track;
 
+pub use bundle::Bundle;
 pub use citation::{Citation, Citations, CiteOp, STYLES, citations};
 pub use code::{CODE_FOLDER, Code, CodeKind, CodeOp, DocumentCode, code_files, codes};
 pub use comment::{Comment, CommentOp, Message, comments, without_comments};

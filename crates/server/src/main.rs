@@ -2,9 +2,11 @@
 
 mod config;
 mod database;
+mod example;
 mod http;
 mod keys;
 mod pool;
+mod publish;
 mod render;
 mod report;
 mod source;
@@ -129,6 +131,8 @@ async fn serve(words: &[String]) -> Result<(), String> {
     let server = http::Server {
         store: Mutex::new(store),
         database: database(&config)?,
+        uploads: config.data_dir.join("uploads"),
+        max_template_bytes: config.max_template_bytes,
         pool: pool(&config, config.workers)?,
     };
     let router = http::router(server, config.max_request_bytes);

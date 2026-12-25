@@ -24,6 +24,8 @@ pub struct Job {
 pub enum Kind {
     BadRequest,
     Unauthorized,
+    /// The key may not do this.
+    Forbidden,
     UnknownTemplate,
     /// A query that must find a row found none.
     NoData,
@@ -71,7 +73,7 @@ pub struct Rendered {
 }
 
 /// The schema that goes with a data file: `a.data.json` has `a.schema.json`.
-fn schema_of(data: &str) -> String {
+pub fn schema_of(data: &str) -> String {
     let stem = data.strip_suffix(".json").unwrap_or(data);
     format!("{}.schema.json", stem.strip_suffix(".data").unwrap_or(stem))
 }

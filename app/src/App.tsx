@@ -51,6 +51,7 @@ import { SourceView } from "./SourceView";
 import { Reader } from "./Reader";
 import { CommandSearch } from "./CommandSearch";
 import { ExportDialog, type ExportChoice } from "./ExportDialog";
+import { PublishDialog } from "./PublishDialog";
 import { HelpDialog } from "./HelpDialog";
 import type { Entry } from "./search";
 import { hush, speak } from "./speech";
@@ -571,6 +572,8 @@ export function App() {
   const [templates, setTemplates] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [help, setHelp] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const publishKey = useRef("");
   /** Says that output carries tracked changes as if accepted. */
   const noteAccepted = () => {
     const waiting = review.current.tracked.changes.length;
@@ -891,6 +894,9 @@ export function App() {
         },
         exportPdf: () => {
           if (open.current) setExporting(true);
+        },
+        publish: () => {
+          if (open.current) setPublishing(true);
         },
         print: () =>
           run(async () => {
@@ -1711,6 +1717,15 @@ export function App() {
       {newTable && document && <TableDialog insert={insertTable} close={() => setNewTable(false)} />}
       {templates && <TemplateDialog create={createFromTemplate} close={() => setTemplates(false)} />}
       {exporting && document && <ExportDialog choose={exportAs} close={() => setExporting(false)} />}
+      {publishing && document && (
+        <PublishDialog
+          id={document.id}
+          name={snapshot.tabs.find((t) => t.id === document.id)?.name.replace(/\.typ$/, "") ?? ""}
+          secret={publishKey}
+          keepData={(text) => run(async () => void (await invoke("save_data", { id: document.id, text })))}
+          close={() => setPublishing(false)}
+        />
+      )}
       {help && <HelpDialog close={() => setHelp(false)} />}
 
       {setup && document && (

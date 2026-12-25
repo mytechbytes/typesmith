@@ -1,22 +1,28 @@
 //! The HTTP interface.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Path as Parts, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use serde::Deserialize;
+use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::database::Database;
+use crate::example::example;
+use crate::keys::Scope;
 use crate::pool::Pool;
+use crate::publish::unpack;
 use crate::render::{Failure, Job, Kind, Rendered};
+use crate::report::Report;
 use crate::source::{self, Params};
 use crate::store::{Store, is_label, is_name};
 
@@ -24,6 +30,9 @@ pub struct Server {
     pub store: Mutex<Store>,
     pub pool: Pool,
     pub database: Database,
+    /// Where uploads are unpacked, inside the data folder.
+    pub uploads: PathBuf,
+    pub max_template_bytes: usize,
 }
 
 #[derive(Deserialize)]
@@ -38,9 +47,14 @@ struct Request {
 }
 
 pub fn router(server: Server, max_request_bytes: usize) -> Router {
+    let small = DefaultBodyLimit::max(max_request_bytes);
+    let large = DefaultBodyLimit::max(server.max_template_bytes);
+    let version = "/api/v1/templates/{name}/versions/{version}";
     Router::new()
-        .route("/api/v1/render", post(render))
-        .layer(DefaultBodyLimit::max(max_request_bytes))
+        .route("/api/v1/render", post(render).layer(small))
+        .route(version, post(publish).layer(large))
+        .route(&format!("{version}/example"), get(show_example))
+        .route(&format!("{version}/data"), post(report_data).layer(small))
         .with_state(Arc::new(server))
 }
 
@@ -48,6 +62,7 @@ fn status(kind: Kind) -> StatusCode {
     match kind {
         Kind::BadRequest | Kind::BadData => StatusCode::BAD_REQUEST,
         Kind::Unauthorized => StatusCode::UNAUTHORIZED,
+        Kind::Forbidden => StatusCode::FORBIDDEN,
         Kind::UnknownTemplate | Kind::NoData => StatusCode::NOT_FOUND,
         Kind::Database => StatusCode::BAD_GATEWAY,
         Kind::TemplateError => StatusCode::UNPROCESSABLE_ENTITY,
@@ -72,7 +87,7 @@ fn refused(failure: Failure) -> Response {
 }
 
 /// The id of the key a request carries.
-fn key_of(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
+fn key_of(server: &Server, headers: &HeaderMap) -> Result<(String, Scope), Failure> {
     let key = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -87,10 +102,27 @@ fn key_of(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
         None => None,
     };
     // Either scope may render.
-    found.map(|(id, _)| id).ok_or_else(|| {
+    found.ok_or_else(|| {
         Failure::new(
             Kind::Unauthorized,
             "Send a key in force as \"Authorization: Bearer <key>\".",
+        )
+    })
+}
+
+fn rejected(rejection: BytesRejection) -> Failure {
+    let kind = match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => Kind::TooLarge,
+        _ => Kind::BadRequest,
+    };
+    Failure::new(kind, rejection.body_text())
+}
+
+fn parsed<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(body).map_err(|error| {
+        Failure::new(
+            Kind::BadRequest,
+            format!("The request is not understood: {error}"),
         )
     })
 }
@@ -105,19 +137,7 @@ struct Found {
 }
 
 fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Failure> {
-    let body = body.map_err(|rejection| {
-        let kind = match rejection.status() {
-            StatusCode::PAYLOAD_TOO_LARGE => Kind::TooLarge,
-            _ => Kind::BadRequest,
-        };
-        Failure::new(kind, rejection.body_text())
-    })?;
-    let request: Request = serde_json::from_slice(&body).map_err(|error| {
-        Failure::new(
-            Kind::BadRequest,
-            format!("The request is not understood: {error}"),
-        )
-    })?;
+    let request: Request = parsed(&body.map_err(rejected)?)?;
     let version = request.version.as_deref();
     let found = if is_name(&request.template) && version.is_none_or(is_label) {
         let store = server
@@ -154,7 +174,7 @@ async fn render(
     let started = Instant::now();
     // Nothing is said about templates to someone without a key.
     let key = match key_of(&server, &headers) {
-        Ok(key) => key,
+        Ok((key, _)) => key,
         Err(failure) => {
             println!("render status={}", status(failure.kind).as_u16());
             return refused(failure);
@@ -197,5 +217,161 @@ async fn render(
             }
             refused(failure)
         }
+    }
+}
+
+/// Publishing and seeing a report's data take a publish key.
+fn publisher(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
+    let (id, scope) = key_of(server, headers)?;
+    match scope {
+        Scope::Publish => Ok(id),
+        Scope::Render => Err(Failure::new(
+            Kind::Forbidden,
+            "This needs a publish key; the one sent only renders.",
+        )),
+    }
+}
+
+fn store<'a>(server: &'a Server) -> Result<MutexGuard<'a, Store>, Failure> {
+    server
+        .store
+        .lock()
+        .map_err(|_| Failure::new(Kind::Internal, "The template store is not usable."))
+}
+
+fn folder_of(server: &Server, name: &str, version: &str) -> Result<PathBuf, Failure> {
+    let missing = || Failure::new(Kind::UnknownTemplate, "There is no such version.");
+    if !(is_name(name) && is_label(version)) {
+        return Err(missing());
+    }
+    let found = store(server)?
+        .find(name, Some(version))
+        .map_err(|e| Failure::new(Kind::Internal, e))?;
+    found.map(|f| f.folder).ok_or_else(missing)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishOptions {
+    #[serde(default)]
+    draft: bool,
+}
+
+fn accept(
+    server: &Server,
+    name: &str,
+    version: &str,
+    draft: bool,
+    packed: &[u8],
+) -> Result<serde_json::Value, Failure> {
+    static UPLOADS: AtomicU64 = AtomicU64::new(0);
+    let number = UPLOADS.fetch_add(1, Ordering::Relaxed);
+    let unpacked = server
+        .uploads
+        .join(format!("{}-{number}", std::process::id()));
+    let refused = |e: String| Failure::new(Kind::BadRequest, e);
+    let published = unpack(packed, &unpacked, server.max_template_bytes)
+        .map_err(refused)
+        .and_then(|()| {
+            store(server)?
+                .publish(&unpacked, name, version, draft)
+                .map_err(refused)
+        });
+    let _ = std::fs::remove_dir_all(&unpacked);
+    published?;
+
+    let folder = folder_of(server, name, version)?;
+    let (request, params) = example(&folder, name).map_err(|e| Failure::new(Kind::Internal, e))?;
+    let warnings: Vec<String> = Report::load(&folder)
+        .ok()
+        .flatten()
+        .filter(|report| !server.database.has(&report.connection))
+        .map(|report| format!("The server has no connection called {}.", report.connection))
+        .into_iter()
+        .collect();
+    Ok(json!({
+        "template": name,
+        "version": version,
+        "draft": draft,
+        "example": request,
+        "params": params,
+        "warnings": warnings,
+    }))
+}
+
+fn answered(result: Result<serde_json::Value, Failure>) -> Response {
+    match result {
+        Ok(value) => {
+            let kind = [(header::CONTENT_TYPE, "application/json")];
+            (kind, value.to_string()).into_response()
+        }
+        Err(failure) => {
+            if let Some(detail) = &failure.detail {
+                println!("error {detail}");
+            }
+            refused(failure)
+        }
+    }
+}
+
+async fn publish(
+    State(server): State<Arc<Server>>,
+    Parts((name, version)): Parts<(String, String)>,
+    Query(options): Query<PublishOptions>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = publisher(&server, &headers).and_then(|key| {
+        let body = body.map_err(rejected)?;
+        let done = accept(&server, &name, &version, options.draft, &body);
+        if done.is_ok() {
+            let draft = options.draft;
+            println!("publish template={name} version={version} draft={draft} key={key}");
+        }
+        done
+    });
+    answered(result)
+}
+
+async fn show_example(
+    State(server): State<Arc<Server>>,
+    Parts((name, version)): Parts<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let result = publisher(&server, &headers).and_then(|_| {
+        let folder = folder_of(&server, &name, &version)?;
+        let (request, _) = example(&folder, &name).map_err(|e| Failure::new(Kind::Internal, e))?;
+        Ok(request)
+    });
+    answered(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DataRequest {
+    #[serde(default)]
+    params: Params,
+}
+
+/// What a published version's queries give, for designing against.
+async fn report_data(
+    State(server): State<Arc<Server>>,
+    Parts((name, version)): Parts<(String, String)>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let gathered = async {
+        let key = publisher(&server, &headers)?;
+        let folder = folder_of(&server, &name, &version)?;
+        let request: DataRequest = parsed(&body.map_err(rejected)?)?;
+        println!("data template={name} version={version} key={key}");
+        source::data(&server.database, &folder, None, Some(request.params)).await
+    };
+    match gathered.await {
+        Ok(data) => {
+            let kind = [(header::CONTENT_TYPE, "application/json")];
+            (kind, data).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
     }
 }

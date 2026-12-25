@@ -5,9 +5,10 @@ use crate::inline::{self, Inline};
 use crate::packages::Packages;
 use crate::picture::{self, Picture};
 use crate::table;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Serialize;
 use typst::diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic};
@@ -16,6 +17,7 @@ use typst::introspection::Tag;
 use typst::layout::FrameKind;
 use typst::layout::{Frame, FrameItem, Point, Transform};
 use typst::syntax::ast::{self, AstNode};
+use typst::syntax::package::PackageSpec;
 use typst::syntax::{
     FileId, LinkedNode, RootedPath, Side, Source, SyntaxKind, VirtualPath, VirtualRoot,
 };
@@ -143,6 +145,14 @@ pub struct FontFamily {
     pub bundled: bool,
 }
 
+/// The families that every renderer has.
+pub(crate) fn carried_families() -> Vec<String> {
+    typst_kit::fonts::embedded()
+        .chain(bundled())
+        .map(|(_, info)| info.family)
+        .collect()
+}
+
 /// Typst's own fonts and TypeSmith's.
 fn carried() -> FontStore {
     let mut fonts = FontStore::new();
@@ -188,6 +198,8 @@ pub struct Renderer {
     time: Time,
     /// Files given in memory, read in place of those in the root folder.
     files: HashMap<String, Bytes>,
+    /// The files asked for, while they are being noted.
+    asked: Mutex<Option<HashSet<FileId>>>,
 }
 
 impl Renderer {
@@ -218,6 +230,7 @@ impl Renderer {
             packages: Packages::default(),
             time: Time::system(),
             files: HashMap::new(),
+            asked: Mutex::new(None),
         }
     }
 
@@ -254,6 +267,25 @@ impl Renderer {
         let name = path.get_without_slash().to_owned();
         self.files.insert(name, Bytes::new(bytes));
         true
+    }
+
+    pub(crate) fn root(&self) -> Option<PathBuf> {
+        self.root.clone()
+    }
+
+    pub(crate) fn package_folder(&self, spec: &PackageSpec) -> Option<PathBuf> {
+        self.packages.find(spec)
+    }
+
+    /// Starts noting the files that are asked for.
+    pub(crate) fn record(&mut self) {
+        self.asked = Mutex::new(Some(HashSet::new()));
+    }
+
+    /// The files asked for since `record`.
+    pub(crate) fn recorded(&mut self) -> HashSet<FileId> {
+        let asked = self.asked.get_mut().ok().and_then(Option::take);
+        asked.unwrap_or_default()
     }
 
     pub fn clear_files(&mut self) {
@@ -927,6 +959,11 @@ impl World for Renderer {
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
+        if let Ok(mut asked) = self.asked.lock()
+            && let Some(asked) = asked.as_mut()
+        {
+            asked.insert(id);
+        }
         let path = id.get();
         if let VirtualRoot::Package(spec) = path.root() {
             let folder = self
@@ -962,7 +999,7 @@ impl World for Renderer {
 }
 
 /// Reads a file of a folder, refusing links that lead outside it.
-fn read(root: &Path, path: &VirtualPath) -> FileResult<Bytes> {
+pub(crate) fn read(root: &Path, path: &VirtualPath) -> FileResult<Bytes> {
     let file = path.realize(root).map_err(|_| FileError::AccessDenied)?;
     let real = file
         .canonicalize()

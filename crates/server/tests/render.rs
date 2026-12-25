@@ -388,6 +388,15 @@ fn a_report_with_queries_renders_as_the_same_data_sent() {
     let (_, sent) = server.post(&request("gst-invoice", GST_INVOICE_DATA));
     assert_eq!(queried, sent);
 
+    let publisher = key(root.path(), &["create", "--publish"]);
+    let path = "/api/v1/templates/gst-invoice/versions/1/data";
+    let params = br#"{"params":{"number":"INV-2026-0001"}}"#;
+    assert_eq!(server.request("POST", path, &server.key, params).0, 403);
+    let (status, data) = server.request("POST", path, &publisher, params);
+    let data = String::from_utf8_lossy(&data);
+    assert_eq!(status, 200, "{data}");
+    assert!(data.contains("Sample Traders"), "{data}");
+
     let missing = asked.replace("0001", "9999");
     assert_eq!(server.post(&missing).0, 404);
     let (status, answer) = server.refused(r#"{"template":"gst-invoice"}"#);
@@ -411,6 +420,63 @@ fn a_report_with_queries_renders_as_the_same_data_sent() {
         .unwrap();
     assert!(status.success());
     assert_eq!(std::fs::read(root.path().join("a.pdf")).unwrap(), queried);
+}
+
+impl Running {
+    /// A request with a key and a body of bytes.
+    fn request(&self, method: &str, path: &str, key: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+             Authorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        let _ = stream.write_all(body);
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&answer[..end]);
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, answer[end + 4..].to_vec())
+    }
+}
+
+#[test]
+fn what_studio_gathers_can_be_published_and_rendered() {
+    let studio = tempfile::tempdir().unwrap();
+    invoice(studio.path());
+    let text = std::fs::read_to_string(studio.path().join("report.typ")).unwrap();
+    let mut renderer = Renderer::new();
+    renderer.set_root(Some(studio.path().to_owned()));
+    let packed = typesmith_engine::zip(&renderer.bundle(&text).unwrap().files).unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let server = Running::serve(root.path(), &["--workers", "1"]);
+    let publisher = key(root.path(), &["create", "--publish"]);
+    let path = "/api/v1/templates/gst-invoice/versions/1.0.0";
+
+    let (status, _) = server.request("POST", path, &server.key, &packed);
+    assert_eq!(status, 403);
+    let (status, answer) = server.request("POST", path, &publisher, &packed);
+    let answer = String::from_utf8_lossy(&answer);
+    assert_eq!(status, 200, "{answer}");
+    // Names from the template, and no value from the sample.
+    assert!(answer.contains("\"seller\""), "{answer}");
+    assert!(!answer.contains("Sample Traders"), "{answer}");
+    assert_eq!(server.request("POST", path, &publisher, &packed).0, 400);
+    assert_eq!(
+        server.request("POST", path, &publisher, b"not a zip").0,
+        400
+    );
+    let (status, _) = server.request("GET", &format!("{path}/example"), &publisher, b"");
+    assert_eq!(status, 200);
+    let left = std::fs::read_dir(root.path().join("data/uploads")).unwrap();
+    assert_eq!(left.count(), 0);
+
+    let (status, pdf) = server.post(&request("gst-invoice", GST_INVOICE_DATA));
+    assert_eq!(status, 200);
+    assert!(pdf.starts_with(b"%PDF"));
 }
 
 #[test]

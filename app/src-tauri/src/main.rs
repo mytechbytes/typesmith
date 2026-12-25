@@ -7,6 +7,7 @@ mod menu;
 mod output;
 mod packages;
 mod proofing;
+mod publish;
 mod sources;
 
 use std::path::{Path, PathBuf};
@@ -942,6 +943,8 @@ fn main() {
             close,
             output::export_document,
             output::print_document,
+            publish::publish_document,
+            publish::published_data,
             apply,
             fragment,
             format,

@@ -20,6 +20,7 @@ struct File {
     max_request_bytes: Option<usize>,
     max_pdf_bytes: Option<usize>,
     max_rows: Option<usize>,
+    max_template_bytes: Option<usize>,
     #[serde(default)]
     connections: BTreeMap<String, Connection>,
 }
@@ -77,6 +78,8 @@ pub struct Config {
     pub max_pdf_bytes: usize,
     /// The most rows one query may return.
     pub max_rows: usize,
+    /// The most a published template may hold, packed or not.
+    pub max_template_bytes: usize,
     pub connections: BTreeMap<String, Connection>,
 }
 
@@ -138,6 +141,7 @@ impl Config {
             max_request_bytes: number("--max-request-bytes", file.max_request_bytes, 5_000_000)?,
             max_pdf_bytes: number("--max-pdf-bytes", file.max_pdf_bytes, 50_000_000)?,
             max_rows: number("max_rows", file.max_rows, 10_000)?,
+            max_template_bytes: number("max_template_bytes", file.max_template_bytes, 50_000_000)?,
             connections: file.connections,
         })
     }

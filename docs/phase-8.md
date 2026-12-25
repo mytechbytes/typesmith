@@ -171,7 +171,7 @@ typesmith-server key revoke 1a2b3c4d
 ```
 
 Every request needs a key, sent as `Authorization: Bearer <key>`. A render key
-renders; a publish key will also publish, once part 5 does that over HTTP. A key
+renders; a publish key also publishes over HTTP (part 5). A key
 is printed once, when made, and only its SHA-256 is stored. Revoking takes
 effect on the next request. The log names the key's id, never the key.
 
@@ -257,3 +257,53 @@ query, the column of an earlier query, exact numbers, the row and time limits,
 writes refused, and the GST invoice rendering the same from queries as from the
 same data sent. They need `TYPESMITH_TEST_POSTGRES` and otherwise pass without
 running; CI sets it on Linux only.
+
+## Part 5: publish from Studio
+
+**File → Publish…**, or Publish on the ribbon, asks for the server's address, a
+publish key, the template's name and a version, and whether it is a draft. The
+server name is remembered; the key is kept only until Studio closes. The
+document has to be saved, so that the files beside it can be found.
+
+Studio lays the document out and sends what that read:
+
+- the document, as `report.typ`
+- included files, images and other files it reads, without the sample data
+- the data's schema, `report.toml` and its query files
+- used packages, and the `fonts/` folder
+- the files of this computer's fonts that appear on a page. The dialog names
+  them: check that their licences allow copying them to a server.
+
+After publishing it shows what was sent, an example request and any warnings.
+For a report with queries it takes parameters, asks the server for the data and
+can use that as the document's sample data. That is real data, written to a file
+beside the document.
+
+The server takes over HTTP what the command line takes from a folder. All three
+need a publish key:
+
+| Request | What it does |
+| --- | --- |
+| `POST /api/v1/templates/{name}/versions/{version}` | Publishes a ZIP of a template folder; `?draft=true` for a draft |
+| `GET …/example` | An example render request |
+| `POST …/data` | Runs the version's queries with `{"params": {…}}` and returns the data |
+
+A ZIP may hold 2000 files and `max_template_bytes` (50 MB), and nothing that
+would be written outside its folder.
+
+Limits:
+
+- Only what laying out the document with its sample data reads is found. A file
+  that only other data reaches, and a font named inside an SVG, are left out.
+- The server's connections and passwords are set on the server, not in Studio.
+- The address should be `https` unless the server is on this computer. The
+  server itself speaks plain HTTP.
+
+### Checked
+
+Automated tests of what is gathered, unsafe ZIP files, and a template gathered
+by the engine being published over HTTP, refused to a render key and rendered,
+and query data being returned to a publish key. A version and a draft were
+published from the dialog on macOS, and the version rendered. Getting query data
+and using it as sample data have not been tried in the app, and nothing here has
+run on Linux or Windows.

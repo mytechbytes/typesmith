@@ -96,6 +96,10 @@ impl Database {
         })
     }
 
+    pub fn has(&self, connection: &str) -> bool {
+        self.connections.contains_key(connection)
+    }
+
     /// The report's data as JSON: its parameters, then each query by name.
     pub async fn gather(
         &self,

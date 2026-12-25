@@ -88,6 +88,17 @@ pub struct Value {
     pub json: String,
 }
 
+/// What a caller has to know about a parameter.
+#[derive(Debug, serde::Serialize)]
+pub struct Parameter {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub required: bool,
+    /// Its default, or a made-up value of its type, as JSON.
+    pub sample: String,
+}
+
 #[derive(Debug)]
 pub struct Report {
     pub connection: String,
@@ -345,6 +356,28 @@ impl Report {
             params,
             queries,
         }))
+    }
+
+    /// Each parameter, with a value to show where it goes.
+    pub fn parameters(&self) -> Vec<Parameter> {
+        self.params
+            .iter()
+            .map(|p| {
+                let (kind, sample) = match p.kind {
+                    Kind::Text => ("text", "\"text\""),
+                    Kind::Number => ("number", "0"),
+                    Kind::Boolean => ("boolean", "false"),
+                    Kind::Date => ("date", "\"2026-01-31\""),
+                };
+                let value = p.default.as_ref().map_or(sample, |d| d.json.as_str());
+                Parameter {
+                    name: p.name.clone(),
+                    kind,
+                    required: p.required,
+                    sample: value.to_owned(),
+                }
+            })
+            .collect()
     }
 
     /// The value of each parameter that has one. An error lists every problem.
