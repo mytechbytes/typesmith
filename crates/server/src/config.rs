@@ -29,6 +29,7 @@ struct File {
     job_retry_seconds: Option<usize>,
     job_hours: Option<usize>,
     max_queued_jobs: Option<usize>,
+    admin_page: Option<bool>,
     s3: Option<S3>,
     #[serde(default)]
     connections: BTreeMap<String, Connection>,
@@ -90,6 +91,8 @@ pub struct Config {
     /// The most a published template may hold, packed or not.
     pub max_template_bytes: usize,
     pub jobs: jobs::Settings,
+    /// Whether `/admin` is served.
+    pub admin_page: bool,
     /// Where job PDFs go, if not the data folder.
     pub s3: Option<S3>,
     pub connections: BTreeMap<String, Connection>,
@@ -274,6 +277,7 @@ impl Config {
             workers,
             jobs,
             s3: file.s3,
+            admin_page: file.admin_page.unwrap_or(true),
             timeout_seconds: number(
                 "--timeout-seconds",
                 file.timeout_seconds,

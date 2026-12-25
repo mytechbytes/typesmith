@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TypeSmith Server</title>
+    <link rel="stylesheet" href="/admin/admin.css" />
+  </head>
+  <body>
+    <header>
+      <h1>TypeSmith Server</h1>
+      <nav id="nav" hidden>
+        <a href="#overview">Overview</a>
+        <a href="#templates">Templates</a>
+        <a href="#keys">Keys</a>
+        <a href="#jobs">Jobs</a>
+        <a href="#settings">Settings</a>
+        <button type="button" id="sign-out">Sign out</button>
+      </nav>
+    </header>
+    <p id="message" role="status" hidden></p>
+    <main>
+      <form id="sign-in" hidden>
+        <label for="key">Admin key</label>
+        <input id="key" type="password" autocomplete="off" required />
+        <button>Sign in</button>
+        <p class="hint">Make one on the server’s machine: <code>typesmith-server key create --admin</code></p>
+      </form>
+      <section id="view"></section>
+    </main>
+    <script src="/admin/admin.js"></script>
+  </body>
+</html>

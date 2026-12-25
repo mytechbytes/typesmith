@@ -1,0 +1,24 @@
+:root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --accent: #3457d5; --bad: #c62828; }
+body { margin: 0; font: 14px/1.45 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+h1 { margin: 0; font-size: 16px; }
+h2 { font-size: 15px; }
+nav { display: flex; flex-wrap: wrap; flex: 1; gap: 14px; align-items: center; }
+nav a { color: inherit; text-decoration: none; padding: 4px 0; border-bottom: 2px solid transparent; }
+nav a[aria-current] { border-color: var(--accent); }
+#sign-out { margin-left: auto; }
+main { max-width: 960px; padding: 4px 20px 40px; }
+#message { margin: 0; padding: 8px 20px; border-bottom: 1px solid var(--line); white-space: pre-wrap; }
+#message.bad { color: var(--bad); }
+table { width: 100%; border-collapse: collapse; margin: 8px 0 20px; }
+th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; }
+.scroll { overflow-x: auto; }
+input, select, button { font: inherit; padding: 4px 8px; }
+input[type="number"] { width: 11em; }
+form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+#sign-in { flex-direction: column; align-items: stretch; max-width: 360px; margin-top: 40px; }
+[hidden] { display: none !important; }
+.hint { opacity: 0.7; }
+.new-key { padding: 10px; border: 1px solid var(--accent); border-radius: 6px; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }

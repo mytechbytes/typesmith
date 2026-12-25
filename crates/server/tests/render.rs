@@ -997,3 +997,24 @@ fn limits_changed_over_http_take_effect_after_a_restart() {
     let (_, shown) = server.ask("PATCH", path, &admin, r#"{"job_hours":null}"#);
     assert_eq!(shown["limits"]["job_hours"]["after_restart"], 5);
 }
+
+#[test]
+fn the_admin_page_is_served_unless_turned_off() {
+    let root = tempfile::tempdir().unwrap();
+    let on = Running::serve(root.path(), &[]);
+    for (path, holds) in [
+        ("/admin", "admin.js"),
+        ("/admin/admin.js", "sessionStorage"),
+        ("/admin/admin.css", "color-scheme"),
+    ] {
+        // No key: the page holds nothing that is not in the program.
+        let (status, body) = on.request("GET", path, "", b"");
+        assert_eq!(status, 200, "{path}");
+        assert!(String::from_utf8(body).unwrap().contains(holds), "{path}");
+    }
+    drop(on);
+    std::fs::write(root.path().join("config.toml"), "admin_page = false").unwrap();
+    let off = Running::serve(root.path(), &[]);
+    assert_eq!(off.request("GET", "/admin", "", b"").0, 404);
+    assert_eq!(off.request("GET", "/admin/admin.js", "", b"").0, 404);
+}

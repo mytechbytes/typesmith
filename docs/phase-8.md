@@ -437,7 +437,7 @@ job, a backup and a clean stop. The `systemd` unit has not been run.
 
 ## Admin API
 
-For managing the server from elsewhere, and for the web page to come. It takes
+For managing the server from elsewhere, and what the admin page uses. It takes
 an admin key, which is made only on the server's machine:
 
 ```sh
@@ -490,3 +490,32 @@ to stop it from here.
 Automated tests: each request refused to other keys, the template and key
 actions, settings refused and accepted, and a restart after which the new limits
 are in force. Not run in Docker or under `systemd`, or on Windows.
+
+## Admin page
+
+The server has a page at `/admin`, in the program itself, for use in a browser.
+It signs in with an admin key and has:
+
+- **Overview:** version, running time, busy workers and jobs by status
+- **Templates:** versions of each, make active, roll back, tag
+- **Keys:** create render and publish keys, revoke
+- **Jobs:** filter, fetch a PDF, cancel, retry
+- **Settings:** change the limits, restart
+
+The key is kept until the tab is closed or **Sign out**. `admin_page = false` in
+`config.toml` turns the page off; the API stays.
+
+The server speaks plain HTTP, so from another computer put HTTPS in front of it
+or the key can be read on the way. From this computer it is
+`http://127.0.0.1:8080/admin`.
+
+The page is three plain files in `crates/server/ui`, built into the program. It
+loads nothing from anywhere else, and the server tells the browser to run only
+those files and to let no other page frame it.
+
+### Checked
+
+An automated test that the page is served, and not when turned off. By hand in a
+browser on macOS: signing in and out, making a version active, tagging, creating
+and revoking a key, retrying a job, saving a setting and restarting. Not tried:
+roll back, cancelling a job, fetching a PDF, other browsers, and a phone.

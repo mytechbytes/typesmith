@@ -10,6 +10,7 @@ mod jobs;
 mod keys;
 mod metrics;
 mod outputs;
+mod page;
 mod pool;
 mod publish;
 mod render;
@@ -170,7 +171,7 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         restarting: AtomicBool::new(false),
         restart: Notify::new(),
     });
-    let router = http::router(server.clone(), config.max_request_bytes);
+    let router = http::router(server.clone(), config.max_request_bytes, config.admin_page);
 
     let listen = config.listen;
     let listener = tokio::net::TcpListener::bind(listen)

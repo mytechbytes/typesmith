@@ -24,6 +24,7 @@ use crate::example::example;
 use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
 use crate::keys::Scope;
 use crate::metrics::Metrics;
+use crate::page;
 use crate::pool::Pool;
 use crate::publish::unpack;
 use crate::render::{Failure, Job, Kind, Rendered};
@@ -70,7 +71,7 @@ struct Request {
     params: Option<Params>,
 }
 
-pub fn router(server: Arc<Server>, max_request_bytes: usize) -> Router {
+pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -> Router {
     let small = DefaultBodyLimit::max(max_request_bytes);
     let large = DefaultBodyLimit::max(server.max_template_bytes);
     let version = "/api/v1/templates/{name}/versions/{version}";
@@ -86,6 +87,11 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize) -> Router {
         .route(&format!("{version}/example"), get(show_example))
         .route(&format!("{version}/data"), post(report_data).layer(small))
         .merge(admin::routes())
+        .merge(if admin_page {
+            page::routes()
+        } else {
+            Router::new()
+        })
         .with_state(server)
 }
 
