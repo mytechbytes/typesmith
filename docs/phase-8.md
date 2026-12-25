@@ -54,9 +54,10 @@ The data goes to the file the document names (`report.data.json` and
 never used.
 
 ```sh
-typesmith-server serve --templates ./templates
 typesmith-server render ./templates/gst-invoice --data data.json -o invoice.pdf
 ```
+
+`serve` renders published templates, described in part 2.
 
 `POST /api/v1/render` takes `{"template": "gst-invoice", "data": { … }}` and
 returns the PDF. A refusal is `{"error": …, "message": …, "problems": […]}`:
@@ -80,7 +81,7 @@ Limits of this part:
   computer unless told otherwise.
 - A worker's memory is not limited.
 - A package has to be copied into the template by hand until publishing does it.
-- Publishing, versions and SQL reports are not there yet.
+- SQL reports are not there yet.
 
 ### Checked
 
@@ -103,3 +104,59 @@ four cores. Four workers on this Mac are not the same as a four-core server, so
 they still need measuring on one. The program is 59 MB.
 
 Not yet run on Linux.
+
+## Part 2: templates and versions
+
+```sh
+typesmith-server template publish ./gst-invoice --version 1.0.0
+typesmith-server template publish ./gst-invoice --version 1.1.0 --draft
+typesmith-server template list
+typesmith-server template history gst-invoice
+typesmith-server template activate gst-invoice 1.0.0
+typesmith-server template rollback gst-invoice
+typesmith-server template tag gst-invoice 1.0.0 approved
+typesmith-server serve
+```
+
+Publishing copies the folder into the data folder, leaving out the sample data
+file and hidden files; links are refused. The template takes the folder's name
+unless `--name` gives another.
+
+- A published version is never changed, and its number cannot be used again. It
+  becomes the active one.
+- A draft can be published over, is never active, and is rendered only when its
+  version is asked for.
+- `rollback` goes back to the version that was active before, or to the one
+  named.
+- A tag is a label on one version. Requests cannot ask for a tag.
+
+A request may add `"version": "1.0.0"`; without it the active version renders.
+The answer says which in `X-Template-Version`. A running server sees what is
+published at once.
+
+SQLite (WAL) in the data folder records versions, tags and which was active.
+Versions are not checked to lay out when published, and there is no command to
+remove one.
+
+### Settings
+
+`config.toml` in the current folder is read if it is there, or the file that
+`--config` names. An option takes the place of the same setting. A relative
+`data_dir` in the file starts from the file's folder.
+
+```toml
+data_dir = "typesmith-data"   # --data-dir
+listen = "127.0.0.1:8080"     # --listen
+workers = 4                   # default: one for each processor
+timeout_seconds = 30
+max_request_bytes = 5000000
+max_pdf_bytes = 50000000
+```
+
+### Checked
+
+Automated tests of publishing, drafts, rollback, activation, tags, names that
+try to leave the data folder, hidden and sample files staying behind, settings
+from the file and from options, and a running server following what is
+published. The speed figures above have not been measured again. Not yet run on
+Linux or Windows.

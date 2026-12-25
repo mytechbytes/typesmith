@@ -1,7 +1,6 @@
 //! The HTTP interface.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::Router;
@@ -15,10 +14,11 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::pool::Pool;
-use crate::render::{ENTRY, Failure, Job, Kind, Rendered};
+use crate::render::{Failure, Job, Kind, Rendered};
+use crate::store::{Store, is_label, is_name};
 
 pub struct Server {
-    pub templates: PathBuf,
+    pub store: Mutex<Store>,
     pub pool: Pool,
 }
 
@@ -26,6 +26,8 @@ pub struct Server {
 #[serde(deny_unknown_fields)]
 struct Request {
     template: String,
+    /// The active one if not given.
+    version: Option<String>,
     data: Option<Box<RawValue>>,
 }
 
@@ -54,15 +56,14 @@ fn refused(failure: Failure) -> Response {
     (status(failure.kind), kind, body).into_response()
 }
 
-/// Names that cannot point outside the templates folder.
-fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+/// What to render, and the names to say it by.
+struct Found {
+    template: String,
+    version: String,
+    job: Job,
 }
 
-fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<(String, Job), Failure> {
+fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Failure> {
     let body = body.map_err(|rejection| {
         let kind = match rejection.status() {
             StatusCode::PAYLOAD_TOO_LARGE => Kind::TooLarge,
@@ -76,18 +77,37 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<(String, 
             format!("The request is not understood: {error}"),
         )
     })?;
-    let folder = server.templates.join(&request.template);
-    if !is_name(&request.template) || !folder.join(ENTRY).is_file() {
-        return Err(Failure::new(
-            Kind::UnknownTemplate,
-            "There is no template of that name.",
-        ));
-    }
+    let version = request.version.as_deref();
+    let found = if is_name(&request.template) && version.is_none_or(is_label) {
+        let store = server
+            .store
+            .lock()
+            .map_err(|_| Failure::new(Kind::Internal, "The template store is not usable."))?;
+        store
+            .find(&request.template, version)
+            .map_err(|e| Failure::new(Kind::Internal, e))?
+    } else {
+        None
+    };
+    let Some(found) = found else {
+        let message = match version {
+            Some(_) => "There is no such version of a template of that name.",
+            None => "There is no template of that name with an active version.",
+        };
+        return Err(Failure::new(Kind::UnknownTemplate, message));
+    };
     let data = match request.data {
         Some(data) => data.get().to_owned(),
         None => "{}".into(),
     };
-    Ok((request.template, Job { folder, data }))
+    Ok(Found {
+        template: request.template,
+        version: found.version,
+        job: Job {
+            folder: found.folder,
+            data,
+        },
+    })
 }
 
 async fn render(
@@ -95,7 +115,11 @@ async fn render(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let started = Instant::now();
-    let (name, job) = match job(&server, body) {
+    let Found {
+        template,
+        version,
+        job,
+    } = match job(&server, body) {
         Ok(found) => found,
         Err(failure) => return refused(failure),
     };
@@ -103,15 +127,19 @@ async fn render(
     let took = started.elapsed().as_millis();
     match result {
         Ok(Rendered { pdf, warnings }) => {
-            println!("render template={name} status=200 ms={took}");
+            println!("render template={template} version={version} status=200 ms={took}");
             for warning in warnings {
-                println!("warning template={name} {warning}");
+                println!("warning template={template} version={version} {warning}");
             }
-            ([(header::CONTENT_TYPE, "application/pdf")], pdf).into_response()
+            let headers = [
+                (header::CONTENT_TYPE.as_str(), "application/pdf".to_owned()),
+                ("x-template-version", version),
+            ];
+            (headers, pdf).into_response()
         }
         Err(failure) => {
             let code = status(failure.kind).as_u16();
-            println!("render template={name} status={code} ms={took}");
+            println!("render template={template} version={version} status={code} ms={took}");
             refused(failure)
         }
     }

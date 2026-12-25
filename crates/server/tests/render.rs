@@ -22,16 +22,40 @@ fn simple(folder: &Path, text: &str) {
     std::fs::write(folder.join("report.typ"), text).unwrap();
 }
 
+/// Runs a `template` command against the data folder in `root`.
+fn template(root: &Path, words: &[&str]) {
+    let status = Command::new(PROGRAM)
+        .arg("template")
+        .args(words)
+        .args(["--data-dir", "data"])
+        .current_dir(root)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{words:?}");
+}
+
 struct Running {
     child: Child,
     address: String,
 }
 
 impl Running {
+    /// Publishes every folder in `templates` as version 1 and serves them.
     fn start(templates: &Path, options: &[&str]) -> Self {
+        for entry in std::fs::read_dir(templates).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name != "data" {
+                template(templates, &["publish", &name, "--version", "1"]);
+            }
+        }
+        Self::serve(templates, options)
+    }
+
+    fn serve(root: &Path, options: &[&str]) -> Self {
         let mut child = Command::new(PROGRAM)
-            .args(["serve", "--listen", "127.0.0.1:0", "--templates"])
-            .arg(templates)
+            .args(["serve", "--listen", "127.0.0.1:0", "--data-dir", "data"])
+            .current_dir(root)
             .args(options)
             .stdout(Stdio::piped())
             .spawn()
@@ -64,7 +88,10 @@ impl Running {
 
     fn refused(&self, body: &str) -> (u16, String) {
         let (status, body) = self.post(body);
-        (status, String::from_utf8(body).unwrap())
+        (
+            status,
+            String::from_utf8_lossy(&body).chars().take(300).collect(),
+        )
     }
 }
 
@@ -136,8 +163,13 @@ fn says_what_is_wrong() {
     let cases = [
         ("not json".to_owned(), 400, "bad_request"),
         (
-            r#"{"template":"plain","version":"1"}"#.to_owned(),
+            r#"{"template":"plain","format":"png"}"#.to_owned(),
             400,
+            "format",
+        ),
+        (
+            r#"{"template":"plain","version":"9"}"#.to_owned(),
+            404,
             "version",
         ),
         (request("missing", "{}"), 404, "unknown_template"),
@@ -172,6 +204,51 @@ fn a_render_that_takes_too_long_is_stopped() {
     assert_eq!(status, 504, "{answer}");
     // A new worker takes the next one.
     assert_eq!(server.post(&request("plain", "{}")).0, 200);
+}
+
+#[test]
+fn a_running_server_follows_what_is_published() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("note");
+    let server = Running::serve(root.path(), &["--workers", "1"]);
+    let active = r#"{"template":"note"}"#;
+    let publish = |text: &str, version: &str, draft: &[&str]| {
+        simple(&source, text);
+        let mut words = vec!["publish", "note", "--version", version];
+        words.extend(draft);
+        template(root.path(), &words);
+    };
+    assert_eq!(server.post(active).0, 404);
+
+    publish("First", "1.0.0", &[]);
+    let (_, first) = server.post(active);
+    publish("Second, longer than the first", "2.0.0", &[]);
+    let (_, second) = server.post(active);
+    assert_ne!(first, second);
+    // An earlier version is still there by its number.
+    let (status, asked) = server.post(r#"{"template":"note","version":"1.0.0"}"#);
+    assert_eq!((status, &asked), (200, &first));
+
+    publish("A draft", "3.0.0", &["--draft"]);
+    assert_eq!(server.post(active).1, second);
+    assert_eq!(
+        server.post(r#"{"template":"note","version":"3.0.0"}"#).0,
+        200
+    );
+
+    template(root.path(), &["rollback", "note"]);
+    assert_eq!(server.post(active).1, first);
+}
+
+#[test]
+fn a_published_template_has_no_sample_data() {
+    let root = tempfile::tempdir().unwrap();
+    invoice(&root.path().join("gst-invoice"));
+    template(root.path(), &["publish", "gst-invoice", "--version", "1"]);
+    let files = std::fs::read_dir(root.path().join("data/files")).unwrap();
+    let stored = files.into_iter().next().unwrap().unwrap().path();
+    assert!(stored.join("report.typ").is_file());
+    assert!(!stored.join("report.data.json").exists());
 }
 
 #[test]
