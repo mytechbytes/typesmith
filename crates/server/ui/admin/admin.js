@@ -10,12 +10,38 @@ const KEY = "typesmith.admin";
 const SERVERS = "typesmith.servers";
 const app = window.__TAURI__?.core;
 const view = document.getElementById("view");
+const side = document.getElementById("side");
 const nav = document.getElementById("nav");
+const signInPage = document.getElementById("sign-in-page");
 const signIn = document.getElementById("sign-in");
 const message = document.getElementById("message");
 // The app keeps the key only while it is open.
 let key = app ? "" : (sessionStorage.getItem(KEY) ?? "");
 let server = "";
+
+// The looks of things, from the Tailwind Plus components.
+const FIELD =
+  "block w-full rounded-md bg-white px-3 py-1.5 text-base text-gray-900 outline-1 -outline-offset-1 outline-gray-300 placeholder:text-gray-400 focus:outline-2 focus:-outline-offset-2 focus:outline-indigo-600 sm:text-sm/6 dark:bg-white/5 dark:text-white dark:outline-white/10 dark:placeholder:text-gray-500 dark:focus:outline-indigo-500";
+const PRIMARY =
+  "rounded-md bg-indigo-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 dark:bg-indigo-500 dark:shadow-none dark:hover:bg-indigo-400 dark:focus-visible:outline-indigo-500";
+const SECONDARY =
+  "rounded-md bg-white px-2.5 py-1.5 text-sm font-semibold text-gray-900 shadow-xs inset-ring inset-ring-gray-300 hover:bg-gray-50 dark:bg-white/10 dark:text-white dark:shadow-none dark:inset-ring-white/5 dark:hover:bg-white/20";
+const CARD = "rounded-lg bg-white shadow-sm dark:bg-gray-800/50 dark:shadow-none dark:outline dark:-outline-offset-1 dark:outline-white/10";
+const HINT = "mt-4 text-sm/6 text-gray-500 dark:text-gray-400";
+const ALERT = {
+  good: "mb-6 rounded-md bg-green-50 p-4 text-sm font-medium whitespace-pre-wrap text-green-800 dark:bg-green-500/10 dark:text-green-300",
+  bad: "mb-6 rounded-md bg-red-50 p-4 text-sm font-medium whitespace-pre-wrap text-red-800 dark:bg-red-500/15 dark:text-red-300",
+  warning: "mb-6 rounded-md bg-yellow-50 p-4 text-sm font-medium text-yellow-800 dark:bg-yellow-500/10 dark:text-yellow-300",
+};
+const BADGE = "inline-flex items-center rounded-md px-2 py-1 text-xs font-medium inset-ring ";
+const COLOURS = {
+  gray: "bg-gray-50 text-gray-600 inset-ring-gray-500/10 dark:bg-gray-400/10 dark:text-gray-400 dark:inset-ring-gray-400/20",
+  green: "bg-green-50 text-green-700 inset-ring-green-600/20 dark:bg-green-400/10 dark:text-green-400 dark:inset-ring-green-500/20",
+  red: "bg-red-50 text-red-700 inset-ring-red-600/10 dark:bg-red-400/10 dark:text-red-400 dark:inset-ring-red-400/20",
+  yellow: "bg-yellow-50 text-yellow-800 inset-ring-yellow-600/20 dark:bg-yellow-400/10 dark:text-yellow-500 dark:inset-ring-yellow-400/20",
+  blue: "bg-blue-50 text-blue-700 inset-ring-blue-700/10 dark:bg-blue-400/10 dark:text-blue-400 dark:inset-ring-blue-400/30",
+};
+const STATES = { active: "green", done: "green", failed: "red", queued: "yellow", running: "blue", draft: "yellow" };
 
 function element(tag, props = {}, ...children) {
   const made = Object.assign(document.createElement(tag), props);
@@ -26,7 +52,7 @@ function element(tag, props = {}, ...children) {
 function say(text, bad = false) {
   message.textContent = text;
   message.hidden = !text;
-  message.classList.toggle("bad", bad);
+  message.className = bad ? ALERT.bad : ALERT.good;
 }
 
 /** Asks a question in the page. Gives null if cancelled. */
@@ -56,8 +82,8 @@ function signOut() {
   sessionStorage.removeItem(KEY);
   document.getElementById("where").textContent = "";
   view.replaceChildren();
-  nav.hidden = true;
-  signIn.hidden = false;
+  side.hidden = true;
+  signInPage.hidden = false;
 }
 
 async function request(method, path, body) {
@@ -114,57 +140,102 @@ async function act(work, done = "") {
   }
 }
 
-function button(label, onclick) {
-  return element("button", { type: "button", textContent: label, onclick });
+function button(label, onclick, look = SECONDARY) {
+  return element("button", { type: "button", className: look, textContent: label, onclick });
+}
+
+const badge = (text) => element("span", { className: BADGE + COLOURS[STATES[text] ?? "gray"], textContent: text });
+const hint = (text) => element("p", { className: HINT, textContent: text });
+const code = (text, title = "") => element("code", { className: "text-xs", textContent: text, title });
+
+/** The top of a page: what it is, and what can be done to all of it. */
+function heading(title, ...actions) {
+  return element(
+    "div",
+    { className: "mb-6 flex flex-wrap items-center justify-between gap-3" },
+    element("h2", { className: "text-2xl font-bold tracking-tight wrap-anywhere", textContent: title }),
+    element("div", { className: "flex flex-wrap gap-2" }, ...actions),
+  );
 }
 
 function table(headings, rows, empty) {
-  if (!rows.length) return element("p", { className: "hint", textContent: empty });
+  if (!rows.length) {
+    const dashed = "rounded-lg border-2 border-dashed border-gray-300 p-10 text-center text-sm text-gray-500 dark:border-white/15 dark:text-gray-400";
+    return element("p", { className: dashed, textContent: empty });
+  }
+  const th = "px-3 py-3.5 text-left text-sm font-semibold first:pl-4 sm:first:pl-6";
+  const td = "px-3 py-4 text-sm text-gray-500 first:pl-4 first:font-medium first:text-gray-900 sm:first:pl-6 dark:text-gray-400 dark:first:text-white";
   return element(
     "div",
-    { className: "scroll" },
+    { className: `overflow-hidden ${CARD}` },
     element(
-      "table",
-      {},
-      element("thead", {}, element("tr", {}, ...headings.map((h) => element("th", { textContent: h })))),
+      "div",
+      { className: "overflow-x-auto" },
       element(
-        "tbody",
-        {},
-        ...rows.map((cells) =>
-          element("tr", {}, ...cells.map((cell) => element("td", {}, cell instanceof Node ? cell : String(cell ?? "")))),
+        "table",
+        { className: "min-w-full divide-y divide-gray-300 dark:divide-white/15" },
+        element(
+          "thead",
+          { className: "bg-gray-50 dark:bg-gray-800/75" },
+          element("tr", {}, ...headings.map((h) => element("th", { className: th, textContent: h }))),
+        ),
+        element(
+          "tbody",
+          { className: "divide-y divide-gray-200 dark:divide-white/10" },
+          ...rows.map((cells) =>
+            element("tr", {}, ...cells.map((cell) => element("td", { className: td }, cell instanceof Node ? cell : String(cell ?? "")))),
+          ),
         ),
       ),
     ),
   );
 }
 
+const actions = (...buttons) => element("div", { className: "flex justify-end gap-2 whitespace-nowrap" }, ...buttons);
+
 async function overview() {
   const status = await get(admin("status"));
-  const rows = [
+  const figures = [
     ["Version", status.version],
     ["Running for", `${Math.floor(status.uptime_seconds / 3600)} h ${Math.floor(status.uptime_seconds / 60) % 60} min`],
     ["Workers busy", `${status.workers_busy} of ${status.workers}`],
     ...Object.entries(status.jobs).map(([name, count]) => [`Jobs ${name}`, count]),
   ];
   return [
-    element("h2", { textContent: "Overview" }),
-    status.restart_needed ? element("p", { textContent: "Settings have changed. Restart from Settings to use them." }) : null,
-    table(["", ""], rows, ""),
-    button("Refresh", () => act(show)),
+    heading("Overview", button("Refresh", () => act(show))),
+    status.restart_needed
+      ? element("p", { className: ALERT.warning, textContent: "Settings have changed. Restart from Settings to use them." })
+      : null,
+    element(
+      "dl",
+      { className: "grid grid-cols-2 gap-4 sm:grid-cols-3" },
+      ...figures.map(([name, value]) =>
+        element(
+          "div",
+          { className: `overflow-hidden px-4 py-5 sm:p-6 ${CARD}` },
+          element("dt", { className: "truncate text-sm font-medium text-gray-500 dark:text-gray-400", textContent: name }),
+          element("dd", { className: "mt-1 text-2xl font-semibold tracking-tight sm:text-3xl", textContent: String(value) }),
+        ),
+      ),
+    ),
   ];
 }
 
 async function templates() {
   const { templates: listed } = await get(admin("templates"));
   const rows = listed.map((t) => [
-    element("a", { href: `#templates/${encodeURIComponent(t.name)}`, textContent: t.name }),
+    element("a", {
+      href: `#templates/${encodeURIComponent(t.name)}`,
+      className: "font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-400",
+      textContent: t.name,
+    }),
     t.active ?? "none",
     t.versions,
   ]);
   return [
-    element("h2", { textContent: "Templates" }),
+    heading("Templates"),
     table(["Name", "Active version", "Versions"], rows, "Nothing has been published."),
-    element("p", { className: "hint", textContent: "Publish from Studio, or with the template publish command." }),
+    hint("Publish from Studio, or with the template publish command."),
   ];
 }
 
@@ -177,12 +248,10 @@ async function template(name) {
   }, done);
   const rows = versions.map((v) => [
     v.version,
-    [v.active ? "active" : "", v.draft ? "draft" : ""].filter(Boolean).join(", "),
+    element("div", { className: "flex gap-1" }, ...[v.active && "active", v.draft && "draft"].filter(Boolean).map(badge)),
     v.published_at,
     v.tags.join(", "),
-    element(
-      "div",
-      { className: "actions" },
+    actions(
       v.active || v.draft
         ? null
         : button("Make active", async () => {
@@ -196,42 +265,57 @@ async function template(name) {
     ),
   ]);
   return [
-    element("h2", { textContent: name }),
+    heading(
+      name,
+      button("Roll back", async () => {
+        if (await ask(`Go back to the version of ${name} that was active before?`)) change("rollback", {}, "Rolled back.");
+      }),
+    ),
     table(["Version", "State", "Published", "Tags", ""], rows, "No versions."),
-    button("Roll back", async () => {
-      if (await ask(`Go back to the version of ${name} that was active before?`)) change("rollback", {}, "Rolled back.");
-    }),
   ];
 }
 
 async function keys() {
   const { keys: listed } = await get(admin("keys"));
-  const made = element("div", { className: "new-key", hidden: true });
-  const label = element("input", { placeholder: "Label, such as billing", maxLength: 100 });
+  const made = element("div", {
+    className: "mb-6 rounded-md bg-indigo-50 p-4 text-sm wrap-anywhere dark:bg-indigo-500/15",
+    hidden: true,
+  });
+  const label = element("input", {
+    className: `sm:max-w-xs ${FIELD}`,
+    placeholder: "Label, such as billing",
+    maxLength: 100,
+  });
   const scope = element(
     "select",
-    { ariaLabel: "Kind of key" },
+    { ariaLabel: "Kind of key", className: `sm:max-w-40 ${FIELD}` },
     element("option", { value: "render", textContent: "Render" }),
     element("option", { value: "publish", textContent: "Publish" }),
   );
-  const create = element("form", {}, label, scope, element("button", { textContent: "Create key" }));
+  const create = element(
+    "form",
+    { className: "mb-6 flex flex-col gap-3 sm:flex-row" },
+    label,
+    scope,
+    element("button", { className: `shrink-0 ${PRIMARY}`, textContent: "Create key" }),
+  );
   const rows = () =>
     listed.map((k) => [
       k.id,
-      k.scope,
+      badge(k.scope),
       k.name,
       k.created_at,
       k.revoked_at
         ? `revoked ${k.revoked_at}`
         : k.id === key.split("_")[1]
           ? "in use here"
-          : button("Revoke", async () => {
+          : actions(button("Revoke", async () => {
             if (await ask(`Revoke key ${k.id} ${k.name}? Whatever uses it stops working at once.`))
               act(async () => {
                 await send("DELETE", admin(`keys/${k.id}`));
                 await show();
               }, "Revoked.");
-          }),
+          })),
     ]);
   const headings = ["Id", "Kind", "Label", "Made", ""];
   let list = table(headings, rows(), "No keys.");
@@ -253,11 +337,11 @@ async function keys() {
     });
   };
   return [
-    element("h2", { textContent: "Keys" }),
+    heading("Keys"),
     create,
     made,
     list,
-    element("p", { className: "hint", textContent: "Admin keys are made only on the server’s machine." }),
+    hint("Admin keys are made only on the server’s machine."),
   ];
 }
 
@@ -267,7 +351,7 @@ async function jobs() {
   const { jobs: listed } = await get(`/api/v1/jobs${wanted ? `?status=${wanted}` : ""}`);
   const filter = element(
     "select",
-    { ariaLabel: "Status" },
+    { ariaLabel: "Status", className: `w-40! ${FIELD}` },
     ...["", "queued", "running", "done", "failed", "cancelled"].map((value) =>
       element("option", { value, textContent: value || "Every status", selected: value === wanted }),
     ),
@@ -281,25 +365,22 @@ async function jobs() {
     await show();
   });
   const rows = listed.map((j) => [
-    element("code", { textContent: j.id.slice(0, 8), title: j.id }),
+    code(j.id.slice(0, 8), j.id),
     `${j.template} ${j.version}`,
-    j.status,
+    badge(j.status),
     j.attempts,
     j.created_at,
     j.failure ? [j.failure.message, ...(j.failure.problems ?? [])].join(" ") : "",
-    element(
-      "div",
-      { className: "actions" },
+    actions(
       j.status === "done" ? button("PDF", () => act(() => savePdf(j.id))) : null,
       j.status === "queued" || j.status === "running" ? button("Cancel", () => change(j.id, "cancel")) : null,
       j.status === "failed" || j.status === "cancelled" ? button("Retry", () => change(j.id, "retry")) : null,
     ),
   ]);
   return [
-    element("h2", { textContent: "Jobs" }),
-    element("div", { className: "actions" }, filter, button("Refresh", () => act(show))),
+    heading("Jobs", filter, button("Refresh", () => act(show))),
     table(["Job", "Template", "Status", "Attempts", "Made", "Why it failed", ""], rows, "No jobs."),
-    element("p", { className: "hint", textContent: "The newest 200 are listed." }),
+    hint("The newest 200 are listed."),
   ];
 }
 
@@ -308,6 +389,7 @@ async function settings() {
   const inputs = Object.entries(shown.limits).map(([name, limit]) => {
     const input = element("input", {
       type: "number",
+      className: `min-w-32 max-w-40 disabled:opacity-50 ${FIELD}`,
       ariaLabel: name,
       min: limit.least,
       max: limit.most,
@@ -317,7 +399,7 @@ async function settings() {
     return { name, limit, input };
   });
   const rows = inputs.map(({ name, limit, input }) => [
-    element("code", { textContent: name }),
+    code(name),
     input,
     limit.value === limit.after_restart ? limit.value : `${limit.value} until restart`,
     limit.source,
@@ -331,7 +413,7 @@ async function settings() {
     "form",
     {},
     table(["Limit", "Value", "In use now", "Set by", ""], rows, ""),
-    element("button", { textContent: "Save changes" }),
+    element("div", { className: "mt-4" }, element("button", { className: PRIMARY, textContent: "Save changes" })),
   );
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -344,15 +426,16 @@ async function settings() {
     else say("Nothing was changed.");
   };
   return [
-    element("h2", { textContent: "Settings" }),
+    heading(
+      "Settings",
+      button("Restart server", async () => {
+        if (await ask("Restart the server? Requests are refused until it is back.")) act(restart, "Restarted.");
+      }),
+    ),
     form,
-    button("Restart server", async () => {
-      if (await ask("Restart the server? Requests are refused until it is back.")) act(restart, "Restarted.");
-    }),
-    element("p", {
-      className: "hint",
-      textContent: `Listening on ${shown.listen}. Data in ${shown.data_dir}. PDFs of jobs in ${shown.storage === "s3" ? "S3" : "the data folder"}. Connections: ${shown.connections.join(", ") || "none"}. These are set in config.toml.`,
-    }),
+    hint(
+      `Listening on ${shown.listen}. Data in ${shown.data_dir}. PDFs of jobs in ${shown.storage === "s3" ? "S3" : "the data folder"}. Connections: ${shown.connections.join(", ") || "none"}. These are set in config.toml.`,
+    ),
   ];
 }
 
@@ -412,8 +495,8 @@ async function enter() {
   } else {
     sessionStorage.setItem(KEY, key);
   }
-  signIn.hidden = true;
-  nav.hidden = false;
+  signInPage.hidden = true;
+  side.hidden = false;
   await show();
 }
 
@@ -425,10 +508,12 @@ signIn.onsubmit = (event) => {
   input.value = "";
   act(enter);
 };
-document.getElementById("sign-out").onclick = () => {
-  signOut();
-  say("");
-};
+for (const id of ["sign-out", "sign-out-wide"]) {
+  document.getElementById(id).onclick = () => {
+    signOut();
+    say("");
+  };
+}
 window.onhashchange = () => act(show);
 
 if (app) {

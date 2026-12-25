@@ -1,0 +1,14 @@
+/*
+ * The styles of the admin page and of TypeSmith Server Manager. The classes come
+ * from the two files named below; after changing either, build the committed
+ * stylesheet again with `pnpm --filter server-styles build`.
+ */
+@import "tailwindcss" source(none);
+@source "../ui/index.html";
+@source "../ui/admin/admin.js";
+
+:root { color-scheme: light dark; }
+
+@layer base {
+  button:not(:disabled), select:not(:disabled) { cursor: pointer; }
+}

@@ -1,2 +1,5 @@
 packages:
   - app
+  - crates/server/styles
+allowBuilds:
+  "@parcel/watcher": false

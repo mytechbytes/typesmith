@@ -1,0 +1,12 @@
+{
+  "name": "server-styles",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tailwindcss -i admin.css -o ../ui/admin/admin.css --minify"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
+  }
+}

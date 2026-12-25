@@ -510,6 +510,14 @@ The server speaks plain HTTP, so from another computer put HTTPS in front of it
 or the key can be read on the way. From this computer it is
 `http://127.0.0.1:8080/admin`.
 
+The page's looks follow Tailwind Plus components, used under its licence. The
+classes are in `index.html` and `admin.js`; after changing them, build the
+committed stylesheet again, which needs Node. Building the server does not.
+
+```sh
+pnpm --filter server-styles build
+```
+
 The page is three plain files under `crates/server/ui`, built into the program. It
 loads nothing from anywhere else, and the server tells the browser to run only
 those files and to let no other page frame it.
@@ -517,9 +525,17 @@ those files and to let no other page frame it.
 ### Checked
 
 An automated test that the page is served, and not when turned off. By hand in a
-browser on macOS: signing in and out, making a version active, tagging, creating
-and revoking a key, retrying a job, saving a setting and restarting. Not tried:
-roll back, cancelling a job, fetching a PDF, other browsers, and a phone.
+browser on macOS: signing in and out, making a version active, rolling back,
+tagging, creating and revoking a key, retrying and cancelling a job, fetching a
+PDF, saving a setting and restarting. In Chrome: signing in, making a version
+active, retrying and cancelling a job and downloading a PDF. In Safari on a
+simulated iPhone: signing in, the overview, jobs and opening a PDF; wide tables
+scroll sideways. Not tried: Firefox, Edge, Android and a real phone.
+
+Those checks were made before the change to the Tailwind Plus look. Since then:
+the sign-in, overview, jobs, template, keys, settings and a question were looked
+at in the built-in browser, wide and at phone size, and the sign-in and overview
+in the built app.
 
 ## Server Manager app
 
@@ -545,7 +561,7 @@ The release workflow does not build or publish it yet.
 ### Checked
 
 Automated tests of the addresses it will ask and of a refusal and a redirect. In
-the built app on macOS, a temporary script signed in to a server and went
-through overview, a template, keys, settings, a question and sign-out. It has
-not been used by hand, saving a PDF has not been tried, and it has not been
-built on Linux or Windows.
+the built app on macOS, clicked through: opening a template, rolling back,
+retrying and cancelling a job, saving a PDF through the save dialog, and signing
+out. The test key was filled into the sign-in form by a temporary hook, not
+typed. The app has not been run on Linux or Windows.
