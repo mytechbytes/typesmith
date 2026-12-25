@@ -1,8 +1,23 @@
 # TypeSmith
 
 A Typst-based document designer and report service. The `.typ` file is the document.
-See the [delivery plan](docs/phase-plan.md) and the records for
-[Phase 0](docs/phase-0.md) and [Phase 1](docs/phase-1.md).
+See the [delivery plan](docs/phase-plan.md); each phase has its record in `docs/`.
+
+## Install
+
+Version 0.1 is TypeSmith Studio, the desktop app. The macOS build (Apple
+Silicon) is the one that has been used. Windows and Linux builds are previews
+that have not been tried.
+
+The builds are not signed by a registered developer, so the system warns the
+first time:
+
+- **macOS:** drag the app to Applications and open it once. When it is refused,
+  go to System Settings → Privacy & Security and choose Open Anyway.
+- **Windows:** in the SmartScreen notice choose More info, then Run anyway.
+- **Linux:** use the `.deb` or `.rpm` package, or make the AppImage executable.
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Build and run
 
