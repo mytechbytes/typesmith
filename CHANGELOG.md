@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not yet released)
+## 0.1.0 (2026-12-25)
 
 First release of TypeSmith Studio.
 
