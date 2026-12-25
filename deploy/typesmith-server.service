@@ -1,0 +1,38 @@
+# Install:
+#   install -m 755 typesmith-server /usr/local/bin/
+#   useradd --system --home /var/lib/typesmith --shell /usr/sbin/nologin typesmith
+#   install -D -m 644 config.toml /etc/typesmith/config.toml
+#   install -m 644 typesmith-server.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now typesmith-server
+# Passwords and S3 keys go in /etc/typesmith/environment (mode 600).
+[Unit]
+Description=TypeSmith Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=typesmith
+Group=typesmith
+ExecStart=/usr/local/bin/typesmith-server serve --config /etc/typesmith/config.toml
+EnvironmentFile=-/etc/typesmith/environment
+# /var/lib/typesmith, made for the service's user.
+StateDirectory=typesmith
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=2
+
+# A template is code, so the service is given little else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

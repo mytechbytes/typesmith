@@ -96,6 +96,15 @@ impl Pool {
         }
     }
 
+    /// How many workers there are, and how many are rendering.
+    pub fn load(&self) -> (usize, usize) {
+        let workers = self.limits.workers;
+        (
+            workers,
+            workers.saturating_sub(self.free.available_permits()),
+        )
+    }
+
     fn start(&self) -> std::io::Result<Worker> {
         let mut child = Command::new(&self.program)
             .arg("worker")

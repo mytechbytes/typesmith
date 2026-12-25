@@ -360,3 +360,76 @@ their own jobs, a broken template failing once, an unreachable database being
 tried three times, the state changes, and a server killed with jobs waiting
 finishing all of them after a restart. Not tried: a power cut, a large queue,
 and speed. Not yet run on Linux or Windows.
+
+## Part 7: storage and deployment
+
+### Where things are
+
+Everything is in the data folder: `typesmith.db`, published templates under
+`files/`, and the PDFs of finished jobs under `jobs/`. The PDFs can go to an
+S3-compatible bucket instead; templates, keys and the queue stay on disk.
+
+```toml
+[s3]
+bucket = "reports"
+region = "us-east-1"                      # default
+endpoint = "https://s3.example.com"       # for a service other than Amazon's
+prefix = "jobs"                           # default
+```
+
+The keys come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the
+machine's own role. The server writes and removes a small object when it
+starts, so wrong settings stop it there.
+
+A finished job, its PDF included, is removed after `job_hours` (24). Published
+versions are kept for good.
+
+### Backup and restore
+
+```sh
+typesmith-server backup typesmith-2026-12-25.zip
+typesmith-server restore typesmith-2026-12-25.zip
+```
+
+A backup can be taken while the server runs. It holds the database, with its
+templates, versions, keys (as hashes) and unfinished jobs, and the published
+templates. It leaves out finished jobs that made a PDF, and `config.toml`, so
+copy the settings and passwords yourself. Restoring needs a data folder with no
+database in it. Jobs that were waiting when the backup was taken run again.
+
+### Running as a service
+
+`deploy/typesmith-server.service` is a `systemd` unit, with the commands to
+install it at its head, and `deploy/config.toml` the settings to start from. Run
+the other commands as the service's user:
+
+```sh
+sudo -u typesmith typesmith-server key create --publish --config /etc/typesmith/config.toml
+```
+
+With Docker:
+
+```sh
+docker build -t typesmith-server .
+docker run -d --name typesmith -p 127.0.0.1:8080:8080 -v typesmith-data:/data typesmith-server
+docker exec typesmith typesmith-server key create --publish
+```
+
+Other settings go in a `config.toml` mounted over
+`/etc/typesmith/config.toml`, which has to keep `data_dir = "/data"` and
+`listen = "0.0.0.0:8080"`.
+
+### Logs and metrics
+
+Logs are lines on standard output; `journalctl` or `docker logs` adds the time.
+`GET /metrics` with a publish key gives, in Prometheus's text form, renders by
+status, job attempts by outcome, render times, jobs by status, and how many
+workers are busy. Counts start again when the server does.
+
+### Checked
+
+Automated tests: a backup from a running server restored and serving with the
+same keys, metrics, and job PDFs kept in a stand-in for S3 written for the test.
+**S3 has not been tried against a real server**, and the stand-in does not check
+signatures. The Docker image was built and run on arm64: publishing, a render, a
+job, a backup and a clean stop. The `systemd` unit has not been run.

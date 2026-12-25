@@ -1,0 +1,19 @@
+# TypeSmith Server settings. Everything here has a default; see docs/phase-8.md.
+data_dir = "/var/lib/typesmith"
+listen = "127.0.0.1:8080"
+
+# workers = 4
+# timeout_seconds = 30
+# job_hours = 24
+
+# [connections.billing]
+# url = "postgres://report_reader@localhost:5432/billing"
+# password_env = "BILLING_PASSWORD"
+
+# Keep job PDFs in an S3-compatible bucket. The keys are read from
+# AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+# [s3]
+# bucket = "reports"
+# region = "us-east-1"
+# endpoint = "https://s3.example.com"
+# prefix = "jobs"

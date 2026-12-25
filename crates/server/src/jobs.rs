@@ -3,11 +3,9 @@
 //!
 //! A job that is stopped part way is done again, so one may be rendered twice.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -15,6 +13,7 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use crate::http::{Server, store};
+use crate::outputs::Outputs;
 use crate::render::{Failure, Job, Kind, Rendered};
 use crate::source::{self, Params};
 use crate::store::{Store, database};
@@ -36,7 +35,7 @@ pub struct Settings {
 
 pub struct Jobs {
     /// Where finished PDFs are kept.
-    folder: PathBuf,
+    pub outputs: Outputs,
     pub settings: Settings,
     running: AtomicUsize,
     wake: Notify,
@@ -119,6 +118,23 @@ impl Store {
             )
             .map_err(database)?;
         Ok(id)
+    }
+
+    /// How many jobs there are of each status.
+    pub fn job_counts(&self) -> Result<Vec<(&'static str, u64)>, String> {
+        STATUSES
+            .iter()
+            .map(|status| {
+                self.db
+                    .query_row(
+                        "select count(*) from jobs where status = ?1",
+                        [status],
+                        |row| row.get::<_, u32>(0),
+                    )
+                    .map(|count| (*status, u64::from(count)))
+                    .map_err(database)
+            })
+            .collect()
     }
 
     /// Jobs that have not finished.
@@ -265,38 +281,26 @@ impl Store {
         rows.collect::<Result<_, _>>().map_err(database)
     }
 
-    fn remove_job(&mut self, id: &str) -> Result<(), String> {
+    /// Removes a job if it is still an old finished one.
+    fn remove_job(&mut self, id: &str, before: i64) -> Result<(), String> {
         self.db
-            .execute("delete from jobs where id = ?1", [id])
+            .execute(
+                "delete from jobs where id = ?1 and finished <= ?2",
+                params![id, before],
+            )
             .map(drop)
             .map_err(database)
     }
 }
 
-/// Writes a file so that it is there in full or not at all.
-fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let part = path.with_extension("part");
-    let mut file = std::fs::File::create(&part)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::rename(part, path)
-}
-
 impl Jobs {
-    pub fn new(folder: PathBuf, settings: Settings) -> Result<Self, String> {
-        std::fs::create_dir_all(&folder)
-            .map_err(|e| format!("Cannot make {}: {e}", folder.display()))?;
-        Ok(Self {
-            folder,
+    pub fn new(outputs: Outputs, settings: Settings) -> Self {
+        Self {
+            outputs,
             settings,
             running: AtomicUsize::new(0),
             wake: Notify::new(),
-        })
-    }
-
-    /// Where a job's PDF is. The id must be one from the database.
-    pub fn pdf(&self, id: &str) -> PathBuf {
-        self.folder.join(format!("{id}.pdf"))
+        }
     }
 
     pub fn wake(&self) {
@@ -337,28 +341,31 @@ async fn render(server: &Server, wanted: Wanted) -> Result<Rendered, Failure> {
 }
 
 /// Records what came of an attempt.
-fn finish(
+async fn finish(
     server: &Server,
     id: &str,
     attempts: u32,
     result: Result<Rendered, Failure>,
 ) -> Result<&'static str, String> {
     let jobs = &server.jobs;
-    let result = result.and_then(|rendered| {
-        keep(&jobs.pdf(id), &rendered.pdf)
-            .map(|()| rendered.warnings)
-            .map_err(|e| {
+    let result = match result {
+        Ok(rendered) => match jobs.outputs.put(id, rendered.pdf).await {
+            Ok(()) => Ok(rendered.warnings),
+            Err(error) => {
                 let mut failure = Failure::new(Kind::Internal, "The PDF could not be kept.");
-                failure.detail = Some(e.to_string());
+                failure.detail = Some(error);
                 failure.passing = true;
-                failure
-            })
-    });
-    let mut store = server.store.lock().map_err(|_| "the store is not usable")?;
+                Err(failure)
+            }
+        },
+        Err(failure) => Err(failure),
+    };
     match result {
         Ok(warnings) => {
-            if !store.end_job(id, None)? {
-                let _ = std::fs::remove_file(jobs.pdf(id));
+            // The store is let go before the PDF is removed.
+            let done = store_of(server)?.end_job(id, None)?;
+            if !done {
+                jobs.outputs.delete(id).await?;
                 return Ok("cancelled");
             }
             for warning in warnings {
@@ -371,6 +378,7 @@ fn finish(
                 println!("error job={id} {detail}");
             }
             let told = serde_json::to_string(&failure).map_err(|e| e.to_string())?;
+            let mut store = store_of(server)?;
             // Busy says nothing about the job, so it is not an attempt.
             if failure.kind == Kind::Busy {
                 store.requeue_job(id, attempts - 1, 1, &told)?;
@@ -386,15 +394,26 @@ fn finish(
     }
 }
 
+fn store_of(server: &Server) -> Result<MutexGuard<'_, Store>, String> {
+    server
+        .store
+        .lock()
+        .map_err(|_| "the store is not usable".into())
+}
+
 async fn attempt(server: Arc<Server>, claimed: Claimed) {
     let Claimed {
         id,
         attempts,
         wanted,
     } = claimed;
+    let started = Instant::now();
     let result = render(&server, wanted).await;
-    match finish(&server, &id, attempts, result) {
-        Ok(status) => println!("job id={id} attempt={attempts} status={status}"),
+    match finish(&server, &id, attempts, result).await {
+        Ok(status) => {
+            server.metrics.attempt(status, started.elapsed());
+            println!("job id={id} attempt={attempts} status={status}");
+        }
         // It stays running, and is done again after a restart.
         Err(error) => println!("error job={id} {error}"),
     }
@@ -411,15 +430,14 @@ fn claim(server: &Server) -> Option<Claimed> {
 }
 
 /// Removes finished jobs that have been kept long enough.
-fn purge(server: &Server) -> Result<(), String> {
+async fn purge(server: &Server) -> Result<(), String> {
     let keep = server.jobs.settings.keep_hours.saturating_mul(3600);
     let before = now().saturating_sub(i64::try_from(keep).unwrap_or(i64::MAX));
-    let mut store = server.store.lock().map_err(|_| "the store is not usable")?;
-    for id in store.old_jobs(before)? {
-        match std::fs::remove_file(server.jobs.pdf(&id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-            _ => store.remove_job(&id)?,
-        }
+    let old = store_of(server)?.old_jobs(before)?;
+    for id in old {
+        // The row goes first: a retry must not find its PDF taken from it.
+        store_of(server)?.remove_job(&id, before)?;
+        server.jobs.outputs.delete(&id).await?;
     }
     Ok(())
 }
@@ -429,7 +447,7 @@ pub async fn run(server: Arc<Server>) {
     let mut purged = None::<tokio::time::Instant>;
     loop {
         if purged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
-            if let Err(error) = purge(&server) {
+            if let Err(error) = purge(&server).await {
                 println!("error jobs {error}");
             }
             purged = Some(tokio::time::Instant::now());
@@ -494,7 +512,7 @@ mod tests {
             std::slice::from_ref(&second)
         );
         assert!(store.old_jobs(now() - 60).unwrap().is_empty());
-        store.remove_job(&second).unwrap();
+        store.remove_job(&second, now() + 1).unwrap();
         assert!(store.job(&second).unwrap().is_none());
     }
 }

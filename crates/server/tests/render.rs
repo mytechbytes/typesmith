@@ -1,9 +1,11 @@
 //! The built server, run as a person would run it.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use typesmith_engine::{GST_INVOICE_DATA, Renderer, gst_invoice};
@@ -69,11 +71,16 @@ impl Running {
     }
 
     fn serve(root: &Path, options: &[&str]) -> Self {
+        Self::serve_with(root, options, &[])
+    }
+
+    fn serve_with(root: &Path, options: &[&str], environment: &[(&str, &str)]) -> Self {
         let key = key(root, &["create"]);
         let mut child = Command::new(PROGRAM)
             .args(["serve", "--listen", "127.0.0.1:0", "--data-dir", "data"])
             .current_dir(root)
             .args(options)
+            .envs(environment.iter().copied())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -665,4 +672,184 @@ fn a_passing_fault_is_tried_three_times() {
         "{job}"
     );
     assert!(job.contains("\"database\""), "{job}");
+}
+
+#[test]
+fn metrics_count_renders_and_jobs_for_a_publish_key() {
+    let templates = tempfile::tempdir().unwrap();
+    simple(&templates.path().join("plain"), "Hello");
+    let server = Running::start(templates.path(), &["--workers", "2"]);
+    assert_eq!(server.post(r#"{"template":"plain"}"#).0, 200);
+    server.finished(&server.submit(r#"{"template":"plain"}"#));
+
+    assert_eq!(server.request("GET", "/metrics", &server.key, b"").0, 403);
+    let publisher = key(templates.path(), &["create", "--publish"]);
+    let (status, text) = server.request("GET", "/metrics", &publisher, b"");
+    let text = String::from_utf8(text).unwrap();
+    assert_eq!(status, 200, "{text}");
+    for line in [
+        "typesmith_renders_total{status=\"200\"} 1",
+        "typesmith_job_attempts_total{outcome=\"done\"} 1",
+        "typesmith_render_seconds_count 2",
+        "typesmith_jobs{status=\"done\"} 1",
+        "typesmith_workers 2",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+    }
+}
+
+type Objects = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+/// Enough of S3 to keep, give and remove objects. It does not check who asks.
+fn stand_in_bucket() -> (String, Objects) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let objects = Arc::new(Mutex::new(HashMap::new()));
+    let kept = objects.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let objects = kept.clone();
+            std::thread::spawn(move || answer(stream.unwrap(), &objects));
+        }
+    });
+    (address, objects)
+}
+
+fn answer(stream: TcpStream, objects: &Mutex<HashMap<String, Vec<u8>>>) {
+    let mut input = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut words = line.split(' ');
+        let method = words.next().unwrap().to_owned();
+        let path = words.next().unwrap().to_owned();
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            input.read_line(&mut header).unwrap();
+            if header.trim().is_empty() {
+                break;
+            }
+            let (name, value) = header.split_once(':').unwrap();
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        input.read_exact(&mut body).unwrap();
+        let mut objects = objects.lock().unwrap();
+        let (status, sent) = match method.as_str() {
+            "PUT" => {
+                objects.insert(path, body);
+                ("200 OK", Vec::new())
+            }
+            "GET" => match objects.get(&path) {
+                Some(found) => ("200 OK", found.clone()),
+                None => ("404 Not Found", Vec::new()),
+            },
+            // Removing several at once, which is how one is removed too.
+            "POST" if path.ends_with("?delete") => {
+                let asked = String::from_utf8(body).unwrap();
+                let bucket = path.trim_end_matches("?delete");
+                let mut removed = String::new();
+                for part in asked.split("<Key>").skip(1) {
+                    let key = part.split("</Key>").next().unwrap();
+                    objects.remove(&format!("{bucket}/{key}"));
+                    removed.push_str(&format!("<Deleted><Key>{key}</Key></Deleted>"));
+                }
+                let result = format!("<DeleteResult>{removed}</DeleteResult>");
+                ("200 OK", result.into_bytes())
+            }
+            _ => {
+                objects.remove(&path);
+                ("204 No Content", Vec::new())
+            }
+        };
+        let head = format!(
+            "HTTP/1.1 {status}\r\nETag: \"x\"\r\nLast-Modified: Mon, 01 Jan 2024 00:00:00 GMT\r\n\
+             Content-Length: {}\r\n\r\n",
+            sent.len()
+        );
+        let output = input.get_mut();
+        output.write_all(head.as_bytes()).unwrap();
+        output.write_all(&sent).unwrap();
+    }
+}
+
+/// Against the stand-in above, or a server with a bucket called `typesmith` at
+/// `TYPESMITH_TEST_S3`, with its keys in the usual `AWS_` variables.
+#[test]
+fn job_pdfs_can_be_kept_in_a_bucket() {
+    let real = std::env::var("TYPESMITH_TEST_S3").ok();
+    let (endpoint, objects) = match &real {
+        Some(endpoint) => (endpoint.clone(), None),
+        None => {
+            let (endpoint, objects) = stand_in_bucket();
+            (endpoint, Some(objects))
+        }
+    };
+    let templates = tempfile::tempdir().unwrap();
+    simple(&templates.path().join("plain"), "Hello");
+    template(templates.path(), &["publish", "plain", "--version", "1"]);
+    std::fs::write(
+        templates.path().join("config.toml"),
+        format!("[s3]\nbucket = \"typesmith\"\nendpoint = \"{endpoint}\""),
+    )
+    .unwrap();
+    // Keys for the stand-in, which takes any.
+    let keys: &[(&str, &str)] = match real {
+        Some(_) => &[],
+        None => &[
+            ("AWS_ACCESS_KEY_ID", "test"),
+            ("AWS_SECRET_ACCESS_KEY", "test"),
+        ],
+    };
+    let server = Running::serve_with(templates.path(), &["--workers", "1"], keys);
+    let id = server.submit(r#"{"template":"plain"}"#);
+    assert_eq!(field(&server.finished(&id), "status"), "done");
+    let path = format!("/api/v1/jobs/{id}/pdf");
+    let (status, pdf) = server.request("GET", &path, &server.key, b"");
+    assert_eq!(status, 200);
+    assert!(pdf.starts_with(b"%PDF"));
+    if let Some(objects) = objects {
+        let objects = objects.lock().unwrap();
+        let name = format!("/typesmith/jobs/{id}.pdf");
+        // The probe made at the start is gone.
+        assert_eq!(objects.keys().collect::<Vec<_>>(), [&name]);
+        assert_eq!(objects[&name], pdf);
+    }
+    let local = templates.path().join("data/jobs");
+    assert!(!local.exists(), "the PDF was kept on disk");
+}
+
+#[test]
+fn a_backup_taken_from_a_running_server_serves_again() {
+    let templates = tempfile::tempdir().unwrap();
+    simple(&templates.path().join("plain"), "Hello");
+    let server = Running::start(templates.path(), &["--workers", "1"]);
+    let command = |words: &[&str]| {
+        Command::new(PROGRAM)
+            .args(words)
+            .current_dir(templates.path())
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(command(&["backup", "all.zip", "--data-dir", "data"]));
+    let restored = tempfile::tempdir().unwrap();
+    let data = restored.path().join("data");
+    let zip = templates.path().join("all.zip");
+    assert!(command(&[
+        "restore",
+        zip.to_str().unwrap(),
+        "--data-dir",
+        data.to_str().unwrap(),
+    ]));
+    let mut again = Running::serve(restored.path(), &[]);
+    // The keys came back with the rest.
+    again.key = server.key.clone();
+    assert_eq!(again.post(r#"{"template":"plain"}"#).0, 200);
 }

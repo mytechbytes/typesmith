@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::jobs;
+use crate::outputs::S3;
 
 /// The file read when `--config` names none.
 const DEFAULT_FILE: &str = "config.toml";
@@ -28,6 +29,7 @@ struct File {
     job_retry_seconds: Option<usize>,
     job_hours: Option<usize>,
     max_queued_jobs: Option<usize>,
+    s3: Option<S3>,
     #[serde(default)]
     connections: BTreeMap<String, Connection>,
 }
@@ -88,6 +90,8 @@ pub struct Config {
     /// The most a published template may hold, packed or not.
     pub max_template_bytes: usize,
     pub jobs: jobs::Settings,
+    /// Where job PDFs go, if not the data folder.
+    pub s3: Option<S3>,
     pub connections: BTreeMap<String, Connection>,
 }
 
@@ -157,6 +161,7 @@ impl Config {
             listen,
             workers,
             jobs,
+            s3: file.s3,
             timeout_seconds: number("--timeout-seconds", file.timeout_seconds, 30)?,
             max_request_bytes: number("--max-request-bytes", file.max_request_bytes, 5_000_000)?,
             max_pdf_bytes: number("--max-pdf-bytes", file.max_pdf_bytes, 50_000_000)?,

@@ -20,6 +20,7 @@ use crate::database::Database;
 use crate::example::example;
 use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
 use crate::keys::Scope;
+use crate::metrics::Metrics;
 use crate::pool::Pool;
 use crate::publish::unpack;
 use crate::render::{Failure, Job, Kind, Rendered};
@@ -35,6 +36,7 @@ pub struct Server {
     pub uploads: PathBuf,
     pub max_template_bytes: usize,
     pub jobs: Jobs,
+    pub metrics: Metrics,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +56,7 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize) -> Router {
     let version = "/api/v1/templates/{name}/versions/{version}";
     Router::new()
         .route("/api/v1/render", post(render).layer(small))
+        .route("/metrics", get(metrics))
         .route("/api/v1/jobs", post(submit).layer(small).get(list_jobs))
         .route("/api/v1/jobs/{id}", get(show_job))
         .route("/api/v1/jobs/{id}/pdf", get(job_pdf))
@@ -180,8 +183,20 @@ async fn render(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let started = Instant::now();
+    let response = rendered(&server, headers, body).await;
+    let status = response.status().as_u16();
+    server.metrics.render(status, started.elapsed());
+    response
+}
+
+async fn rendered(
+    server: &Server,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let started = Instant::now();
     // Nothing is said about templates to someone without a key.
-    let key = match key_of(&server, &headers) {
+    let key = match key_of(server, &headers) {
         Ok((key, _)) => key,
         Err(failure) => {
             println!("render status={}", status(failure.kind).as_u16());
@@ -194,7 +209,7 @@ async fn render(
         folder,
         data,
         params,
-    } = match job(&server, body) {
+    } = match job(server, body) {
         Ok(found) => found,
         Err(failure) => return refused(failure),
     };
@@ -506,22 +521,41 @@ async fn job_pdf(
     Parts(id): Parts<String>,
     headers: HeaderMap,
 ) -> Response {
-    let read = visible(&server, &headers, &id).and_then(|job| {
+    let read = async {
+        let job = visible(&server, &headers, &id)?;
         if job.status != "done" {
             let message = format!("The job is {}, so it has no PDF.", job.status);
             return Err(Failure::new(Kind::Conflict, message));
         }
-        let pdf = std::fs::read(server.jobs.pdf(&job.id))
-            .map_err(|e| internal(format!("The PDF cannot be read: {e}")))?;
+        let pdf = server.jobs.outputs.get(&job.id).await.map_err(|e| {
+            let mut failure = internal("The PDF cannot be read.".into());
+            failure.detail = Some(e);
+            failure
+        })?;
         Ok((job.version, pdf))
-    });
-    match read {
+    };
+    match read.await {
         Ok((version, pdf)) => {
             let headers = [
                 (header::CONTENT_TYPE.as_str(), "application/pdf".to_owned()),
                 ("x-template-version", version),
             ];
             (headers, pdf).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
+    }
+}
+
+async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let text = publisher(&server, &headers).and_then(|_| {
+        let jobs = store(&server)?.job_counts().map_err(internal)?;
+        let (workers, busy) = server.pool.load();
+        Ok(server.metrics.text(&jobs, workers, busy))
+    });
+    match text {
+        Ok(text) => {
+            let kind = [(header::CONTENT_TYPE, "text/plain; version=0.0.4")];
+            (kind, text).into_response()
         }
         Err(failure) => answered(Err(failure)),
     }

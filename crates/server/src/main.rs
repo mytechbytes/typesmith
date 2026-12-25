@@ -1,11 +1,14 @@
 //! TypeSmith Server: renders report templates on a machine without a screen.
 
+mod backup;
 mod config;
 mod database;
 mod example;
 mod http;
 mod jobs;
 mod keys;
+mod metrics;
+mod outputs;
 mod pool;
 mod publish;
 mod render;
@@ -23,6 +26,8 @@ use crate::config::Config;
 use crate::database::Database;
 use crate::jobs::Jobs;
 use crate::keys::Scope;
+use crate::metrics::Metrics;
+use crate::outputs::Outputs;
 use crate::pool::{Limits, Pool};
 use crate::render::{Failure, Job};
 use crate::store::Store;
@@ -42,6 +47,8 @@ Usage:
   typesmith-server job list [--status <status>]
   typesmith-server job retry <id>
   typesmith-server job cancel <id>
+  typesmith-server backup <file.zip>
+  typesmith-server restore <file.zip>
   typesmith-server render <template folder> [--data <file.json> | --params <file.json>] -o <file.pdf>
 
 Settings come from config.toml here, or the file --config names. An option
@@ -135,7 +142,13 @@ async fn serve(words: &[String]) -> Result<(), String> {
     let no_keys = store.keys()?.iter().all(|k| k.revoked_at.is_some());
     let database = database(&config)?;
     let pool = pool(&config, config.workers)?;
-    let jobs = Jobs::new(config.data_dir.join("jobs"), config.jobs)?;
+    let outputs = match &config.s3 {
+        Some(s3) => Outputs::bucket(s3).await?,
+        None => Outputs::folder(config.data_dir.join("jobs"))?,
+    };
+    let jobs = Jobs::new(outputs, config.jobs);
+    // Left by a server that stopped while a template was being sent to it.
+    let _ = std::fs::remove_dir_all(config.data_dir.join("uploads"));
     let server = Arc::new(http::Server {
         store: Mutex::new(store),
         database,
@@ -143,6 +156,7 @@ async fn serve(words: &[String]) -> Result<(), String> {
         max_template_bytes: config.max_template_bytes,
         pool,
         jobs,
+        metrics: Metrics::default(),
     });
     let router = http::router(server.clone(), config.max_request_bytes);
 
@@ -171,7 +185,10 @@ async fn serve(words: &[String]) -> Result<(), String> {
     }
     tokio::spawn(jobs::run(server));
     axum::serve(listener, router)
-        .with_graceful_shutdown(stopped())
+        .with_graceful_shutdown(async {
+            stopped().await;
+            println!("stopping");
+        })
         .await
         .map_err(|e| e.to_string())
 }
@@ -335,6 +352,22 @@ fn job(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn copy(action: &str, words: &[String]) -> Result<(), String> {
+    let arguments = Arguments::read(words, &["--config", "--data-dir"], &[])?;
+    let [file] = arguments.plain.as_slice() else {
+        return Err("Give one backup file.".into());
+    };
+    let (data, file) = (arguments.config()?.data_dir, Path::new(file));
+    if action == "backup" {
+        backup::backup(&data, file)?;
+        println!("Backed up {} to {}.", data.display(), file.display());
+    } else {
+        backup::restore(&data, file)?;
+        println!("Restored {} into {}.", file.display(), data.display());
+    }
+    Ok(())
+}
+
 /// What went wrong, with each problem on a line of its own.
 fn explained(failure: Failure) -> String {
     let mut text = failure.message;
@@ -401,6 +434,7 @@ fn run() -> Result<(), String> {
         "template" => template(rest),
         "key" => key(rest),
         "job" => job(rest),
+        "backup" | "restore" => copy(command, rest),
         "serve" | "render" => {
             let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
             match command {
