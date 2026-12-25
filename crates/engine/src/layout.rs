@@ -5,6 +5,7 @@ use crate::inline::{self, Inline};
 use crate::packages::Packages;
 use crate::picture::{self, Picture};
 use crate::table;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -142,6 +143,14 @@ pub struct FontFamily {
     pub bundled: bool,
 }
 
+/// Typst's own fonts and TypeSmith's.
+fn carried() -> FontStore {
+    let mut fonts = FontStore::new();
+    fonts.extend(typst_kit::fonts::embedded());
+    fonts.extend(bundled());
+    fonts
+}
+
 /// The fonts that ship with TypeSmith, besides those built into Typst.
 fn bundled() -> impl Iterator<Item = (Font, FontInfo)> {
     macro_rules! font {
@@ -177,14 +186,28 @@ pub struct Renderer {
     root: Option<PathBuf>,
     packages: Packages,
     time: Time,
+    /// Files given in memory, read in place of those in the root folder.
+    files: HashMap<String, Bytes>,
 }
 
 impl Renderer {
     pub fn new() -> Self {
-        let mut fonts = FontStore::new();
-        fonts.extend(typst_kit::fonts::embedded());
-        fonts.extend(bundled());
+        let mut fonts = carried();
         fonts.extend(typst_kit::fonts::system());
+        Self::with_fonts(fonts)
+    }
+
+    /// A renderer that ignores the fonts of this computer, so that output is
+    /// the same on every one. `folder` adds fonts of its own.
+    pub fn without_system_fonts(folder: Option<&Path>) -> Self {
+        let mut fonts = carried();
+        if let Some(folder) = folder {
+            fonts.extend(typst_kit::fonts::scan(folder));
+        }
+        Self::with_fonts(fonts)
+    }
+
+    fn with_fonts(fonts: FontStore) -> Self {
         let path = VirtualPath::new("main.typ").expect("static path is valid");
         let id = RootedPath::new(VirtualRoot::Project, path).intern();
         Self {
@@ -194,6 +217,7 @@ impl Renderer {
             root: None,
             packages: Packages::default(),
             time: Time::system(),
+            files: HashMap::new(),
         }
     }
 
@@ -219,6 +243,26 @@ impl Renderer {
 
     pub fn set_root(&mut self, root: Option<PathBuf>) {
         self.root = root;
+    }
+
+    /// Gives the contents of a file, such as the data, without writing it.
+    /// `false` if the path does not stay inside the root folder.
+    pub fn set_file(&mut self, path: &str, bytes: Vec<u8>) -> bool {
+        let Ok(path) = VirtualPath::new(path) else {
+            return false;
+        };
+        let name = path.get_without_slash().to_owned();
+        self.files.insert(name, Bytes::new(bytes));
+        true
+    }
+
+    pub fn clear_files(&mut self) {
+        self.files.clear();
+    }
+
+    /// Frees cached work that recent documents did not use.
+    pub fn forget() {
+        comemo::evict(10);
     }
 
     /// Lays out `text`. The pages are `None` when it has errors.
@@ -340,6 +384,21 @@ impl Renderer {
         };
         typst_pdf::pdf(&document, &Default::default())
             .map_err(|errors| errors.iter().map(|e| self.diagnostic(e)).collect())
+    }
+
+    /// `pdf`, keeping what the compiler warned about.
+    pub fn pdf_with_warnings(
+        &mut self,
+        text: &str,
+    ) -> Result<(Vec<u8>, Vec<Diagnostic>), Vec<Diagnostic>> {
+        let (document, diagnostics) = self.compile(text);
+        let Some(document) = document else {
+            return Err(diagnostics);
+        };
+        match typst_pdf::pdf(&document, &Default::default()) {
+            Ok(bytes) => Ok((bytes, diagnostics)),
+            Err(errors) => Err(errors.iter().map(|e| self.diagnostic(e)).collect()),
+        }
     }
 
     pub(crate) fn compile(&mut self, text: &str) -> (Option<PagedDocument>, Vec<Diagnostic>) {
@@ -879,6 +938,9 @@ impl World for Renderer {
         let root = self.root.as_ref().ok_or(FileError::AccessDenied)?;
         // The drawing package is carried by the engine, for a folder not there.
         let wanted = path.vpath().get_without_slash();
+        if let Some(bytes) = self.files.get(wanted) {
+            return Ok(bytes.clone());
+        }
         if let Some(name) = wanted.strip_prefix(CODE_FOLDER)
             && !root.join(CODE_FOLDER).exists()
             && let Some((_, bytes)) = code_files()

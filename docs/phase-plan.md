@@ -48,7 +48,7 @@ Each phase ends with a demonstration in the real application. Size is relative e
 | 5 | Data and reporting | JSON, schema, parameters, expressions, repeating regions, bands, grouping, totals, conditional formatting, INR and date formats, QR and barcodes (§7.2, §8.4 except charts and subreports, §11.7, §15 MVP) | A GST invoice with Indian digit grouping reconciles against independently calculated totals | L |
 | 6 | Packages and templates | Universe imports, caching, offline reuse, starters, parameter discovery, custom code, advanced Typst elements (§8.6, §14) | `invoice-pro` and `basic-report` work offline after the first download and can be edited | M |
 | 7 | References, review and output | Contents, footnotes, citations, comments, tracked changes, proofing, reading views, export formats, print (§5.5–5.7, §5.9, §16 except password, signature and batch) | A reviewed report exports with no review data in the PDF | L |
-| 8 | Server MVP | Publish from Studio, immutable versions, API keys, sync render, durable jobs, SQLite WAL, local and S3 storage, Docker (§17.1–17.4) | Publish, roll back and render from a clean install. The server PDF matches Studio. No accepted job is lost on restart | L |
+| 8 | Server MVP | Console server for Linux: publish from Studio, immutable versions, API keys, sync render, SQL reports, durable jobs, SQLite WAL, local and S3 storage, optional Docker (§17.1–17.4) | Publish, roll back and render from a clean install. The server PDF matches Studio. No accepted job is lost on restart | L |
 
 Deferred from Phase 6 (§14): choosing a package's version from the app, and
 previewing a template before creating a document from it.
@@ -57,7 +57,7 @@ previewing a template before creating a document from it.
 
 | # | Phase | Main deliverables | Done when | Size |
 | --- | --- | --- | --- | --- |
-| 9 | Data sources and reuse | PostgreSQL, MySQL, CSV, authenticated REST, shared blocks, subreports, charts | A parameterised database report renders in Studio and Server | M |
+| 9 | Data sources and reuse | More databases, CSV, authenticated REST, shared blocks, subreports, charts | A parameterised database report renders in Studio and Server | M |
 | 10 | Scheduling and batch | Time-zone schedules, email, webhooks, batch ZIP and merged PDF, PDF passwords and signing | A 10,000-record batch completes with per-record errors. A missed schedule recovers | M |
 | 11 | Administration | Login, organisations, tenants, roles, quotas, audit log, portal | Cross-tenant access is refused. An MVP install upgrades cleanly | L |
 | 12 | Advanced and future | Live collaboration, extensions, editable DOCX, web designer, AI-assisted design, hosted service | Scoped separately | XL |
@@ -71,6 +71,9 @@ borders, line numbering and ruler dragging are deferred and not yet assigned to 
 Phase 4 is delivered in [parts](phase-4.md).
 
 Phase 5 is delivered in [parts](phase-5.md).
+
+Phase 8 is delivered in [parts](phase-8.md). SQL reports from the server's database moved into it from
+Phase 9.
 
 Release v0.1 (Studio only) can follow Phase 5, the MVP release follows Phase 8, and version 1 follows Phase 11.
 
