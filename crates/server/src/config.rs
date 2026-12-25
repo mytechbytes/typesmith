@@ -93,6 +93,79 @@ pub struct Config {
     /// Where job PDFs go, if not the data folder.
     pub s3: Option<S3>,
     pub connections: BTreeMap<String, Connection>,
+    filed: Vec<&'static str>,
+    overrides: BTreeMap<String, u64>,
+}
+
+/// The limits an admin may change over HTTP, with the least and most of each.
+pub const EDITABLE: [(&str, u64, u64); 11] = [
+    ("workers", 1, 512),
+    ("timeout_seconds", 1, 3600),
+    ("max_request_bytes", 1_000, 2_000_000_000),
+    ("max_pdf_bytes", 1_000, 2_000_000_000),
+    ("max_template_bytes", 1_000, 2_000_000_000),
+    ("max_rows", 1, 10_000_000),
+    ("job_workers", 1, 512),
+    ("job_attempts", 1, 100),
+    ("job_retry_seconds", 1, 3600),
+    ("job_hours", 1, 87_600),
+    ("max_queued_jobs", 1, 10_000_000),
+];
+
+/// Where an admin's changes are kept, in the data folder. The settings file is
+/// left as it was written, and a service often cannot write to it anyway.
+const OVERRIDES: &str = "settings.toml";
+
+/// The option that sets the same thing as a setting.
+pub fn option_of(name: &str) -> String {
+    format!("--{}", name.replace('_', "-"))
+}
+
+fn overrides(data_dir: &Path) -> Result<BTreeMap<String, u64>, String> {
+    let path = data_dir.join(OVERRIDES);
+    let found: BTreeMap<String, u64> = match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+    };
+    for (name, value) in &found {
+        allowed(name, *value).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(found)
+}
+
+fn allowed(name: &str, value: u64) -> Result<(), String> {
+    let (_, least, most) = EDITABLE
+        .iter()
+        .find(|(known, _, _)| *known == name)
+        .ok_or(format!("{name} cannot be changed here."))?;
+    match (*least..=*most).contains(&value) {
+        true => Ok(()),
+        false => Err(format!("{name} is from {least} to {most}.")),
+    }
+}
+
+/// Keeps an admin's changes. All are kept, or none. `None` removes one.
+pub fn set_overrides(data_dir: &Path, changes: &[(String, Option<u64>)]) -> Result<(), String> {
+    let mut kept = overrides(data_dir)?;
+    for (name, value) in changes {
+        match value {
+            Some(value) => {
+                allowed(name, *value)?;
+                kept.insert(name.clone(), *value);
+            }
+            None if EDITABLE.iter().any(|(known, _, _)| known == name) => {
+                kept.remove(name);
+            }
+            None => return Err(format!("{name} cannot be changed here.")),
+        }
+    }
+    let text = toml::to_string(&kept).map_err(|e| e.to_string())?;
+    let path = data_dir.join(OVERRIDES);
+    let part = data_dir.join("settings.toml.part");
+    std::fs::write(&part, text)
+        .and_then(|()| std::fs::rename(&part, &path))
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
 /// The options that set the same things as the file.
@@ -119,10 +192,10 @@ impl Config {
             Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
         };
 
-        let number = |name: &str, filed: Option<usize>, default: usize| {
+        let number = |name: &str, filed: Option<usize>, default: usize, changed: Option<u64>| {
             let value = match option(name) {
                 Some(text) => text.parse().ok(),
-                None => Some(filed.unwrap_or(default)),
+                None => Some(changed.map_or(filed.unwrap_or(default), |n| n as usize)),
             };
             value
                 .filter(|n| *n > 0)
@@ -144,17 +217,56 @@ impl Config {
                 .listen
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8080))),
         };
+        let overrides = overrides(&data_dir)?;
+        let changed = |name: &str| overrides.get(name).copied();
+        // Which of the settings the file itself gives.
+        let filed = [
+            ("workers", file.workers),
+            ("timeout_seconds", file.timeout_seconds),
+            ("max_request_bytes", file.max_request_bytes),
+            ("max_pdf_bytes", file.max_pdf_bytes),
+            ("max_template_bytes", file.max_template_bytes),
+            ("max_rows", file.max_rows),
+            ("job_workers", file.job_workers),
+            ("job_attempts", file.job_attempts),
+            ("job_retry_seconds", file.job_retry_seconds),
+            ("job_hours", file.job_hours),
+            ("max_queued_jobs", file.max_queued_jobs),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|_| name))
+        .collect();
         let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let workers = number("--workers", file.workers, processors)?;
+        let workers = number("--workers", file.workers, processors, changed("workers"))?;
         // Half, so that renders being waited for are not held up by the queue.
-        let job_workers = number("job_workers", file.job_workers, (workers / 2).max(1))?;
-        let attempts = number("job_attempts", file.job_attempts, 3)?;
+        let job_workers = number(
+            "job_workers",
+            file.job_workers,
+            (workers / 2).max(1),
+            changed("job_workers"),
+        )?;
+        let attempts = number(
+            "job_attempts",
+            file.job_attempts,
+            3,
+            changed("job_attempts"),
+        )?;
         let jobs = jobs::Settings {
             workers: job_workers,
             attempts: u32::try_from(attempts).map_err(|_| "job_attempts is too large.")?,
-            retry_seconds: number("job_retry_seconds", file.job_retry_seconds, 30)? as u64,
-            keep_hours: number("job_hours", file.job_hours, 24)? as u64,
-            max_queued: number("max_queued_jobs", file.max_queued_jobs, 10_000)? as u64,
+            retry_seconds: number(
+                "job_retry_seconds",
+                file.job_retry_seconds,
+                30,
+                changed("job_retry_seconds"),
+            )? as u64,
+            keep_hours: number("job_hours", file.job_hours, 24, changed("job_hours"))? as u64,
+            max_queued: number(
+                "max_queued_jobs",
+                file.max_queued_jobs,
+                10_000,
+                changed("max_queued_jobs"),
+            )? as u64,
         };
         Ok(Self {
             data_dir,
@@ -162,13 +274,66 @@ impl Config {
             workers,
             jobs,
             s3: file.s3,
-            timeout_seconds: number("--timeout-seconds", file.timeout_seconds, 30)?,
-            max_request_bytes: number("--max-request-bytes", file.max_request_bytes, 5_000_000)?,
-            max_pdf_bytes: number("--max-pdf-bytes", file.max_pdf_bytes, 50_000_000)?,
-            max_rows: number("max_rows", file.max_rows, 10_000)?,
-            max_template_bytes: number("max_template_bytes", file.max_template_bytes, 50_000_000)?,
+            timeout_seconds: number(
+                "--timeout-seconds",
+                file.timeout_seconds,
+                30,
+                changed("timeout_seconds"),
+            )?,
+            max_request_bytes: number(
+                "--max-request-bytes",
+                file.max_request_bytes,
+                5_000_000,
+                changed("max_request_bytes"),
+            )?,
+            max_pdf_bytes: number(
+                "--max-pdf-bytes",
+                file.max_pdf_bytes,
+                50_000_000,
+                changed("max_pdf_bytes"),
+            )?,
+            max_rows: number("max_rows", file.max_rows, 10_000, changed("max_rows"))?,
+            max_template_bytes: number(
+                "max_template_bytes",
+                file.max_template_bytes,
+                50_000_000,
+                changed("max_template_bytes"),
+            )?,
             connections: file.connections,
+            filed,
+            overrides,
         })
+    }
+
+    /// The limits in force, by name.
+    pub fn limits(&self) -> BTreeMap<&'static str, u64> {
+        let jobs = &self.jobs;
+        BTreeMap::from([
+            ("workers", self.workers as u64),
+            ("timeout_seconds", self.timeout_seconds as u64),
+            ("max_request_bytes", self.max_request_bytes as u64),
+            ("max_pdf_bytes", self.max_pdf_bytes as u64),
+            ("max_template_bytes", self.max_template_bytes as u64),
+            ("max_rows", self.max_rows as u64),
+            ("job_workers", jobs.workers as u64),
+            ("job_attempts", u64::from(jobs.attempts)),
+            ("job_retry_seconds", jobs.retry_seconds),
+            ("job_hours", jobs.keep_hours),
+            ("max_queued_jobs", jobs.max_queued),
+        ])
+    }
+
+    /// Where a limit's value comes from.
+    pub fn source<'a>(&self, name: &str, option: impl Fn(&str) -> Option<&'a str>) -> &'static str {
+        if option(&option_of(name)).is_some() {
+            "option"
+        } else if self.overrides.contains_key(name) {
+            "admin"
+        } else if self.filed.contains(&name) {
+            "file"
+        } else {
+            "default"
+        }
     }
 }
 

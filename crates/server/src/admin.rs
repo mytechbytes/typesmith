@@ -1,0 +1,360 @@
+//! What an admin key may do over HTTP, under `/api/v1/admin`: templates, keys,
+//! the limits in the settings, and a restart.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, Path as Parts, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::config::{self, Config, EDITABLE};
+use crate::http::{Server, answered, key_of, parsed, rejected, store};
+use crate::keys::Scope;
+use crate::render::{Failure, Kind};
+use crate::store::is_name;
+
+/// Enough for any request here, whatever the other limits are set to.
+const MAX_BODY: usize = 64 * 1024;
+
+pub fn routes() -> Router<Arc<Server>> {
+    let template = "/api/v1/admin/templates/{name}";
+    Router::new()
+        .route("/api/v1/admin/status", get(status))
+        .route("/api/v1/admin/templates", get(templates))
+        .route(template, get(history))
+        .route(&format!("{template}/activate"), post(activate))
+        .route(&format!("{template}/rollback"), post(rollback))
+        .route(&format!("{template}/tags"), post(tag))
+        .route("/api/v1/admin/keys", get(keys).post(create_key))
+        .route("/api/v1/admin/keys/{id}", delete(revoke_key))
+        .route(
+            "/api/v1/admin/settings",
+            get(settings).patch(change_settings),
+        )
+        .route("/api/v1/admin/restart", post(restart))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+}
+
+fn internal(error: String) -> Failure {
+    Failure::new(Kind::Internal, error)
+}
+
+fn refused(error: String) -> Failure {
+    Failure::new(Kind::BadRequest, error)
+}
+
+/// The id of the admin key a request carries.
+fn admin(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
+    match key_of(server, headers)? {
+        (id, Scope::Admin) => Ok(id),
+        _ => Err(Failure::new(Kind::Forbidden, "This needs an admin key.")),
+    }
+}
+
+fn body_of<T: serde::de::DeserializeOwned>(
+    body: Result<Bytes, BytesRejection>,
+) -> Result<T, Failure> {
+    let body = body.map_err(rejected)?;
+    // Nothing sent is the same as nothing asked for.
+    parsed(if body.is_empty() { b"{}" } else { &body })
+}
+
+fn told<T: serde::Serialize>(value: &T) -> Result<Value, Failure> {
+    serde_json::to_value(value).map_err(|e| internal(e.to_string()))
+}
+
+/// The settings as they would be after a restart.
+fn next(server: &Server) -> Result<Config, Failure> {
+    Config::load(|name| server.option(name)).map_err(internal)
+}
+
+async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(admin(&server, &headers).and_then(|_| {
+        let jobs: Map<String, Value> = store(&server)?
+            .job_counts()
+            .map_err(internal)?
+            .into_iter()
+            .map(|(status, count)| (status.to_owned(), count.into()))
+            .collect();
+        let (workers, busy) = server.pool.load();
+        Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptime_seconds": server.started.elapsed().as_secs(),
+            "workers": workers,
+            "workers_busy": busy,
+            "jobs": jobs,
+            "restart_needed": next(&server)?.limits() != server.limits,
+        }))
+    }))
+}
+
+async fn templates(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(admin(&server, &headers).and_then(|_| {
+        let listed = store(&server)?.list().map_err(internal)?;
+        Ok(json!({ "templates": told(&listed)? }))
+    }))
+}
+
+fn versions(server: &Server, name: &str) -> Result<Value, Failure> {
+    let missing = || Failure::new(Kind::UnknownTemplate, "There is no template of that name.");
+    if !is_name(name) {
+        return Err(missing());
+    }
+    let history = store(server)?.history(name).map_err(|_| missing())?;
+    Ok(json!({ "name": name, "versions": told(&history)? }))
+}
+
+async fn history(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|_| versions(&server, &name)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Version {
+    version: String,
+}
+
+async fn activate(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let Version { version } = body_of(body)?;
+        store(&server)?.activate(&name, &version).map_err(refused)?;
+        println!("admin key={key} activate template={name} version={version}");
+        versions(&server, &name)
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Back {
+    /// The one before if not given.
+    version: Option<String>,
+}
+
+async fn rollback(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let Back { version } = body_of(body)?;
+        let now = store(&server)?
+            .rollback(&name, version.as_deref())
+            .map_err(refused)?;
+        println!("admin key={key} rollback template={name} version={now}");
+        versions(&server, &name)
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tag {
+    version: String,
+    tag: String,
+}
+
+async fn tag(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let Tag { version, tag } = body_of(body)?;
+        store(&server)?
+            .tag(&name, &version, &tag)
+            .map_err(refused)?;
+        println!("admin key={key} tag template={name} version={version} tag={tag}");
+        versions(&server, &name)
+    }))
+}
+
+async fn keys(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(admin(&server, &headers).and_then(|_| {
+        let keys: Vec<Value> = store(&server)?
+            .keys()
+            .map_err(internal)?
+            .into_iter()
+            .map(|k| {
+                json!({
+                    "id": k.id,
+                    "scope": k.scope.name(),
+                    "name": k.name,
+                    "created_at": k.created_at,
+                    "revoked_at": k.revoked_at,
+                })
+            })
+            .collect();
+        Ok(json!({ "keys": keys }))
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewKey {
+    scope: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// Makes a render or publish key. An admin key is made only on the server's
+/// machine, so that one that leaks cannot leave others behind.
+async fn create_key(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let made = admin(&server, &headers).and_then(|by| {
+        let NewKey { scope, name } = body_of(body)?;
+        let allowed = match scope.as_str() {
+            "render" => Scope::Render,
+            "publish" => Scope::Publish,
+            _ => {
+                let message = "The scope is render or publish.";
+                return Err(Failure::new(Kind::BadRequest, message));
+            }
+        };
+        let key = store(&server)?
+            .create_key(allowed, &name)
+            .map_err(internal)?;
+        let id = key.split('_').nth(1).unwrap_or_default();
+        println!("admin key={by} created key={id} scope={scope}");
+        Ok(json!({ "id": id, "key": key, "scope": scope }))
+    });
+    match made {
+        // The only time the key is said. Nothing may keep a copy of the answer.
+        Ok(value) => {
+            let headers = [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ];
+            (StatusCode::CREATED, headers, value.to_string()).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
+    }
+}
+
+async fn revoke_key(
+    State(server): State<Arc<Server>>,
+    Parts(id): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|by| {
+        // Revoking the key in use could leave no way back in from here.
+        if id == by {
+            let message = "A key cannot revoke itself. Use another, or the server's machine.";
+            return Err(Failure::new(Kind::Conflict, message));
+        }
+        store(&server)?.revoke_key(&id).map_err(refused)?;
+        println!("admin key={by} revoked key={id}");
+        Ok(json!({ "revoked": id }))
+    }))
+}
+
+/// The limits in force, where each comes from, and what a restart would give.
+fn shown(server: &Server) -> Result<Value, Failure> {
+    let next = next(server)?;
+    let after = next.limits();
+    let limits: Map<String, Value> = EDITABLE
+        .iter()
+        .map(|(name, least, most)| {
+            let entry = json!({
+                "value": server.limits.get(name),
+                "after_restart": after.get(name),
+                "source": next.source(name, |o| server.option(o)),
+                "least": least,
+                "most": most,
+            });
+            ((*name).to_owned(), entry)
+        })
+        .collect();
+    Ok(json!({
+        "limits": limits,
+        "restart_needed": after != server.limits,
+        "listen": next.listen.to_string(),
+        "data_dir": next.data_dir.display().to_string(),
+        "connections": next.connections.keys().collect::<Vec<_>>(),
+        "storage": if next.s3.is_some() { "s3" } else { "folder" },
+    }))
+}
+
+async fn settings(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(admin(&server, &headers).and_then(|_| shown(&server)))
+}
+
+/// Takes `{"workers": 8, "job_hours": null}`; null goes back to the file's.
+async fn change_settings(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let changes: Map<String, Value> = body_of(body)?;
+        let _one_at_a_time = server
+            .changing
+            .lock()
+            .map_err(|_| internal("The settings are not usable.".into()))?;
+        let mut wanted = Vec::new();
+        for (name, value) in &changes {
+            let value =
+                match value {
+                    Value::Null => None,
+                    value => Some(value.as_u64().ok_or_else(|| {
+                        refused(format!("{name} must be a whole number or null."))
+                    })?),
+                };
+            if !EDITABLE.iter().any(|(known, _, _)| known == name) {
+                return Err(refused(format!("{name} cannot be changed here.")));
+            }
+            if server.option(&config::option_of(name)).is_some() {
+                let message = format!("{name} is set by an option the server was started with.");
+                return Err(Failure::new(Kind::Conflict, message));
+            }
+            wanted.push((name.clone(), value));
+        }
+        let data_dir = next(&server)?.data_dir;
+        config::set_overrides(&data_dir, &wanted).map_err(refused)?;
+        println!(
+            "admin key={key} settings {}",
+            Value::Object(changes.clone())
+        );
+        shown(&server)
+    }))
+}
+
+async fn restart(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let checked = admin(&server, &headers).and_then(|key| {
+        // Settings the server could not start with are found while it runs.
+        let config = next(&server)?;
+        crate::database(&config)
+            .map_err(|e| Failure::new(Kind::Conflict, format!("Not restarted: {e}")))?;
+        Ok(key)
+    });
+    match checked {
+        Ok(key) => {
+            println!("admin key={key} restart");
+            server.restarting.store(true, Ordering::SeqCst);
+            server.restart.notify_one();
+            let kind = [(header::CONTENT_TYPE, "application/json")];
+            let body = json!({ "restarting": true }).to_string();
+            (StatusCode::ACCEPTED, kind, body).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
+    }
+}

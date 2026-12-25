@@ -393,7 +393,8 @@ typesmith-server restore typesmith-2026-12-25.zip
 
 A backup can be taken while the server runs. It holds the database, with its
 templates, versions, keys (as hashes) and unfinished jobs, and the published
-templates. It leaves out finished jobs that made a PDF, and `config.toml`, so
+templates, and limits changed over the admin API. It leaves out finished jobs
+that made a PDF, and `config.toml`, so
 copy the settings and passwords yourself. Restoring needs a data folder with no
 database in it. Jobs that were waiting when the backup was taken run again.
 
@@ -433,3 +434,59 @@ same keys, metrics, and job PDFs kept in a stand-in for S3 written for the test.
 **S3 has not been tried against a real server**, and the stand-in does not check
 signatures. The Docker image was built and run on arm64: publishing, a render, a
 job, a backup and a clean stop. The `systemd` unit has not been run.
+
+## Admin API
+
+For managing the server from elsewhere, and for the web page to come. It takes
+an admin key, which is made only on the server's machine:
+
+```sh
+typesmith-server key create --admin --name ops
+```
+
+An admin key can also do what publish and render keys do. Give it out as you
+would the password of the machine, and reach the server over HTTPS.
+
+All paths start with `/api/v1/admin`:
+
+| Request | What it does |
+| --- | --- |
+| `GET /status` | Version, uptime, workers, jobs by status, whether a restart is needed |
+| `GET /templates`, `GET /templates/{name}` | Templates, and the versions of one |
+| `POST /templates/{name}/activate` | `{"version": "1"}` |
+| `POST /templates/{name}/rollback` | `{}` for the one before, or `{"version": "1"}` |
+| `POST /templates/{name}/tags` | `{"version": "1", "tag": "approved"}` |
+| `GET /keys`, `DELETE /keys/{id}` | Lists and revokes keys; a key cannot revoke itself |
+| `POST /keys` | `{"scope": "render", "name": "billing"}`; `render` or `publish`. The key is shown once |
+| `GET /settings`, `PATCH /settings` | The limits, and changes to them |
+| `POST /restart` | Starts again with the settings as they are now |
+
+Publishing, jobs and metrics are the requests of parts 5 to 7; an admin key sees
+every job.
+
+### Settings
+
+`PATCH` takes `{"workers": 8, "job_hours": null}`, where `null` goes back to what
+the file says. Only limits can be changed: `workers`, `timeout_seconds`,
+`max_request_bytes`, `max_pdf_bytes`, `max_template_bytes`, `max_rows` and the
+job settings. Each has a least and a most. The listen address, the data folder,
+database connections and S3 stay in `config.toml`.
+
+Changes are written to `settings.toml` in the data folder, never to
+`config.toml`, which the service cannot write to. They take the place of what
+`config.toml` says; an option the server was started with takes the place of
+both, and cannot be changed here. To undo everything by hand, delete
+`settings.toml`.
+
+### Restart
+
+The server finishes what it is doing, reads the settings again and serves, in
+the same process, so it needs nothing outside to start it. Requests are refused
+for the moment in between, and the metrics counts start again. There is no way
+to stop it from here.
+
+### Checked
+
+Automated tests: each request refused to other keys, the template and key
+actions, settings refused and accepted, and a restart after which the new limits
+are in force. Not run in Docker or under `systemd`, or on Windows.

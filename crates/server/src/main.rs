@@ -1,5 +1,6 @@
 //! TypeSmith Server: renders report templates on a machine without a screen.
 
+mod admin;
 mod backup;
 mod config;
 mod database;
@@ -19,8 +20,11 @@ mod store;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::database::Database;
@@ -41,7 +45,7 @@ Usage:
   typesmith-server template activate <name> <version>
   typesmith-server template rollback <name> [<version>]
   typesmith-server template tag <name> <version> <tag>
-  typesmith-server key create [--publish] [--name <label>]
+  typesmith-server key create [--publish | --admin] [--name <label>]
   typesmith-server key list
   typesmith-server key revoke <id>
   typesmith-server job list [--status <status>]
@@ -132,7 +136,8 @@ async fn stopped() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-async fn serve(words: &[String]) -> Result<(), String> {
+/// Serves until stopped. True if it was asked to start again.
+async fn serve(words: &[String]) -> Result<bool, String> {
     let arguments = Arguments::read(words, &config::OPTIONS, &[])?;
     if let Some(extra) = arguments.plain.first() {
         return Err(format!("Unexpected {extra}."));
@@ -140,6 +145,7 @@ async fn serve(words: &[String]) -> Result<(), String> {
     let config = arguments.config()?;
     let store = Store::open(&config.data_dir)?;
     let no_keys = store.keys()?.iter().all(|k| k.revoked_at.is_some());
+    let limits = config.limits();
     let database = database(&config)?;
     let pool = pool(&config, config.workers)?;
     let outputs = match &config.s3 {
@@ -157,6 +163,12 @@ async fn serve(words: &[String]) -> Result<(), String> {
         pool,
         jobs,
         metrics: Metrics::default(),
+        started: Instant::now(),
+        options: arguments.named.clone(),
+        limits,
+        changing: Mutex::new(()),
+        restarting: AtomicBool::new(false),
+        restart: Notify::new(),
     });
     let router = http::router(server.clone(), config.max_request_bytes);
 
@@ -183,14 +195,25 @@ async fn serve(words: &[String]) -> Result<(), String> {
     if interrupted > 0 {
         println!("queued again {interrupted} job(s) that were stopped part way");
     }
-    tokio::spawn(jobs::run(server));
+    let queue = tokio::spawn(jobs::run(server.clone()));
+    let asked = server.clone();
     axum::serve(listener, router)
-        .with_graceful_shutdown(async {
-            stopped().await;
-            println!("stopping");
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = stopped() => println!("stopping"),
+                _ = asked.restart.notified() => println!("restarting"),
+            }
         })
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let again = server.restarting.load(Ordering::SeqCst);
+    if again {
+        // What is being rendered is finished first. Anything still going after
+        // this long is queued again by the next start.
+        server.jobs.stop();
+        let _ = tokio::time::timeout(Duration::from_secs(120), queue).await;
+    }
+    Ok(again)
 }
 
 /// The name a folder is published under when none is given.
@@ -274,18 +297,24 @@ fn template(words: &[String]) -> Result<(), String> {
 
 fn key(words: &[String]) -> Result<(), String> {
     let (action, rest) = words.split_first().ok_or(USAGE)?;
-    let arguments = Arguments::read(rest, &["--config", "--data-dir", "--name"], &["--publish"])?;
+    let arguments = Arguments::read(
+        rest,
+        &["--config", "--data-dir", "--name"],
+        &["--publish", "--admin"],
+    )?;
     let creating_only = !arguments.flags.is_empty() || arguments.text("--name").is_some();
     if creating_only && action != "create" {
-        return Err("--publish and --name belong to key create.".into());
+        return Err("--publish, --admin and --name belong to key create.".into());
     }
     let mut store = Store::open(&arguments.config()?.data_dir)?;
     let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
     match (action.as_str(), plain.as_slice()) {
         ("create", []) => {
-            let scope = match arguments.flags.is_empty() {
-                true => Scope::Render,
-                false => Scope::Publish,
+            let scope = match arguments.flags.as_slice() {
+                [] => Scope::Render,
+                [flag] if flag == "--publish" => Scope::Publish,
+                [flag] if flag == "--admin" => Scope::Admin,
+                _ => return Err("Give --publish or --admin, not both.".into()),
             };
             let key = store.create_key(scope, arguments.text("--name").unwrap_or(""))?;
             // Only the key goes to standard output, so that a script can keep it.
@@ -422,6 +451,10 @@ async fn render_once(words: &[String]) -> Result<(), String> {
     std::fs::write(output, rendered.pdf).map_err(|e| format!("Cannot write {output}: {e}"))
 }
 
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Runtime::new().map_err(|e| e.to_string())
+}
+
 fn run() -> Result<(), String> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let (command, rest) = match words.split_first() {
@@ -435,13 +468,13 @@ fn run() -> Result<(), String> {
         "key" => key(rest),
         "job" => job(rest),
         "backup" | "restore" => copy(command, rest),
-        "serve" | "render" => {
-            let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-            match command {
-                "serve" => runtime.block_on(serve(rest)),
-                _ => runtime.block_on(render_once(rest)),
-            }
+        // A restart drops everything and reads the settings again, so it needs
+        // nothing outside the server to start it.
+        "serve" => {
+            while runtime()?.block_on(serve(rest))? {}
+            Ok(())
         }
+        "render" => runtime()?.block_on(render_once(rest)),
         "--version" => {
             println!("typesmith-server {}", env!("CARGO_PKG_VERSION"));
             Ok(())

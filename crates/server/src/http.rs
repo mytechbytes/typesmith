@@ -1,7 +1,8 @@
 //! The HTTP interface.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -15,7 +16,9 @@ use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::json;
 use serde_json::value::RawValue;
+use tokio::sync::Notify;
 
+use crate::admin;
 use crate::database::Database;
 use crate::example::example;
 use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
@@ -37,6 +40,23 @@ pub struct Server {
     pub max_template_bytes: usize,
     pub jobs: Jobs,
     pub metrics: Metrics,
+    pub started: Instant,
+    /// The options the server was started with.
+    pub options: Vec<(String, String)>,
+    /// The limits it started with.
+    pub limits: BTreeMap<&'static str, u64>,
+    /// Held while the settings are being changed.
+    pub changing: Mutex<()>,
+    pub restarting: AtomicBool,
+    pub restart: Notify,
+}
+
+impl Server {
+    /// The value an option was given; the last one counts.
+    pub fn option(&self, name: &str) -> Option<&str> {
+        let found = self.options.iter().rev().find(|(n, _)| n == name);
+        found.map(|(_, value)| value.as_str())
+    }
 }
 
 #[derive(Deserialize)]
@@ -65,6 +85,7 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize) -> Router {
         .route(version, post(publish).layer(large))
         .route(&format!("{version}/example"), get(show_example))
         .route(&format!("{version}/data"), post(report_data).layer(small))
+        .merge(admin::routes())
         .with_state(server)
 }
 
@@ -98,7 +119,7 @@ fn refused(failure: Failure) -> Response {
 }
 
 /// The id of the key a request carries.
-fn key_of(server: &Server, headers: &HeaderMap) -> Result<(String, Scope), Failure> {
+pub(crate) fn key_of(server: &Server, headers: &HeaderMap) -> Result<(String, Scope), Failure> {
     let key = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -121,7 +142,7 @@ fn key_of(server: &Server, headers: &HeaderMap) -> Result<(String, Scope), Failu
     })
 }
 
-fn rejected(rejection: BytesRejection) -> Failure {
+pub(crate) fn rejected(rejection: BytesRejection) -> Failure {
     let kind = match rejection.status() {
         StatusCode::PAYLOAD_TOO_LARGE => Kind::TooLarge,
         _ => Kind::BadRequest,
@@ -129,7 +150,7 @@ fn rejected(rejection: BytesRejection) -> Failure {
     Failure::new(kind, rejection.body_text())
 }
 
-fn parsed<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+pub(crate) fn parsed<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(body).map_err(|error| {
         Failure::new(
             Kind::BadRequest,
@@ -247,7 +268,7 @@ async fn rendered(
 fn publisher(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
     let (id, scope) = key_of(server, headers)?;
     match scope {
-        Scope::Publish => Ok(id),
+        Scope::Publish | Scope::Admin => Ok(id),
         Scope::Render => Err(Failure::new(
             Kind::Forbidden,
             "This needs a publish key; the one sent only renders.",
@@ -322,7 +343,7 @@ fn accept(
     }))
 }
 
-fn answered(result: Result<serde_json::Value, Failure>) -> Response {
+pub(crate) fn answered(result: Result<serde_json::Value, Failure>) -> Response {
     match result {
         Ok(value) => {
             let kind = [(header::CONTENT_TYPE, "application/json")];
@@ -476,7 +497,7 @@ fn visible(server: &Server, headers: &HeaderMap, id: &str) -> Result<JobState, F
     let (key, scope) = key_of(server, headers)?;
     let found = store(server)?.job(id).map_err(internal)?;
     found
-        .filter(|job| job.key == key || matches!(scope, Scope::Publish))
+        .filter(|job| job.key == key || !matches!(scope, Scope::Render))
         .ok_or_else(|| Failure::new(Kind::UnknownJob, "There is no such job."))
 }
 

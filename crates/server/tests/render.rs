@@ -853,3 +853,147 @@ fn a_backup_taken_from_a_running_server_serves_again() {
     again.key = server.key.clone();
     assert_eq!(again.post(r#"{"template":"plain"}"#).0, 200);
 }
+
+impl Running {
+    /// A request whose answer is JSON.
+    fn ask(&self, method: &str, path: &str, key: &str, body: &str) -> (u16, serde_json::Value) {
+        let (status, answer) = self.request(method, path, key, body.as_bytes());
+        let answer = serde_json::from_slice(&answer).unwrap_or_default();
+        (status, answer)
+    }
+}
+
+#[test]
+fn only_an_admin_key_manages_templates_and_keys() {
+    let templates = tempfile::tempdir().unwrap();
+    let folder = templates.path().join("plain");
+    simple(&folder, "One");
+    let server = Running::start(templates.path(), &[]);
+    simple(&folder, "Two");
+    template(templates.path(), &["publish", "plain", "--version", "2"]);
+    let publisher = key(templates.path(), &["create", "--publish"]);
+    let admin = key(templates.path(), &["create", "--admin"]);
+    let at = "/api/v1/admin";
+
+    for other in [&server.key, &publisher] {
+        for path in ["status", "templates", "keys", "settings"] {
+            let asked = server.ask("GET", &format!("{at}/{path}"), other, "");
+            assert_eq!(asked.0, 403, "{path}");
+        }
+        let restart = server.ask("POST", &format!("{at}/restart"), other, "");
+        assert_eq!(restart.0, 403);
+    }
+    assert_eq!(server.ask("GET", &format!("{at}/status"), "no", "").0, 401);
+
+    let (_, listed) = server.ask("GET", &format!("{at}/templates"), &admin, "");
+    assert_eq!(listed["templates"][0]["active"], "2", "{listed}");
+    let plain = format!("{at}/templates/plain");
+    let (status, _) = server.ask("POST", &format!("{plain}/rollback"), &admin, "");
+    assert_eq!(status, 200);
+    let tag = r#"{"version":"1","tag":"approved"}"#;
+    let (status, history) = server.ask("POST", &format!("{plain}/tags"), &admin, tag);
+    assert_eq!(status, 200);
+    assert!(history.to_string().contains("approved"), "{history}");
+    let back = r#"{"version":"2"}"#;
+    let (status, _) = server.ask("POST", &format!("{plain}/activate"), &admin, back);
+    assert_eq!(status, 200);
+    let unknown = r#"{"version":"9"}"#;
+    let refused = server.ask("POST", &format!("{plain}/activate"), &admin, unknown);
+    assert_eq!(refused.0, 400);
+
+    let new = r#"{"scope":"render","name":"billing"}"#;
+    let (status, made) = server.ask("POST", &format!("{at}/keys"), &admin, new);
+    assert_eq!(status, 201, "{made}");
+    let render = made["key"].as_str().unwrap().to_owned();
+    let body = br#"{"template":"plain"}"#;
+    let rendered = |key: &str| server.request("POST", "/api/v1/render", key, body).0;
+    assert_eq!(rendered(&render), 200);
+    assert_eq!(rendered(&admin), 200);
+    let (_, listed) = server.ask("GET", &format!("{at}/keys"), &admin, "");
+    assert!(listed.to_string().contains("billing"));
+    assert!(!listed.to_string().contains(&render), "{listed}");
+    let id = made["id"].as_str().unwrap();
+    let revoke = format!("{at}/keys/{id}");
+    assert_eq!(server.ask("DELETE", &revoke, &admin, "").0, 200);
+    assert_eq!(rendered(&render), 401);
+    // Not an admin key from here, nor the one in use taken away.
+    let more = r#"{"scope":"admin"}"#;
+    assert_eq!(
+        server.ask("POST", &format!("{at}/keys"), &admin, more).0,
+        400
+    );
+    let own = admin.split('_').nth(1).unwrap();
+    let revoke = format!("{at}/keys/{own}");
+    assert_eq!(server.ask("DELETE", &revoke, &admin, "").0, 409);
+}
+
+#[test]
+fn limits_changed_over_http_take_effect_after_a_restart() {
+    let root = tempfile::tempdir().unwrap();
+    simple(&root.path().join("plain"), "Hello");
+    template(root.path(), &["publish", "plain", "--version", "1"]);
+    std::fs::write(root.path().join("config.toml"), "job_hours = 5").unwrap();
+    let admin = key(root.path(), &["create", "--admin"]);
+    // A port that stays the same across the restart.
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let server = Running::serve(
+        root.path(),
+        &["--listen", &address, "--max-pdf-bytes", "9000000"],
+    );
+    let path = "/api/v1/admin/settings";
+
+    let (status, shown) = server.ask("GET", path, &admin, "");
+    assert_eq!(status, 200, "{shown}");
+    let limits = &shown["limits"];
+    assert_eq!(limits["job_hours"]["source"], "file");
+    assert_eq!(limits["max_pdf_bytes"]["source"], "option");
+    assert_eq!(limits["timeout_seconds"]["source"], "default");
+
+    for (change, expected) in [
+        (r#"{"max_pdf_bytes":8000000}"#, 409),
+        (r#"{"workers":0}"#, 400),
+        (r#"{"listen":1}"#, 400),
+        (r#"{"workers":"3"}"#, 400),
+        // One wrong value, so neither is kept.
+        (r#"{"workers":3,"job_attempts":1000}"#, 400),
+    ] {
+        assert_eq!(
+            server.ask("PATCH", path, &admin, change).0,
+            expected,
+            "{change}"
+        );
+    }
+    assert!(!root.path().join("data/settings.toml").exists());
+
+    let change = r#"{"workers":3,"job_hours":48}"#;
+    let (status, shown) = server.ask("PATCH", path, &admin, change);
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(shown["restart_needed"], true);
+    assert_eq!(shown["limits"]["job_hours"]["value"], 5);
+    assert_eq!(shown["limits"]["job_hours"]["after_restart"], 48);
+    let file = std::fs::read_to_string(root.path().join("config.toml")).unwrap();
+    assert_eq!(file, "job_hours = 5");
+
+    let (status, _) = server.ask("POST", "/api/v1/admin/restart", &admin, "");
+    assert_eq!(status, 202);
+    let started = Instant::now();
+    loop {
+        // Until the new one is listening, the connection fails.
+        std::thread::sleep(Duration::from_millis(100));
+        if TcpStream::connect(&server.address).is_ok() {
+            let (status, now) = server.ask("GET", "/api/v1/admin/status", &admin, "");
+            if status == 200 && now["workers"] == 3 {
+                assert_eq!(now["restart_needed"], false);
+                break;
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+    assert_eq!(server.post(r#"{"template":"plain"}"#).0, 200);
+
+    // Null gives the file's value back.
+    let (_, shown) = server.ask("PATCH", path, &admin, r#"{"job_hours":null}"#);
+    assert_eq!(shown["limits"]["job_hours"]["after_restart"], 5);
+}

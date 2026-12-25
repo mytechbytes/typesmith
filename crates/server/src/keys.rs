@@ -12,6 +12,8 @@ pub enum Scope {
     Render,
     /// Publishing, and rendering too.
     Publish,
+    /// Managing the server, and all the above.
+    Admin,
 }
 
 impl Scope {
@@ -19,6 +21,7 @@ impl Scope {
         match self {
             Self::Render => "render",
             Self::Publish => "publish",
+            Self::Admin => "admin",
         }
     }
 }
@@ -42,6 +45,7 @@ fn hash(key: &str) -> String {
 fn scope(name: &str) -> Scope {
     match name {
         "publish" => Scope::Publish,
+        "admin" => Scope::Admin,
         _ => Scope::Render,
     }
 }

@@ -71,12 +71,14 @@ pub struct Store {
     root: PathBuf,
 }
 
+#[derive(serde::Serialize)]
 pub struct Listed {
     pub name: String,
     pub active: Option<String>,
     pub versions: u32,
 }
 
+#[derive(serde::Serialize)]
 pub struct Version {
     pub version: String,
     pub draft: bool,

@@ -12,6 +12,8 @@ use zip::{ZipArchive, ZipWriter};
 use crate::store::{Store, database};
 
 const DATABASE: &str = "typesmith.db";
+/// What an admin changed over HTTP.
+const SETTINGS: &str = "settings.toml";
 
 fn add<W: Write + Seek>(zip: &mut ZipWriter<W>, path: &Path, name: &str) -> Result<(), String> {
     let failed = |e: std::io::Error| {
@@ -68,6 +70,9 @@ pub fn backup(data: &Path, to: &Path) -> Result<(), String> {
 
         let mut zip = ZipWriter::new(File::create(&part).map_err(failed)?);
         add(&mut zip, &copy, DATABASE)?;
+        if data.join(SETTINGS).is_file() {
+            add(&mut zip, &data.join(SETTINGS), SETTINGS)?;
+        }
         for folder in folders {
             add(&mut zip, &data.join(&folder), &folder)?;
         }
@@ -101,7 +106,11 @@ pub fn restore(data: &Path, from: &Path) -> Result<(), String> {
         let mut entry = archive.by_index(index).map_err(|e| unreadable(&e))?;
         let inside = entry
             .enclosed_name()
-            .filter(|name| name == Path::new(DATABASE) || name.starts_with("files"))
+            .filter(|name| {
+                name == Path::new(DATABASE)
+                    || name == Path::new(SETTINGS)
+                    || name.starts_with("files")
+            })
             .filter(|_| !entry.is_symlink())
             .ok_or(format!("{} does not belong in a backup.", entry.name()))?;
         let target = match inside == Path::new(DATABASE) {
@@ -133,6 +142,7 @@ mod tests {
         let data = folder.path().join("data");
         let mut store = Store::open(&data).unwrap();
         store.publish(&template, "a", "1", false).unwrap();
+        std::fs::write(data.join(SETTINGS), "workers = 2").unwrap();
 
         let file = folder.path().join("backup.zip");
         // The store is still open, as a server's would be.
@@ -151,6 +161,7 @@ mod tests {
             "select 1"
         );
         assert!(found.folder.starts_with(&again));
+        assert!(again.join(SETTINGS).is_file());
         assert!(restore(&again, &file).is_err());
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 4);
     }

@@ -3,7 +3,7 @@
 //!
 //! A job that is stopped part way is done again, so one may be rendered twice.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,6 +38,7 @@ pub struct Jobs {
     pub outputs: Outputs,
     pub settings: Settings,
     running: AtomicUsize,
+    stopping: AtomicBool,
     wake: Notify,
 }
 
@@ -299,8 +300,15 @@ impl Jobs {
             outputs,
             settings,
             running: AtomicUsize::new(0),
+            stopping: AtomicBool::new(false),
             wake: Notify::new(),
         }
+    }
+
+    /// Takes no more jobs; `run` returns when those in hand are done.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
     }
 
     pub fn wake(&self) {
@@ -442,7 +450,7 @@ async fn purge(server: &Server) -> Result<(), String> {
     Ok(())
 }
 
-/// Renders queued jobs until the server stops.
+/// Renders queued jobs until told to stop.
 pub async fn run(server: Arc<Server>) {
     let mut purged = None::<tokio::time::Instant>;
     loop {
@@ -452,7 +460,12 @@ pub async fn run(server: Arc<Server>) {
             }
             purged = Some(tokio::time::Instant::now());
         }
-        while server.jobs.running.load(Ordering::SeqCst) < server.jobs.settings.workers {
+        let stopping = server.jobs.stopping.load(Ordering::SeqCst);
+        if stopping && server.jobs.running.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        while !stopping && server.jobs.running.load(Ordering::SeqCst) < server.jobs.settings.workers
+        {
             let Some(claimed) = claim(&server) else { break };
             server.jobs.running.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(attempt(server.clone(), claimed));
