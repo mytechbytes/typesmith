@@ -7,7 +7,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
@@ -41,6 +41,7 @@ pub fn router(server: Server, max_request_bytes: usize) -> Router {
 fn status(kind: Kind) -> StatusCode {
     match kind {
         Kind::BadRequest | Kind::BadData => StatusCode::BAD_REQUEST,
+        Kind::Unauthorized => StatusCode::UNAUTHORIZED,
         Kind::UnknownTemplate => StatusCode::NOT_FOUND,
         Kind::TemplateError => StatusCode::UNPROCESSABLE_ENTITY,
         Kind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -53,7 +54,38 @@ fn status(kind: Kind) -> StatusCode {
 fn refused(failure: Failure) -> Response {
     let body = serde_json::to_string(&failure).unwrap_or_default();
     let kind = [(header::CONTENT_TYPE, "application/json")];
-    (status(failure.kind), kind, body).into_response()
+    let mut response = (status(failure.kind), kind, body).into_response();
+    if failure.kind == Kind::Unauthorized {
+        let bearer = header::HeaderValue::from_static("Bearer");
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, bearer);
+    }
+    response
+}
+
+/// The id of the key a request carries.
+fn key_of(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
+    let key = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let found = match key {
+        Some(key) => server
+            .store
+            .lock()
+            .map_err(|_| Failure::new(Kind::Internal, "The key store is not usable."))?
+            .check_key(key.trim())
+            .map_err(|e| Failure::new(Kind::Internal, e))?,
+        None => None,
+    };
+    // Either scope may render.
+    found.map(|(id, _)| id).ok_or_else(|| {
+        Failure::new(
+            Kind::Unauthorized,
+            "Send a key in force as \"Authorization: Bearer <key>\".",
+        )
+    })
 }
 
 /// What to render, and the names to say it by.
@@ -112,9 +144,18 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Fa
 
 async fn render(
     State(server): State<Arc<Server>>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let started = Instant::now();
+    // Nothing is said about templates to someone without a key.
+    let key = match key_of(&server, &headers) {
+        Ok(key) => key,
+        Err(failure) => {
+            println!("render status={}", status(failure.kind).as_u16());
+            return refused(failure);
+        }
+    };
     let Found {
         template,
         version,
@@ -127,7 +168,7 @@ async fn render(
     let took = started.elapsed().as_millis();
     match result {
         Ok(Rendered { pdf, warnings }) => {
-            println!("render template={template} version={version} status=200 ms={took}");
+            println!("render template={template} version={version} key={key} status=200 ms={took}");
             for warning in warnings {
                 println!("warning template={template} version={version} {warning}");
             }
@@ -139,7 +180,9 @@ async fn render(
         }
         Err(failure) => {
             let code = status(failure.kind).as_u16();
-            println!("render template={template} version={version} status={code} ms={took}");
+            println!(
+                "render template={template} version={version} key={key} status={code} ms={took}"
+            );
             refused(failure)
         }
     }

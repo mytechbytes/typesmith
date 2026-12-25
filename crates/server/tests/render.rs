@@ -35,9 +35,24 @@ fn template(root: &Path, words: &[&str]) {
     assert!(status.success(), "{words:?}");
 }
 
+/// Runs a `key` command and gives back what it printed.
+fn key(root: &Path, words: &[&str]) -> String {
+    let output = Command::new(PROGRAM)
+        .arg("key")
+        .args(words)
+        .args(["--data-dir", "data"])
+        .current_dir(root)
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{words:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
 struct Running {
     child: Child,
     address: String,
+    key: String,
 }
 
 impl Running {
@@ -53,6 +68,7 @@ impl Running {
     }
 
     fn serve(root: &Path, options: &[&str]) -> Self {
+        let key = key(root, &["create"]);
         let mut child = Command::new(PROGRAM)
             .args(["serve", "--listen", "127.0.0.1:0", "--data-dir", "data"])
             .current_dir(root)
@@ -66,13 +82,21 @@ impl Running {
         let address = line.trim().rsplit("http://").next().unwrap().to_owned();
         // The log has to be read, or the server would stop when its pipe fills.
         std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
-        Self { child, address }
+        Self {
+            child,
+            address,
+            key,
+        }
     }
 
     fn post(&self, body: &str) -> (u16, Vec<u8>) {
+        self.send(&format!("Authorization: Bearer {}\r\n", self.key), body)
+    }
+
+    fn send(&self, headers: &str, body: &str) -> (u16, Vec<u8>) {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         let head = format!(
-            "POST /api/v1/render HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+            "POST /api/v1/render HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n",
             body.len()
         );
         stream.write_all(head.as_bytes()).unwrap();
@@ -249,6 +273,28 @@ fn a_published_template_has_no_sample_data() {
     let stored = files.into_iter().next().unwrap().unwrap().path();
     assert!(stored.join("report.typ").is_file());
     assert!(!stored.join("report.data.json").exists());
+}
+
+#[test]
+fn nothing_is_rendered_without_a_key_in_force() {
+    let root = tempfile::tempdir().unwrap();
+    simple(&root.path().join("note"), "Hello");
+    template(root.path(), &["publish", "note", "--version", "1"]);
+    let server = Running::serve(root.path(), &["--workers", "1"]);
+    let body = r#"{"template":"note"}"#;
+    let bearer = |key: &str| format!("Authorization: Bearer {key}\r\n");
+
+    assert_eq!(server.send("", body).0, 401);
+    assert_eq!(server.send(&bearer("ts_00000000_wrong"), body).0, 401);
+    // A template that is not there is not told apart from one that is.
+    assert_eq!(server.send("", r#"{"template":"missing"}"#).0, 401);
+    let publisher = key(root.path(), &["create", "--publish"]);
+    assert_eq!(server.send(&bearer(&publisher), body).0, 200);
+
+    let id = server.key.split('_').nth(1).unwrap();
+    key(root.path(), &["revoke", id]);
+    assert_eq!(server.post(body).0, 401);
+    assert!(!key(root.path(), &["list"]).contains(&server.key));
 }
 
 #[test]

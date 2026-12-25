@@ -13,7 +13,8 @@ use typesmith_engine::data_setup;
 use crate::render::ENTRY;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 1] = ["
+const MIGRATIONS: [&str; 2] = [
+    "
     create table versions (
         template text not null,
         version text not null,
@@ -34,10 +35,21 @@ const MIGRATIONS: [&str; 1] = ["
         template text not null,
         version text not null
     );
-"];
+",
+    "
+    create table keys (
+        id text primary key,
+        hash text not null unique,
+        scope text not null,
+        name text not null,
+        created_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        revoked_at text
+    );
+",
+];
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
     root: PathBuf,
 }
 
@@ -80,7 +92,7 @@ pub fn is_label(label: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b))
 }
 
-fn database(error: rusqlite::Error) -> String {
+pub(crate) fn database(error: rusqlite::Error) -> String {
     format!("The database failed: {error}")
 }
 

@@ -65,6 +65,7 @@ returns the PDF. A refusal is `{"error": …, "message": …, "problems": […]}
 | Status | `error` | Cause |
 | --- | --- | --- |
 | 400 | `bad_request`, `bad_data` | The request or the data is wrong |
+| 401 | `unauthorized` | No key, or one that is not in force (part 3) |
 | 404 | `unknown_template` | No template of that name |
 | 413 | `too_large` | The request or the PDF is over its limit |
 | 422 | `template_error` | The template cannot be laid out |
@@ -77,8 +78,7 @@ for each processor, 30 seconds, 5 MB of request and 50 MB of PDF.
 
 Limits of this part:
 
-- There are no API keys until part 3, so the server listens only to its own
-  computer unless told otherwise.
+- The server listens only to its own computer unless told otherwise.
 - A worker's memory is not limited.
 - A package has to be copied into the template by hand until publishing does it.
 - SQL reports are not there yet.
@@ -160,3 +160,30 @@ try to leave the data folder, hidden and sample files staying behind, settings
 from the file and from options, and a running server following what is
 published. The speed figures above have not been measured again. Not yet run on
 Linux or Windows.
+
+## Part 3: API keys
+
+```sh
+typesmith-server key create --name billing
+typesmith-server key create --publish
+typesmith-server key list
+typesmith-server key revoke 1a2b3c4d
+```
+
+Every request needs a key, sent as `Authorization: Bearer <key>`. A render key
+renders; a publish key will also publish, once part 5 does that over HTTP. A key
+is printed once, when made, and only its SHA-256 is stored. Revoking takes
+effect on the next request. The log names the key's id, never the key.
+
+The commands run on the server's own machine need no key: whoever can write the
+data folder is in charge of it.
+
+Limits: keys do not expire, are not tied to particular templates, and wrong
+keys are not slowed down. The server speaks plain HTTP, so TLS has to be in
+front of it before it is reached from another computer.
+
+### Checked
+
+Automated tests of making, listing and revoking keys, the stored hash not
+holding the key, and a running server refusing no key, a wrong one and a revoked
+one. Not yet run on Linux or Windows.

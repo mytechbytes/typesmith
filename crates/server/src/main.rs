@@ -2,6 +2,7 @@
 
 mod config;
 mod http;
+mod keys;
 mod pool;
 mod render;
 mod store;
@@ -12,6 +13,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::config::Config;
+use crate::keys::Scope;
 use crate::pool::{Limits, Pool};
 use crate::render::{Failure, Job};
 use crate::store::Store;
@@ -25,6 +27,9 @@ Usage:
   typesmith-server template activate <name> <version>
   typesmith-server template rollback <name> [<version>]
   typesmith-server template tag <name> <version> <tag>
+  typesmith-server key create [--publish] [--name <label>]
+  typesmith-server key list
+  typesmith-server key revoke <id>
   typesmith-server render <template folder> [--data <file.json>] -o <file.pdf>
 
 Settings come from config.toml here, or the file --config names. An option
@@ -109,8 +114,10 @@ async fn serve(words: &[String]) -> Result<(), String> {
         return Err(format!("Unexpected {extra}."));
     }
     let config = arguments.config()?;
+    let store = Store::open(&config.data_dir)?;
+    let no_keys = store.keys()?.iter().all(|k| k.revoked_at.is_some());
     let server = http::Server {
-        store: Mutex::new(Store::open(&config.data_dir)?),
+        store: Mutex::new(store),
         pool: pool(&config, config.workers)?,
     };
     let router = http::router(server, config.max_request_bytes);
@@ -122,10 +129,11 @@ async fn serve(words: &[String]) -> Result<(), String> {
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     println!("listening on http://{address}");
     println!("templates are kept in {}", config.data_dir.display());
+    if no_keys {
+        println!("warning: there is no key in force, so every request is refused; see key create");
+    }
     if !address.ip().is_loopback() {
-        println!(
-            "warning: there are no API keys yet; anyone who can reach this address can render"
-        );
+        println!("warning: this is plain HTTP; put TLS in front so keys cannot be read");
     }
     axum::serve(listener, router)
         .with_graceful_shutdown(stopped())
@@ -212,6 +220,47 @@ fn template(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn key(words: &[String]) -> Result<(), String> {
+    let (action, rest) = words.split_first().ok_or(USAGE)?;
+    let arguments = Arguments::read(rest, &["--config", "--data-dir", "--name"], &["--publish"])?;
+    let creating_only = !arguments.flags.is_empty() || arguments.text("--name").is_some();
+    if creating_only && action != "create" {
+        return Err("--publish and --name belong to key create.".into());
+    }
+    let mut store = Store::open(&arguments.config()?.data_dir)?;
+    let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
+    match (action.as_str(), plain.as_slice()) {
+        ("create", []) => {
+            let scope = match arguments.flags.is_empty() {
+                true => Scope::Render,
+                false => Scope::Publish,
+            };
+            let key = store.create_key(scope, arguments.text("--name").unwrap_or(""))?;
+            // Only the key goes to standard output, so that a script can keep it.
+            eprintln!("Keep this key now. It cannot be shown again.");
+            println!("{key}");
+        }
+        ("list", []) => {
+            for k in store.keys()? {
+                let mut line = format!("{}  {}  {}", k.id, k.scope.name(), k.created_at);
+                if !k.name.is_empty() {
+                    line.push_str(&format!("  name={}", k.name));
+                }
+                if let Some(at) = k.revoked_at {
+                    line.push_str(&format!("  revoked={at}"));
+                }
+                println!("{line}");
+            }
+        }
+        ("revoke", [id]) => {
+            store.revoke_key(id)?;
+            println!("Revoked {id}.");
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
 /// What went wrong, with each problem on a line of its own.
 fn explained(failure: Failure) -> String {
     let mut text = failure.message;
@@ -268,6 +317,7 @@ fn run() -> Result<(), String> {
         // Started by the server itself.
         "worker" => pool::work().map_err(|e| e.to_string()),
         "template" => template(rest),
+        "key" => key(rest),
         "serve" | "render" => {
             let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
             match command {

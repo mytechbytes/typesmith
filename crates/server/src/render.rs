@@ -23,6 +23,7 @@ pub struct Job {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     BadRequest,
+    Unauthorized,
     UnknownTemplate,
     BadData,
     TemplateError,
