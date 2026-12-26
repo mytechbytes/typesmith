@@ -909,7 +909,7 @@ function missing({ email, webhooks, signing }) {
   if (!named.length) return null;
   const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
   const many = named.length > 1 || named[0] === "webhooks";
-  return hint(`${list[0].toUpperCase()}${list.slice(1)} ${many ? "appear" : "appears"} here once ${many ? "they are" : "it is"} set up in config.toml.`);
+  return hint(`${list[0].toUpperCase()}${list.slice(1)} ${many ? "appear" : "appears"} here once ${many ? "they are" : "it is"} set up under Settings or in config.toml.`);
 }
 
 /**
