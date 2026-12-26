@@ -218,6 +218,14 @@ fn hooks(settings: &Webhooks) -> Result<Hooks, String> {
 }
 
 impl Delivery {
+    pub fn has_email(&self) -> bool {
+        self.mail.is_some()
+    }
+
+    pub fn has_webhooks(&self) -> bool {
+        self.hooks.is_some()
+    }
+
     pub fn new(
         public_url: Option<&str>,
         email: Option<&Email>,

@@ -223,6 +223,10 @@ fn what_is_asked_to_be_signed_is() {
     let signed = json!({ "template": "note", "sign": true });
     {
         let (_running, address) = serve(&data, &empty);
+        let session = request(&address, &key, "GET", "/api/v1/session", &Value::Null).1;
+        let session: Value = serde_json::from_slice(&session).unwrap();
+        let none = json!({ "email": false, "webhooks": false, "signing": false });
+        assert_eq!(session["features"], none);
         for path in ["/api/v1/render", "/api/v1/jobs"] {
             assert_eq!(request(&address, &key, "POST", path, &signed).0, 400);
         }
@@ -248,6 +252,10 @@ fn what_is_asked_to_be_signed_is() {
         assert_eq!(status, 202, "{answer}");
         format!("{path}/{}", answer["id"].as_str().unwrap())
     };
+
+    let session = ask("GET", "/api/v1/session", &Value::Null).1;
+    let session: Value = serde_json::from_slice(&session).unwrap();
+    assert_eq!(session["features"]["signing"], true);
 
     let (status, pdf) = ask("POST", "/api/v1/render", &signed);
     assert_eq!(status, 200);

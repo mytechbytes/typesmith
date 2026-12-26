@@ -177,6 +177,12 @@ async fn who(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response 
             "id": id,
             "user": id.strip_prefix("user:"),
             "permissions": held.names(),
+            // So that the page offers only what would be accepted.
+            "features": {
+                "email": server.delivery.has_email(),
+                "webhooks": server.delivery.has_webhooks(),
+                "signing": server.signer.as_ref().is_some_and(|s| s.unusable().is_none()),
+            },
         })
     }))
 }

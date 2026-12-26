@@ -923,9 +923,6 @@ async function schedules() {
   const hooks = element("input", { placeholder: "Webhook URL", ariaLabel: "Webhook URL", className: FIELD });
   const each = element("input", { type: "checkbox", className: "size-4 accent-indigo-600" });
   const eachLabel = element("label", { className: "flex items-center gap-2 text-sm" }, each, "Email each record its own PDF, to the address [batch] gives");
-  const showEach = () => (eachLabel.hidden = kind.value === "job");
-  kind.onchange = showEach;
-  showEach();
   const several = (text) => text.split(/[\s,;]+/).filter(Boolean);
   const password = element("input", { type: "password", autocomplete: "new-password", placeholder: "Password to open the PDF", ariaLabel: "PDF password", className: `w-64! ${FIELD}` });
   const tick = (textContent) => {
@@ -938,6 +935,17 @@ async function schedules() {
   const submit = element("button", { className: PRIMARY, textContent: "Add schedule" });
   // The one being changed, if any, with what the form has no field for.
   let changing = null;
+  const cancel = button("Cancel", () => act(show));
+  cancel.hidden = true;
+  // Only what the server is set up for is offered, and what a schedule
+  // already asks for, so that saving it does not quietly drop that.
+  const offer = () => {
+    const { email, webhooks, signing } = me.features;
+    emails.hidden = !email && !emails.value;
+    hooks.hidden = !webhooks && !hooks.value;
+    signLabel.hidden = !signing && !sign.checked;
+    eachLabel.hidden = kind.value === "job" || (!email && !each.checked);
+  };
   const row = (...children) => element("div", { className: "flex flex-wrap gap-3" }, ...children);
   const form = element(
     "form",
@@ -948,8 +956,11 @@ async function schedules() {
     element("div", { className: "grid gap-3 sm:grid-cols-2" }, emails, hooks),
     eachLabel,
     row(password, noPrintLabel, noCopyLabel, signLabel),
-    element("div", {}, submit),
+    element("div", { className: "flex gap-3" }, submit, cancel),
+    Object.values(me.features).every(Boolean) ? null : hint("Email, webhooks and signing appear here once they are set up in config.toml."),
   );
+  kind.onchange = offer;
+  offer();
   form.onsubmit = (event) => {
     event.preventDefault();
     act(async () => {
@@ -991,7 +1002,8 @@ async function schedules() {
     name.value = one.name;
     template.value = chosen;
     kind.value = one.kind === "batch" ? (output ?? "zip") : "job";
-    showEach();
+    offer();
+    cancel.hidden = false;
     times.set(one.cron);
     // A name made through the API may not be among those listed here.
     if (![...zone.options].some((o) => o.value === one.timezone)) zone.append(element("option", { textContent: one.timezone }));
