@@ -200,6 +200,15 @@ impl Signer {
         }
     }
 
+    /// Who it signs as, until when, and why it cannot today.
+    pub fn about(&self) -> (String, String, Option<&'static str>) {
+        let until = self.certificates[0].tbs_certificate.validity.not_after;
+        let until = jiff::Timestamp::try_from(until.to_system_time())
+            .map(|time| time.to_string())
+            .unwrap_or_default();
+        (self.name(), until, self.unusable())
+    }
+
     /// The signature of `signed`, as it goes in the file.
     fn signature(&self, signed: &[u8]) -> Result<Vec<u8>, String> {
         let failed = |e: der::Error| format!("The signature cannot be made: {e}");

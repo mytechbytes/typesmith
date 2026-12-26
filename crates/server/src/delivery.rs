@@ -108,6 +108,8 @@ pub struct Target {
 }
 
 struct Mail {
+    /// The server it goes through, to be shown.
+    through: String,
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
     domains: Vec<String>,
@@ -186,7 +188,17 @@ fn mail(settings: &Email) -> Result<Mail, String> {
         .from
         .parse()
         .map_err(|e| wrong(format!("from: {e}")))?;
+    let port = settings
+        .port
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let security = match settings.security {
+        Security::Starttls => "STARTTLS",
+        Security::Tls => "TLS",
+        Security::None => "not encrypted",
+    };
     Ok(Mail {
+        through: format!("{}{port}, {security}", settings.host),
         transport: builder.build(),
         from,
         domains: settings.domains.clone(),
@@ -224,6 +236,49 @@ impl Delivery {
 
     pub fn has_webhooks(&self) -> bool {
         self.hooks.is_some()
+    }
+
+    /// What is set up, for an admin to look at. No secrets.
+    pub fn about(&self) -> Value {
+        json!({
+            "public_url": self.public_url,
+            "email": self.mail.as_ref().map(|mail| json!({
+                "through": mail.through,
+                "from": mail.from.to_string(),
+                "domains": mail.domains,
+            })),
+            "webhooks": self.hooks.as_ref().map(|hooks| json!({ "hosts": hooks.hosts })),
+        })
+    }
+
+    /// Sends a message that says it is a test, to see that mail gets out.
+    pub async fn test_mail(&self, to: &str) -> Result<(), String> {
+        let to = self.address(to)?;
+        let Some(mail) = &self.mail else {
+            return Err("Email is not set up.".into());
+        };
+        let message = Message::builder()
+            .from(mail.from.clone())
+            .to(to.parse().map_err(|_| "The address is not understood.")?)
+            .subject("A test from TypeSmith")
+            .singlepart(SinglePart::plain(
+                "Email from this server works.\n".to_owned(),
+            ))
+            .map_err(|e| e.to_string())?;
+        mail.transport
+            .send(message)
+            .await
+            .map(drop)
+            .map_err(|e| format!("The mail server: {e}"))
+    }
+
+    /// Posts an event named `test`, signed as any other.
+    pub async fn test_hook(&self, to: &str) -> Result<(), String> {
+        let url = self.url(to)?;
+        let Some(hooks) = &self.hooks else {
+            return Err("Webhooks are not set up.".into());
+        };
+        posted(hooks, url, "test", &json!({ "event": "test" }).to_string()).await
     }
 
     pub fn new(
@@ -346,6 +401,27 @@ impl Delivery {
             })
             .collect()
     }
+}
+
+/// How what was to be sent for the job or batch `id` went, as SQL: failed,
+/// waiting, sent, or null where there is nothing to say.
+pub fn summary(id: &str) -> String {
+    // A batch's records are its id, a dash and a number.
+    let mine = format!("(d.source = {id} or (d.source > {id} || '-' and d.source < {id} || '.'))");
+    format!(
+        "case
+         when exists (select 1 from deliveries d where {mine} and d.status = 'failed')
+             then 'failed'
+         when exists (select 1 from deliveries d where {mine} and d.status = 'waiting'
+             and not (d.kind = 'email' and coalesce(
+                 (select status from jobs where id = d.source),
+                 (select status from batches where id = d.source)
+             ) in ('failed', 'cancelled')))
+             then 'waiting'
+         when exists (select 1 from deliveries d where {mine} and d.status = 'sent')
+             then 'sent'
+         end"
+    )
 }
 
 /// Writes down what is to be sent for a job or batch.
@@ -657,25 +733,32 @@ async fn send_hook(server: &Server, due: &Due) -> Result<(), Unsent> {
         body["download"] = link.into();
     }
     let body = body.to_string();
+    posted(hooks, url, &due.id.to_string(), &body)
+        .await
+        .map_err(|message| unsent(message, true))
+}
+
+/// Posts `body` to a webhook, signed.
+async fn posted(hooks: &Hooks, url: String, delivery: &str, body: &str) -> Result<(), String> {
     let time = now().to_string();
     let answer = hooks
         .client
         .post(url)
         .header(header::CONTENT_TYPE.as_str(), "application/json")
-        .header("X-TypeSmith-Delivery", due.id.to_string())
+        .header("X-TypeSmith-Delivery", delivery)
         .header("X-TypeSmith-Timestamp", &time)
         .header(
             "X-TypeSmith-Signature",
-            signature(&hooks.secret, &time, &body),
+            signature(&hooks.secret, &time, body),
         )
-        .body(body)
+        .body(body.to_owned())
         .send()
         .await
         // The URL may hold a token of the receiver's.
-        .map_err(|e| unsent(format!("Not reached: {}", e.without_url()), true))?;
+        .map_err(|e| format!("Not reached: {}", e.without_url()))?;
     match answer.status() {
         status if status.is_success() => Ok(()),
-        status => Err(unsent(format!("It answered {}.", status.as_u16()), true)),
+        status => Err(format!("It answered {}.", status.as_u16())),
     }
 }
 

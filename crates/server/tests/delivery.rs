@@ -303,6 +303,14 @@ fn what_is_made_is_mailed_and_webhooks_are_told() {
     let (status, _) = request(&address, None, "GET", "/api/v1/download/nothing", "");
     assert_eq!(status, 404);
 
+    let shown = |path: String| ask("GET", &path, Value::Null).1;
+    let job_path = format!("/api/v1/jobs/{}", job["id"].as_str().unwrap());
+    let started = Instant::now();
+    while shown(job_path.clone())["delivery"] != "sent" {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
     // Each record to its own address; one that is not allowed says why.
     let (status, batch) = ask(
         "POST",
@@ -331,6 +339,60 @@ fn what_is_made_is_mailed_and_webhooks_are_told() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    // One record's mail failed, and the list says so.
+    let listed = shown("/api/v1/batches".into());
+    assert_eq!(listed["batches"][0]["delivery"], "failed", "{listed}");
+    assert_eq!(listed["more"], false);
+
+    // What a schedule would make today, with nothing sent for it.
+    let admin = run(&data, &["key", "create", "--admin"]);
+    let admin = admin
+        .split_whitespace()
+        .find(|word| word.starts_with("ts_"))
+        .unwrap()
+        .to_owned();
+    let as_admin = |method: &str, path: &str, body: Value| {
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        request(&address, Some(&admin), method, path, &body)
+    };
+    let planned = json!({ "name": "", "cron": "0 6 * * *", "timezone": "UTC",
+        "batch": { "template": "listed", "deliver": { "each": true } } });
+    let (status, counted) = as_admin("POST", "/api/v1/schedules/preview/records", planned.clone());
+    assert_eq!(status, 200);
+    let counted: Value = serde_json::from_slice(&counted).unwrap();
+    assert_eq!(counted, json!({ "total": 1, "name": "c1" }));
+    let (status, pdf) = as_admin("POST", "/api/v1/schedules/preview", planned);
+    assert_eq!(status, 200);
+    assert!(pdf.starts_with(b"%PDF"));
+    assert!(mails.try_recv().is_err());
+
+    // What is set up, and a test of each way of sending.
+    let (status, about) = as_admin("GET", "/api/v1/admin/delivery", Value::Null);
+    assert_eq!(status, 200);
+    let about: Value = serde_json::from_slice(&about).unwrap();
+    assert_eq!(about["email"]["from"], "reports@example.com");
+    assert_eq!(about["signing"], Value::Null);
+    assert!(!about.to_string().contains(SECRET));
+    let test = "/api/v1/admin/delivery/test";
+    let (status, _) = as_admin("POST", test, json!({ "email": "me@example.com" }));
+    assert_eq!(status, 200);
+    assert!(next(&mails).contains("A test from TypeSmith"));
+    let (status, _) = as_admin("POST", test, json!({ "webhook": hook_url }));
+    assert_eq!(status, 200);
+    let tried: Value = serde_json::from_str(&next(&hooks).body).unwrap();
+    assert_eq!(tried, json!({ "event": "test" }));
+    let (status, _) = as_admin("POST", test, json!({ "email": "me@elsewhere.org" }));
+    assert_eq!(status, 400);
+    // Only an admin may send one.
+    assert_eq!(
+        ask("POST", test, json!({ "email": "me@example.com" })).0,
+        403
+    );
+
     let (status, batch) = ask(
         "POST",
         "/api/v1/batches",
@@ -342,6 +404,16 @@ fn what_is_made_is_mailed_and_webhooks_are_told() {
         mail.contains("c1@example.com") && mail.contains("filename=\"c1.pdf\""),
         "{mail}"
     );
+
+    // Pages of one, searched by template name, and by status.
+    let page = shown("/api/v1/batches?limit=1".into());
+    assert_eq!(page["batches"].as_array().unwrap().len(), 1);
+    assert_eq!(page["more"], true);
+    let found = shown("/api/v1/batches?search=LIST&status=done&limit=1&offset=1".into());
+    assert_eq!(found["batches"], json!([]), "{found}");
+    let found = shown("/api/v1/batches?search=note".into());
+    assert_eq!(found["batches"][0]["template"], "note");
+    assert_eq!(found["batches"].as_array().unwrap().len(), 1);
 
     // A failure is told to webhooks, and there is nothing to mail.
     let (status, failed) = ask(

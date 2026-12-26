@@ -213,6 +213,7 @@ async function live(draw) {
       }
     }, busy ? 2000 : 15000);
   again(await fill());
+  holder.refresh = fill;
   return holder;
 }
 
@@ -652,6 +653,14 @@ async function account() {
 
 let wanted = "";
 
+/** How what was to be sent went. */
+function deliveryBadge(state) {
+  const [kind, text] = { failed: ["failed", "not delivered"], waiting: ["queued", "sending"], sent: ["done", "delivered"] }[state] ?? [];
+  return kind ? badge(kind, text) : null;
+}
+
+const badges = (...shown) => element("div", { className: "flex flex-wrap gap-1" }, ...shown);
+
 /** How far a batch has come. */
 function progress(b) {
   const ended = b.done + b.failed + b.cancelled;
@@ -664,9 +673,14 @@ function progress(b) {
   );
 }
 
+const PAGE = 20;
+
 /** The batches, newest first, with what may be done to each. */
-async function batches() {
-  const { batches: listed } = await get("/api/v1/batches");
+async function batches(which) {
+  const query = new URLSearchParams({ limit: PAGE, offset: which.page * PAGE });
+  if (which.search) query.set("search", which.search);
+  if (which.status) query.set("status", which.status);
+  const { batches: listed, more } = await get(`/api/v1/batches?${query}`);
   const change = (id, action) => act(async () => {
     await send("POST", `/api/v1/batches/${id}/${action}`);
     await show();
@@ -677,10 +691,10 @@ async function batches() {
     return element("p", { className: "mt-1 max-w-64 text-xs", textContent: [b.failure, first].filter(Boolean).join(" ") });
   };
   const rows = await Promise.all(
-    listed.slice(0, 20).map(async (b) => [
+    listed.map(async (b) => [
       code(b.id.slice(0, 8), b.id),
       `${b.template} ${b.version}`,
-      b.status === "done" && b.failed ? badge("pending", "some failed") : badge(b.status),
+      badges(b.status === "done" && b.failed ? badge("pending", "some failed") : badge(b.status), deliveryBadge(b.delivery)),
       element("div", {}, progress(b), b.failed || b.failure ? await why(b) : null),
       element("span", { className: "whitespace-nowrap", textContent: when(b.created_at) }),
       actions(
@@ -697,9 +711,17 @@ async function batches() {
   return {
     busy: listed.some((b) => b.status === "running"),
     nodes: [
-      element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Batches" }),
-      table(["Batch", "Template", "Status", "Records", "Made", ""], rows, "No batches."),
-    ],
+      table(["Batch", "Template", "Status", "Records", "Made", ""], rows, which.search || which.status || which.page ? "No batch like that." : "No batches."),
+      which.page || more
+        ? element(
+            "div",
+            { className: "mt-3 flex items-center justify-end gap-3" },
+            element("span", { className: HINT, textContent: `Page ${which.page + 1}` }),
+            which.page ? button("Newer", () => which.turn(-1)) : null,
+            more ? button("Older", () => which.turn(1)) : null,
+          )
+        : null,
+    ].filter(Boolean),
   };
 }
 
@@ -731,6 +753,8 @@ async function deliveries() {
   };
 }
 
+const batchesWanted = { search: "", status: "", page: 0 };
+
 async function jobs() {
   const filter = element(
     "select",
@@ -755,7 +779,7 @@ async function jobs() {
       element(
         "div",
         {},
-        badge(j.status),
+        badges(badge(j.status), deliveryBadge(j.delivery)),
         j.attempts > 1 ? element("p", { className: "mt-1 text-xs whitespace-nowrap", textContent: `${j.attempts} attempts` }) : null,
       ),
       element("span", { className: "whitespace-nowrap", textContent: when(j.created_at) }),
@@ -771,12 +795,40 @@ async function jobs() {
       nodes: [table(["Job", "Template", "Status", "Made", "Why it failed", ""], rows, "No jobs."), hint("The newest 200 are listed.")],
     };
   };
+  // Kept apart from what is redrawn, so that typing is not interrupted.
+  const search = element("input", { type: "search", value: batchesWanted.search, placeholder: "Template or id", ariaLabel: "Search batches", className: `w-48! ${FIELD}` });
+  const state = element(
+    "select",
+    { ariaLabel: "Batch status", className: `w-40! ${FIELD}` },
+    ...["", "running", "done", "failed", "cancelled"].map((value) =>
+      element("option", { value, textContent: value || "Every status", selected: value === batchesWanted.status }),
+    ),
+  );
+  const listed = await live(() => batches(batchesWanted));
+  batchesWanted.turn = (by) => {
+    batchesWanted.page = Math.max(0, batchesWanted.page + by);
+    act(listed.refresh);
+  };
+  const narrow = () => {
+    Object.assign(batchesWanted, { search: search.value.trim(), status: state.value, page: 0 });
+    act(listed.refresh);
+  };
+  search.oninput = () => {
+    clearTimeout(search.waiting);
+    search.waiting = setTimeout(narrow, 300);
+  };
+  state.onchange = narrow;
   return [
     heading("Jobs", filter, button("Refresh", () => act(show))),
-    await live(async () => {
-      const parts = await Promise.all([single(), batches(), deliveries()]);
-      return { busy: parts.some((part) => part.busy), nodes: parts.flatMap((part) => part.nodes) };
-    }),
+    await live(single),
+    element(
+      "div",
+      { className: "mt-10 mb-4 flex flex-wrap items-center justify-between gap-3" },
+      element("h2", { className: "text-base font-semibold", textContent: "Batches" }),
+      element("div", { className: "flex flex-wrap gap-2" }, search, state),
+    ),
+    listed,
+    await live(deliveries),
   ];
 }
 
@@ -1228,6 +1280,7 @@ async function schedules() {
   cancel.hidden = true;
   const offer = () => choose.offer(kind.value !== "job");
   const row = (...children) => element("div", { className: "flex flex-wrap gap-3" }, ...children);
+  const preview = element("button", { type: "button", className: SECONDARY, textContent: "Preview" });
   const form = element(
     "form",
     { className: `mb-6 flex flex-col gap-3 px-4 py-5 sm:p-6 ${CARD}` },
@@ -1235,17 +1288,33 @@ async function schedules() {
     row(...times.inputs, zone),
     values,
     ...choose.nodes,
-    element("div", { className: "flex gap-3" }, submit, cancel),
+    element("div", { className: "flex gap-3" }, submit, preview, cancel),
   );
   kind.onchange = offer;
   offer();
+  /** The schedule as the form has it. */
+  const filledIn = () => {
+    const extra = values.value.trim() ? JSON.parse(values.value) : {};
+    const batch = kind.value !== "job";
+    const request = { ...choose.request(extra, batch), template: template.value, ...(batch ? { output: kind.value } : {}) };
+    return { name: name.value, cron: times.cron(), timezone: zone.value, [batch ? "batch" : "job"]: request };
+  };
+  preview.onclick = () => {
+    let note = "";
+    act(async () => {
+      const body = filledIn();
+      // Asked first for a batch, to say how many there would be.
+      const found = body.batch ? await send("POST", "/api/v1/schedules/preview/records", body) : null;
+      await savePdf("/api/v1/schedules/preview", "preview.pdf", JSON.stringify(body));
+      note = found
+        ? `The first of ${found.total.toLocaleString()} records${found.name ? `, ${found.name},` : ""} as of today. Nothing was sent.`
+        : "As of today. Nothing was sent.";
+    }).then(() => note && say(note));
+  };
   form.onsubmit = (event) => {
     event.preventDefault();
     act(async () => {
-      const extra = values.value.trim() ? JSON.parse(values.value) : {};
-      const batch = kind.value !== "job";
-      const request = { ...choose.request(extra, batch), template: template.value, ...(batch ? { output: kind.value } : {}) };
-      const body = { name: name.value, cron: times.cron(), timezone: zone.value, [batch ? "batch" : "job"]: request };
+      const body = filledIn();
       await send(changing ? "PUT" : "POST", `/api/v1/schedules${changing ? `/${changing}` : ""}`, body);
       await show();
     }, "Saved.");
@@ -1337,6 +1406,50 @@ async function schedules() {
   ];
 }
 
+/** What is set up for sending and signing, and a try of each way of sending. */
+async function sending() {
+  const about = await get(admin("delivery"));
+  const line = (label, ok, detail, more = null) =>
+    element(
+      "div",
+      { className: "flex flex-col gap-2 py-4" },
+      element(
+        "div",
+        { className: "flex flex-wrap items-center gap-3" },
+        element("span", { className: "text-sm font-semibold", textContent: label }),
+        ok ? badge("done", "set up") : badge("cancelled", "not set up"),
+        element("span", { className: "text-sm text-gray-500 wrap-anywhere dark:text-gray-400", textContent: detail }),
+      ),
+      more,
+    );
+  const trial = (kind, type, placeholder) => {
+    const to = element("input", { type, placeholder, required: true, ariaLabel: placeholder, className: `sm:max-w-sm ${FIELD}` });
+    const press = element("button", { className: SECONDARY, textContent: "Send a test" });
+    const form = element("form", { className: "flex flex-wrap gap-2" }, to, press);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      press.disabled = true;
+      act(async () => {
+        await send("POST", admin("delivery/test"), { [kind]: to.value });
+      }, `Sent to ${to.value}. Check that it arrived.`).finally(() => (press.disabled = false));
+    };
+    return form;
+  };
+  const { email, webhooks, signing } = about;
+  const until = signing && new Date(signing.until).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return [
+    element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Sending and signing" }),
+    element(
+      "div",
+      { className: `divide-y divide-gray-200 px-4 sm:px-6 dark:divide-white/10 ${CARD}` },
+      line("Email", email, email ? `${email.from} through ${email.through}. To: ${email.domains.join(", ") || "no domain is allowed"}.` : "Add [email] to config.toml.", email && trial("email", "email", "Address to send a test to")),
+      line("Webhooks", webhooks, webhooks ? `To: ${webhooks.hosts.join(", ") || "no host is allowed"}.` : "Add [webhooks] to config.toml.", webhooks && trial("webhook", "url", "URL to send a test to")),
+      line("Signing", signing && !signing.unusable, signing ? `${signing.name}, until ${until}. ${signing.unusable ?? ""}` : "Add [signing] to config.toml."),
+    ),
+    hint("These are read from config.toml when the server starts."),
+  ];
+}
+
 async function settings() {
   const [shown, automatic] = await Promise.all([get(admin("settings")), get(admin("auto-approve"))]);
   const accepting = element("input", { type: "checkbox", checked: automatic.server, className: "size-4 accent-indigo-600" });
@@ -1400,6 +1513,7 @@ async function settings() {
     hint(
       `Listening on ${shown.listen}. Data in ${shown.data_dir}. PDFs of jobs in ${shown.storage === "s3" ? "S3" : "the data folder"}. Connections: ${shown.connections.join(", ") || "none"}. These are set in config.toml.`,
     ),
+    ...(await sending()),
   ];
 }
 

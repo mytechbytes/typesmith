@@ -3,6 +3,7 @@
 //! missed while it was off is made up.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -23,12 +24,14 @@ use serde_json::{Value, json};
 use crate::batch;
 use crate::cron::Cron;
 use crate::http::{
-    Server, accept_job, answered, checked_job, internal, parsed, permitted, rejected, store, told,
+    Server, accept_job, answered, checked_job, found, internal, parsed, permitted, rejected, store,
+    told,
 };
 use crate::jobs::now;
 use crate::keys::Permissions;
 use crate::protect::Protect;
-use crate::render::{Failure, Kind};
+use crate::render::{Failure, Job, Kind};
+use crate::source;
 use crate::store::{Store, database};
 
 /// The runs kept of each schedule.
@@ -666,6 +669,91 @@ fn planned(
     })
 }
 
+/// What a schedule would render if it ran today: one PDF, and for a batch how
+/// many there would be and which this one is. Nothing is sent anywhere, and the
+/// PDF is neither protected nor signed.
+struct Sample {
+    folder: PathBuf,
+    data: Option<String>,
+    params: Option<String>,
+    total: usize,
+    name: Option<String>,
+}
+
+async fn sample(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Sample, Failure> {
+    let wanted: Wanted = parsed(&body.map_err(rejected)?)?;
+    let bad = |message: String| Failure::new(Kind::BadRequest, message);
+    let zone = zone_of(&wanted.timezone).map_err(bad)?;
+    let fill = |request: &RawValue| filled(request.get(), now(), &zone).map_err(bad);
+    match (wanted.job, wanted.batch) {
+        (Some(job), None) => {
+            let (job, _) = checked_job(server, Ok(Bytes::from(fill(&job)?)))?;
+            let (_, folder) = found(server, &job.template, Some(&job.version))?;
+            Ok(Sample {
+                folder,
+                data: job.data,
+                params: job.params,
+                total: 1,
+                name: None,
+            })
+        }
+        (None, Some(batch)) => {
+            let first = batch::first(server, fill(&batch)?.as_bytes()).await?;
+            Ok(Sample {
+                folder: first.folder,
+                data: first.record.data,
+                params: first.record.params,
+                total: first.total,
+                name: first.record.name,
+            })
+        }
+        _ => Err(bad("Give either job or batch.".into())),
+    }
+}
+
+/// How many records a batch schedule would have today.
+async fn count(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let counted = async {
+        scheduler(&server, &headers)?;
+        let sample = sample(&server, body).await?;
+        Ok(serde_json::json!({ "total": sample.total, "name": sample.name }))
+    };
+    answered(counted.await)
+}
+
+async fn preview(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let drawn = async {
+        scheduler(&server, &headers)?;
+        let Sample {
+            folder,
+            data,
+            params,
+            ..
+        } = sample(&server, body).await?;
+        let params = params
+            .map(|p| serde_json::from_str(&p))
+            .transpose()
+            .map_err(|e| internal(e.to_string()))?;
+        let data = source::data(&server.database, &folder, data, params).await?;
+        server.pool.render(&Job { folder, data }).await
+    };
+    match drawn.await {
+        Ok(rendered) => {
+            let kind = [(header::CONTENT_TYPE, "application/pdf")];
+            (kind, rendered.pdf).into_response()
+        }
+        Err(failure) => answered(Err(failure)),
+    }
+}
+
 /// What a password is shown as.
 const HIDDEN: &str = "********";
 
@@ -883,6 +971,8 @@ async fn act(
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
         .route("/api/v1/schedules", get(list).post(create))
+        .route("/api/v1/schedules/preview", post(preview))
+        .route("/api/v1/schedules/preview/records", post(count))
         .route(
             "/api/v1/schedules/{id}",
             get(show).put(replace).delete(delete),

@@ -421,3 +421,17 @@ read as a number or yes/no only where the template says it is one, in its schema
 or parameters; otherwise it is text. Nested data fields cannot be given in CSV.
 A `password` column must be filled in on every row.
 
+## Checking before and after
+
+- **Preview** on a schedule renders what it would make today, the first record
+  for a batch, as a download. Nothing is sent, and the PDF is neither protected
+  nor signed.
+- **Settings** shows what email, webhooks and signing are set up, and lets an
+  admin send a test email or webhook (an event named `test`), only to what
+  `config.toml` allows.
+- **Jobs** shows beside each job and batch whether what it sent was delivered,
+  is still sending, or was not delivered.
+- Batches can be searched by template name or id, narrowed by status, and paged.
+  `GET /api/v1/batches` takes `search`, `status`, `limit` (100 at most) and
+  `offset`, and answers `more` when there are older ones.
+

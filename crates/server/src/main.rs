@@ -554,7 +554,7 @@ fn batch_command(words: &[String]) -> Result<(), String> {
     let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
     match (action.as_str(), plain.as_slice()) {
         ("list", []) => {
-            for b in store.batches(None)? {
+            for b in store.batches(None, &batch::Which::default())?.0 {
                 println!(
                     "{}  {}  {} {}  {}  done={}/{} failed={}  {}",
                     b.id,

@@ -66,6 +66,9 @@ pub struct State {
     /// Why it failed, or why the last attempt did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Value>,
+    /// failed, waiting or sent: how what was to be sent for it went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
     /// The key that asked for it.
     #[serde(skip)]
     pub key: String,
@@ -104,6 +107,7 @@ fn state(row: &Row) -> rusqlite::Result<State> {
             .get::<_, Option<String>>(7)?
             .and_then(|text| serde_json::from_str(&text).ok()),
         key: row.get(8)?,
+        delivery: row.get(9)?,
     })
 }
 
@@ -169,7 +173,10 @@ impl Store {
     pub fn job(&self, id: &str) -> Result<Option<State>, String> {
         self.db
             .query_row(
-                &format!("select {COLUMNS} from jobs where id = ?1"),
+                &format!(
+                    "select {COLUMNS}, {} from jobs where id = ?1",
+                    delivery::summary("jobs.id")
+                ),
                 [id],
                 state,
             )
@@ -182,10 +189,11 @@ impl Store {
         let mut query = self
             .db
             .prepare(&format!(
-                "select {COLUMNS} from jobs
+                "select {COLUMNS}, {} from jobs
                  where batch is null
                    and (?1 is null or key_id = ?1) and (?2 is null or status = ?2)
-                 order by rowid desc limit 200"
+                 order by rowid desc limit 200",
+                delivery::summary("jobs.id")
             ))
             .map_err(database)?;
         let rows = query

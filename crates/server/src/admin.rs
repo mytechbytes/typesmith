@@ -47,6 +47,8 @@ pub fn routes() -> Router<Arc<Server>> {
             get(settings).patch(change_settings),
         )
         .route("/api/v1/admin/restart", post(restart))
+        .route("/api/v1/admin/delivery", get(delivery))
+        .route("/api/v1/admin/delivery/test", post(test_delivery))
         .route("/api/v1/admin/connections", get(connections))
         .route(
             "/api/v1/admin/connections/{name}",
@@ -191,6 +193,56 @@ async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respon
             "restart_needed": next(&server)?.limits() != server.limits,
         }))
     }))
+}
+
+/// What is set up for sending and signing, as the running server has it.
+async fn delivery(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(admin(&server, &headers).map(|_| {
+        let mut about = server.delivery.about();
+        about["signing"] = server.signer.as_ref().map_or(Value::Null, |signer| {
+            let (name, until, unusable) = signer.about();
+            json!({ "name": name, "until": until, "unusable": unusable })
+        });
+        about
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Test {
+    email: Option<String>,
+    webhook: Option<String>,
+}
+
+/// Sends one thing now, to where the settings allow, and says how it went.
+async fn test_delivery(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let tried = async {
+        let key = admin(&server, &headers)?;
+        let sent = match body_of(body)? {
+            Test {
+                email: Some(to),
+                webhook: None,
+            } => {
+                println!("admin key={key} test email");
+                server.delivery.test_mail(&to).await
+            }
+            Test {
+                email: None,
+                webhook: Some(to),
+            } => {
+                println!("admin key={key} test webhook");
+                server.delivery.test_hook(&to).await
+            }
+            _ => Err("Give either email or webhook.".into()),
+        };
+        sent.map_err(refused)?;
+        Ok(json!({ "sent": true }))
+    };
+    answered(tried.await)
 }
 
 async fn templates(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {

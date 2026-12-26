@@ -2,12 +2,13 @@
 //! PDFs or one PDF of them all.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, Path as Parts, State};
+use axum::extract::{DefaultBodyLimit, Path as Parts, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -135,6 +136,9 @@ pub struct Batch {
     pub failed: u32,
     pub cancelled: u32,
     pub waiting: u32,
+    /// failed, waiting or sent: how what was to be sent for it went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
     #[serde(skip)]
     pub key: String,
 }
@@ -179,6 +183,7 @@ fn batch(row: &Row) -> rusqlite::Result<Batch> {
         failed: row.get(11)?,
         cancelled: row.get(12)?,
         waiting: row.get(13)?,
+        delivery: row.get(14)?,
     })
 }
 
@@ -251,8 +256,9 @@ impl Store {
         self.db
             .query_row(
                 &format!(
-                    "select {COLUMNS} from batches b left join jobs j on j.batch = b.id
-                     where b.id = ?1 group by b.id"
+                    "select {COLUMNS}, {} from batches b left join jobs j on j.batch = b.id
+                     where b.id = ?1 group by b.id",
+                    delivery::summary("b.id")
                 ),
                 [id],
                 batch,
@@ -261,18 +267,33 @@ impl Store {
             .map_err(database)
     }
 
-    /// The newest first, of one key or of all.
-    pub fn batches(&self, key: Option<&str>) -> Result<Vec<Batch>, String> {
+    /// The newest first, of one key or of all, and whether there are older.
+    pub fn batches(&self, key: Option<&str>, which: &Which) -> Result<(Vec<Batch>, bool), String> {
+        let limit = which.limit.unwrap_or(100).clamp(1, 100);
         let mut query = self
             .db
             .prepare(&format!(
-                "select {COLUMNS} from batches b left join jobs j on j.batch = b.id
-                 where ?1 is null or b.key_id = ?1
-                 group by b.id order by b.rowid desc limit 100"
+                "select {COLUMNS}, {} from batches b left join jobs j on j.batch = b.id
+                 where (?1 is null or b.key_id = ?1) and (?2 is null or b.status = ?2)
+                     and (?3 = '' or instr(lower(b.template), lower(?3)) > 0
+                          or instr(b.id, lower(?3)) = 1)
+                 group by b.id order by b.rowid desc limit ?4 offset ?5",
+                delivery::summary("b.id")
             ))
             .map_err(database)?;
-        let rows = query.query_map([key], batch).map_err(database)?;
-        rows.collect::<Result<_, _>>().map_err(database)
+        // One more than asked for says whether there is another page.
+        let asked = params![
+            key,
+            which.status.as_deref(),
+            which.search.as_deref().unwrap_or_default().trim(),
+            limit + 1,
+            which.offset.unwrap_or(0),
+        ];
+        let rows = query.query_map(asked, batch).map_err(database)?;
+        let mut found: Vec<Batch> = rows.collect::<Result<_, _>>().map_err(database)?;
+        let more = found.len() > limit as usize;
+        found.truncate(limit as usize);
+        Ok((found, more))
     }
 
     fn problems(&self, id: &str) -> Result<Vec<Problem>, String> {
@@ -859,6 +880,34 @@ pub(crate) async fn accept(
         "template": template, "version": version }))
 }
 
+/// The first record a batch would have, to be looked at before it is sent.
+pub(crate) struct First {
+    pub folder: PathBuf,
+    pub record: Record,
+    pub total: usize,
+}
+
+pub(crate) async fn first(server: &Server, body: &[u8]) -> Result<First, Failure> {
+    let request: Request = parsed(body)?;
+    let (_, folder) = found(server, &request.template, request.version.as_deref())?;
+    let report = Report::load(&folder).map_err(|e| Failure::new(Kind::TemplateError, e))?;
+    let shared = request.params.unwrap_or_default();
+    let mut records = match request.records {
+        Some(sent) => given(report.as_ref(), &shared, sent)?,
+        None => listed(server, report.as_ref(), &shared, false).await?,
+    };
+    let total = records.len();
+    if records.is_empty() {
+        let message = "There are no records to render.";
+        return Err(Failure::new(Kind::NoData, message));
+    }
+    Ok(First {
+        folder,
+        record: records.swap_remove(0),
+        total,
+    })
+}
+
 /// What can be seen to be wrong with a batch that is to be sent later.
 pub(crate) fn check(server: &Server, body: &[u8]) -> Result<(), Failure> {
     let request: Request = parsed(body)?;
@@ -934,11 +983,26 @@ fn whole(server: &Server, batch: &Batch) -> Result<Value, Failure> {
     Ok(value)
 }
 
-async fn list(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+/// Which batches are asked for.
+#[derive(Default, Deserialize)]
+pub struct Which {
+    status: Option<String>,
+    /// Part of a template's name, or the start of an id.
+    search: Option<String>,
+    /// 100 if not given, which is also the most.
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+async fn list(
+    State(server): State<Arc<Server>>,
+    Query(which): Query<Which>,
+    headers: HeaderMap,
+) -> Response {
     let result = reader(&server, &headers).and_then(|(key, held)| {
         let own = (!sees_all(held)).then_some(key.as_str());
-        let batches = store(&server)?.batches(own).map_err(internal)?;
-        Ok(json!({ "batches": told(&batches)? }))
+        let (batches, more) = store(&server)?.batches(own, &which).map_err(internal)?;
+        Ok(json!({ "batches": told(&batches)?, "more": more }))
     });
     answered(result)
 }
