@@ -1,4 +1,5 @@
 import {
+  Database,
   Volume2,
   Eraser,
   Magnet,
@@ -55,6 +56,7 @@ export const commands: Record<string, Command> = {
 
   print: { label: "Print", icon: Printer, keys: "Mod+P", help: "Print the document from your PDF viewer", needsDocument: doc },
   templates: { label: "Templates", icon: BookMarked, help: "Create from a template", later: 6 },
+  connections: { label: "Connections", icon: Database, help: "Saved connections to JSON, CSV, web and database data" },
   publish: { label: "Publish", icon: FileDown, help: "Publish to TypeSmith Server", needsDocument: doc },
   cut: { label: "Cut", icon: Scissors, keys: "Mod+X", help: "Cut the selection", needsDocument: doc },
   copy: { label: "Copy", icon: Copy, keys: "Mod+C", help: "Copy the selection", needsDocument: doc },
@@ -128,7 +130,7 @@ export interface Group {
 export const ribbon: Record<string, Group[]> = {
   File: [
     { name: "Document", items: ["new", "fromTemplate", "open", "save", "saveAs", "saveAll", "close"] },
-    { name: "Output", items: ["exportPdf", "print", "publish"] },
+    { name: "Output", items: ["exportPdf", "print", "publish", "connections"] },
     { name: "More", items: ["properties", "templates"] },
   ],
   Home: [

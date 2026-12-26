@@ -52,6 +52,7 @@ import { Reader } from "./Reader";
 import { CommandSearch } from "./CommandSearch";
 import { ExportDialog, type ExportChoice } from "./ExportDialog";
 import { PublishDialog } from "./PublishDialog";
+import { ConnectionsDialog } from "./ConnectionsDialog";
 import { HelpDialog } from "./HelpDialog";
 import type { Entry } from "./search";
 import { hush, speak } from "./speech";
@@ -573,6 +574,7 @@ export function App() {
   const [exporting, setExporting] = useState(false);
   const [help, setHelp] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const publishSecret = useRef({ key: "", password: "" });
   /** Says that output carries tracked changes as if accepted. */
   const noteAccepted = () => {
@@ -895,6 +897,7 @@ export function App() {
         exportPdf: () => {
           if (open.current) setExporting(true);
         },
+        connections: () => setConnecting(true),
         publish: () => {
           if (open.current) setPublishing(true);
         },
@@ -1293,10 +1296,10 @@ export function App() {
     setDataRevision((r) => r + 1);
     void render(performance.now());
   };
-  const changeData = (command: "save_data" | "load_data" | "load_schema", args: Record<string, unknown> = {}) =>
+  const changeData = (command?: "save_data" | "load_data" | "load_schema", args: Record<string, unknown> = {}) =>
     run(async () => {
       if (!open.current) return;
-      await invoke(command, { id: open.current.id, ...args });
+      if (command) await invoke(command, { id: open.current.id, ...args });
       // Loading may have saved the document first.
       const next = await invoke<Snapshot>("state");
       refreshData();
@@ -1323,6 +1326,7 @@ export function App() {
         load={() => changeData("load_data")}
         reload={refreshData}
         loadSchema={() => changeData("load_schema")}
+        connections={() => setConnecting(true)}
         setup={(next) => onDocument("data_field", { op: { op: "setup", at: cursor, setup: next } })}
       />
     ),
@@ -1725,6 +1729,9 @@ export function App() {
           keepData={(text) => run(async () => void (await invoke("save_data", { id: document.id, text })))}
           close={() => setPublishing(false)}
         />
+      )}
+      {connecting && (
+        <ConnectionsDialog document={document?.id ?? null} used={() => changeData()} close={() => setConnecting(false)} />
       )}
       {help && <HelpDialog close={() => setHelp(false)} />}
 

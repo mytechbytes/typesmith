@@ -2,6 +2,7 @@
 
 mod changes;
 mod comments;
+mod connections;
 mod data;
 mod menu;
 mod output;
@@ -897,6 +898,7 @@ fn main() {
                 .map(PathBuf::from)
                 .or_else(|| app.path().app_data_dir().ok());
             app.manage(proofing::Proofing::default());
+            app.manage(connections::Connections::new(data.clone()));
             app.manage(App {
                 workspace: Mutex::new(Workspace::new(data)),
                 renderer: Mutex::new(Renderer::new()),
@@ -945,6 +947,13 @@ fn main() {
             output::print_document,
             publish::publish_document,
             publish::published_data,
+            connections::connection_list,
+            connections::connection_save,
+            connections::connection_delete,
+            connections::connection_test,
+            connections::connection_preview,
+            connections::connection_file,
+            connections::connection_use,
             apply,
             fragment,
             format,

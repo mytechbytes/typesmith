@@ -144,6 +144,15 @@ pub async fn data_field(handle: AppHandle, id: u32, mut op: DataOp) -> Result<Sn
     Ok(snapshot(&workspace, Some(to)))
 }
 
+/// What the document's data file holds, if it has one.
+pub(crate) fn text(app: &App, id: u32) -> Result<Option<String>, String> {
+    let workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab(id).map_err(|e| e.to_string())?;
+    Ok(name_of(tab)
+        .and_then(|file| beside(tab, &file))
+        .and_then(|path| std::fs::read_to_string(path).ok()))
+}
+
 #[tauri::command]
 pub fn save_data(app: State<App>, id: u32, text: String) -> Result<(), String> {
     let workspace = app.workspace.lock().unwrap();

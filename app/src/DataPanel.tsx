@@ -17,11 +17,12 @@ interface Props {
   load: () => void;
   reload: () => void;
   loadSchema: () => void;
+  connections: () => void;
   /** Writes the parameters and settings into the document. */
   setup: (next: DataSetup) => void;
 }
 
-export function DataPanel({ info, selected, disabled, insert, change, remove, save, load, reload, loadSchema, setup }: Props) {
+export function DataPanel({ info, selected, disabled, insert, change, remove, save, load, reload, loadSchema, connections, setup }: Props) {
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState<string | null>(null);
   const [path, setPath] = useState("");
@@ -142,6 +143,7 @@ export function DataPanel({ info, selected, disabled, insert, change, remove, sa
         Save data
       </button>
       <button onClick={load}>Load JSON file…</button>
+      <button onClick={connections}>Data from a connection…</button>
       <button disabled={!info.file} onClick={reload}>
         Reload
       </button>

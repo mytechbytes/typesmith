@@ -175,6 +175,20 @@ footer { display: flex; gap: 12px; align-items: center; padding: 2px 12px; borde
 .package-bar button { flex: none; display: flex; align-items: center; gap: 4px; }
 .dialog.templates { width: 460px; }
 .dialog.publish { width: 460px; }
+.dialog.connections { width: 720px; max-width: 94vw; height: 90vh; }
+.connections .columns { display: flex; gap: 12px; min-height: 0; flex: 1; }
+.connections nav { display: flex; flex-direction: column; gap: 4px; width: 170px; flex: none; overflow: auto; }
+.connections nav button { display: flex; flex-direction: column; flex: none; align-items: flex-start; text-align: left; overflow-wrap: anywhere; }
+.connections nav button[aria-pressed="true"] { border-color: #3b6fd4; box-shadow: 0 0 0 1px #3b6fd4; }
+.connections nav small { opacity: 0.7; }
+.connections form { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; overflow: auto; padding-right: 4px; }
+.connections form > * { flex: none; }
+.connections .dialog label > input:not([type]), .connections label > input:not([type="checkbox"], [type="number"]), .connections label > select { margin-left: auto; width: 320px; max-width: 60%; }
+.connections label.stacked { flex-direction: column; align-items: stretch; gap: 4px; }
+.connections textarea { font: 12px ui-monospace, monospace; }
+.connections .row { display: flex; align-items: center; gap: 8px; }
+.connections .row label { flex: 1; }
+.connections pre { margin: 0; max-height: 180px; overflow: auto; padding: 8px; border: 1px solid var(--line); font: 12px ui-monospace, monospace; }
 .publish p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .publish .problem { color: #c62828; }
 .publish textarea { flex: none; font: 12px ui-monospace, monospace; }
