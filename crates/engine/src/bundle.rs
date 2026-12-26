@@ -82,7 +82,8 @@ fn queries(root: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<(), Strin
     };
     let manifest: toml::Table = text.parse().map_err(|e| format!("{MANIFEST}: {e}"))?;
     let entries = manifest.get("queries").and_then(|q| q.as_table());
-    for entry in entries.into_iter().flat_map(|t| t.values()) {
+    let batch = manifest.get("batch");
+    for entry in entries.into_iter().flat_map(|t| t.values()).chain(batch) {
         if let Some(file) = entry.get("file").and_then(|f| f.as_str()) {
             out.insert(
                 file.trim_start_matches("./").to_owned(),

@@ -21,6 +21,18 @@ struct Manifest {
     #[serde(default)]
     params: toml::Table,
     queries: toml::Table,
+    /// The records of a batch.
+    batch: Option<toml::Table>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchEntry {
+    file: Option<String>,
+    records: Option<String>,
+    path: Option<String>,
+    /// The column that names each record's PDF.
+    name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -70,7 +82,7 @@ pub enum Source {
     Column { query: String, column: String },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Query {
     pub name: String,
     pub rows: Rows,
@@ -83,7 +95,7 @@ pub struct Query {
     pub path: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Param {
     name: String,
     kind: ParamKind,
@@ -114,7 +126,19 @@ pub struct Report {
     pub connection: String,
     params: Vec<Param>,
     pub queries: Vec<Query>,
+    batch: Option<Batch>,
 }
+
+/// The query whose rows each become one record of a batch.
+#[derive(Debug, Clone)]
+pub struct Batch {
+    query: Query,
+    /// The column that names each record's PDF, empty for none.
+    pub name: String,
+}
+
+/// The name the batch's rows go by when it is run.
+pub const BATCH: &str = "batch";
 
 fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
@@ -333,6 +357,50 @@ pub(crate) fn placeholders(sql: &str, dialect: Dialect) -> Result<(String, Vec<S
     Ok((out, sources))
 }
 
+/// Reads `[batch]`, which may use the parameters but no other query.
+fn batch(
+    entry: toml::Table,
+    params: &[Param],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Batch, String> {
+    let entry: BatchEntry = entry.try_into().map_err(|e| format!("[batch]: {e}"))?;
+    if params.iter().any(|p| p.name == BATCH) {
+        return Err(format!(
+            "A report with [batch] cannot take a parameter {BATCH}."
+        ));
+    }
+    let (sql, text, sources) = match &entry.file {
+        Some(file) => {
+            let text = read(file)?;
+            let (sql, sources) =
+                placeholders(&text, written_as(&text)).map_err(|e| format!("{file}: {e}"))?;
+            (Some(sql), text, sources)
+        }
+        None => (None, String::new(), Vec::new()),
+    };
+    for source in &sources {
+        match source {
+            Source::Param(p) if params.iter().any(|known| known.name == *p) => {}
+            Source::Param(p) => return Err(format!("[batch]: :{p} is not a parameter.")),
+            Source::Column { .. } => {
+                return Err("[batch] can use parameters only.".into());
+            }
+        }
+    }
+    Ok(Batch {
+        query: Query {
+            name: BATCH.into(),
+            rows: Rows::Many,
+            sql,
+            text,
+            sources,
+            records: entry.records.unwrap_or_default(),
+            path: entry.path.unwrap_or_default(),
+        },
+        name: entry.name.unwrap_or_default(),
+    })
+}
+
 /// A default written in the manifest.
 fn defaulted(kind: ParamKind, value: &toml::Value) -> Option<Value> {
     let text = match (kind, value) {
@@ -471,11 +539,46 @@ impl Report {
         if queries.is_empty() {
             return Err(format!("{MANIFEST} has no queries."));
         }
+        let batch = match manifest.batch {
+            Some(entry) => Some(batch(entry, &params, read)?),
+            None => None,
+        };
         Ok(Self {
             connection: manifest.connection,
             params,
             queries,
+            batch,
         })
+    }
+
+    pub fn has_batch(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    /// The report that lists a batch's records, under [`BATCH`], and the column
+    /// that names them. Only what its query reads has to be given.
+    pub fn batch(&self) -> Option<(Report, &str)> {
+        let batch = self.batch.as_ref()?;
+        let read = |name: &str| {
+            let placed = format!("{{{name}}}");
+            batch.query.path.contains(&placed)
+                || batch
+                    .query
+                    .sources
+                    .iter()
+                    .any(|s| *s == Source::Param(name.to_owned()))
+        };
+        let params = self.params.iter().map(|p| Param {
+            required: p.required && read(&p.name),
+            ..p.clone()
+        });
+        let report = Report {
+            connection: self.connection.clone(),
+            params: params.collect(),
+            queries: vec![batch.query.clone()],
+            batch: None,
+        };
+        Some((report, &batch.name))
     }
 
     /// Each parameter, with a value to show where it goes.
@@ -548,6 +651,9 @@ pub struct Definition {
     pub params: Vec<ParamDefinition>,
     #[serde(default)]
     pub entries: Vec<EntryDefinition>,
+    /// The batch's query, kept as it is. Its `name` is the naming column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<EntryDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -626,10 +732,30 @@ impl Definition {
                 })
             })
             .collect::<Result<_, String>>()?;
+        let batch = read
+            .batch
+            .map(|entry| {
+                let entry: BatchEntry = entry.try_into().map_err(|e| format!("[batch]: {e}"))?;
+                let sql = match &entry.file {
+                    Some(file) => std::fs::read_to_string(folder.join(file))
+                        .map_err(|e| format!("Cannot read {file}: {e}"))?,
+                    None => String::new(),
+                };
+                Ok::<_, String>(EntryDefinition {
+                    name: entry.name.unwrap_or_default(),
+                    rows: Rows::Many,
+                    sql,
+                    records: entry.records.unwrap_or_default(),
+                    path: entry.path.unwrap_or_default(),
+                    file: entry.file.unwrap_or_default(),
+                })
+            })
+            .transpose()?;
         Ok(Some(Self {
             connection: read.connection,
             params,
             entries,
+            batch,
         }))
     }
 
@@ -697,6 +823,30 @@ impl Definition {
             manifest.insert("params".into(), params.into());
         }
         manifest.insert("queries".into(), entries.into());
+        if let Some(wanted) = &self.batch {
+            let mut entry = toml::Table::new();
+            if !wanted.sql.trim().is_empty() {
+                let file = match wanted.file.is_empty() {
+                    true => format!("{queries}/{BATCH}.sql"),
+                    false => wanted.file.clone(),
+                };
+                if files.iter().any(|(taken, _)| *taken == file) {
+                    return Err(format!("{file} is used by a query already."));
+                }
+                entry.insert("file".into(), text(&file));
+                files.push((file, format!("{}\n", wanted.sql.trim_end())));
+            }
+            for (key, value) in [
+                ("records", &wanted.records),
+                ("path", &wanted.path),
+                ("name", &wanted.name),
+            ] {
+                if !value.trim().is_empty() {
+                    entry.insert(key.into(), text(value.trim()));
+                }
+            }
+            manifest.insert("batch".into(), entry.into());
+        }
         let manifest = toml::to_string(&manifest).map_err(|e| e.to_string())?;
         Report::parse(&manifest, |name| {
             files
@@ -715,6 +865,39 @@ mod tests {
 
     fn pg(sql: &str) -> Result<(String, Vec<Source>), String> {
         placeholders(sql, Dialect::Postgres)
+    }
+
+    #[test]
+    fn a_batch_needs_only_what_its_query_reads_and_is_kept_when_edited() {
+        let manifest = "connection = \"c\"
+[params]
+month = { type = \"text\", required = true }
+id = { type = \"number\", required = true }
+[queries.one]
+file = \"one.sql\"
+rows = \"one\"
+[batch]
+file = \"batch.sql\"
+name = \"no\"
+";
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("report.toml"), manifest).unwrap();
+        std::fs::write(folder.path().join("one.sql"), "select :id as id").unwrap();
+        std::fs::write(folder.path().join("batch.sql"), "select :month as month").unwrap();
+        let report = Report::load(folder.path()).unwrap().unwrap();
+        let (batch, name) = report.batch().unwrap();
+        assert_eq!(name, "no");
+        let given = |json: &str| serde_json::from_str::<BTreeMap<_, _>>(json).unwrap();
+        assert!(batch.values(&given(r#"{"month":"May"}"#)).is_ok());
+        assert!(batch.values(&given("{}")).is_err());
+        assert!(report.values(&given(r#"{"month":"May"}"#)).is_err());
+
+        let edited = Definition::read(folder.path(), "report.toml")
+            .unwrap()
+            .unwrap();
+        let (written, files) = edited.written("queries").unwrap();
+        assert!(written.contains("[batch]") && written.contains("name = \"no\""));
+        assert!(files.iter().any(|(file, _)| file == "batch.sql"));
     }
 
     #[test]
@@ -824,6 +1007,7 @@ mod tests {
     #[test]
     fn a_definition_is_written_and_read_back() {
         let definition = Definition {
+            batch: None,
             connection: "billing".into(),
             params: vec![ParamDefinition {
                 name: "no".into(),

@@ -3,12 +3,14 @@
 mod accounts;
 mod admin;
 mod backup;
+mod batch;
 mod config;
 mod database;
 mod example;
 mod http;
 mod jobs;
 mod keys;
+mod merge;
 mod metrics;
 mod outputs;
 mod page;
@@ -61,6 +63,9 @@ Usage:
   typesmith-server job list [--status <status>]
   typesmith-server job retry <id>
   typesmith-server job cancel <id>
+  typesmith-server batch list
+  typesmith-server batch retry <id>
+  typesmith-server batch cancel <id>
   typesmith-server backup <file.zip>
   typesmith-server restore <file.zip>
   typesmith-server render <template folder or report file> [--data <file.json> | --params <file.json>] -o <file.pdf> [--data-dir <folder>]
@@ -450,6 +455,41 @@ fn user(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn batch_command(words: &[String]) -> Result<(), String> {
+    let (action, rest) = words.split_first().ok_or(USAGE)?;
+    let arguments = Arguments::read(rest, &["--config", "--data-dir"], &[])?;
+    let mut store = Store::open(&arguments.config()?.data_dir)?;
+    let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
+    match (action.as_str(), plain.as_slice()) {
+        ("list", []) => {
+            for b in store.batches(None)? {
+                println!(
+                    "{}  {}  {} {}  {}  done={}/{} failed={}  {}",
+                    b.id,
+                    b.status,
+                    b.template,
+                    b.version,
+                    b.output,
+                    b.done,
+                    b.total,
+                    b.failed,
+                    b.created_at
+                );
+            }
+        }
+        ("retry", [id]) => match store.retry_batch(id)? {
+            true => println!("Queued {id} again."),
+            false => return Err("No batch with that id has anything to retry.".into()),
+        },
+        ("cancel", [id]) => match store.cancel_batch(id)? {
+            true => println!("Cancelled {id}."),
+            false => return Err("No unfinished batch has that id.".into()),
+        },
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
 fn job(words: &[String]) -> Result<(), String> {
     let (action, rest) = words.split_first().ok_or(USAGE)?;
     let arguments = Arguments::read(rest, &["--config", "--data-dir", "--status"], &[])?;
@@ -587,6 +627,7 @@ fn run() -> Result<(), String> {
         "key" => key(rest),
         "user" => user(rest),
         "job" => job(rest),
+        "batch" => batch_command(rest),
         "backup" | "restore" => copy(command, rest),
         // A restart drops everything and reads the settings again, so it needs
         // nothing outside the server to start it.

@@ -29,6 +29,7 @@ struct File {
     job_retry_seconds: Option<usize>,
     job_hours: Option<usize>,
     max_queued_jobs: Option<usize>,
+    max_batch_records: Option<usize>,
     admin_page: Option<bool>,
     s3: Option<S3>,
     #[serde(default)]
@@ -101,7 +102,7 @@ pub struct Config {
 }
 
 /// The limits an admin may change over HTTP, with the least and most of each.
-pub const EDITABLE: [(&str, u64, u64); 11] = [
+pub const EDITABLE: [(&str, u64, u64); 12] = [
     ("workers", 1, 512),
     ("timeout_seconds", 1, 3600),
     ("max_request_bytes", 1_000, 2_000_000_000),
@@ -113,6 +114,7 @@ pub const EDITABLE: [(&str, u64, u64); 11] = [
     ("job_retry_seconds", 1, 3600),
     ("job_hours", 1, 87_600),
     ("max_queued_jobs", 1, 10_000_000),
+    ("max_batch_records", 1, 1_000_000),
 ];
 
 /// Where an admin's changes are kept, in the data folder. The settings file is
@@ -235,6 +237,7 @@ impl Config {
             ("job_retry_seconds", file.job_retry_seconds),
             ("job_hours", file.job_hours),
             ("max_queued_jobs", file.max_queued_jobs),
+            ("max_batch_records", file.max_batch_records),
         ]
         .into_iter()
         .filter_map(|(name, value)| value.map(|_| name))
@@ -269,6 +272,12 @@ impl Config {
                 file.max_queued_jobs,
                 10_000,
                 changed("max_queued_jobs"),
+            )? as u64,
+            max_batch_records: number(
+                "max_batch_records",
+                file.max_batch_records,
+                10_000,
+                changed("max_batch_records"),
             )? as u64,
         };
         Ok(Self {
@@ -324,6 +333,7 @@ impl Config {
             ("job_retry_seconds", jobs.retry_seconds),
             ("job_hours", jobs.keep_hours),
             ("max_queued_jobs", jobs.max_queued),
+            ("max_batch_records", jobs.max_batch_records),
         ])
     }
 

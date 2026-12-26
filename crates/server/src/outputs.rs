@@ -36,8 +36,12 @@ pub enum Outputs {
     Bucket { store: AmazonS3, prefix: String },
 }
 
+/// A job's PDF goes by its id; a batch's output says what it is.
 fn name(id: &str) -> String {
-    format!("{id}.pdf")
+    match id.contains('.') {
+        true => id.to_owned(),
+        false => format!("{id}.pdf"),
+    }
 }
 
 impl Outputs {
@@ -79,7 +83,7 @@ impl Outputs {
         match self {
             Self::Folder(folder) => {
                 let path = folder.join(name(id));
-                let part = path.with_extension("part");
+                let part = folder.join(format!("{}.part", name(id)));
                 let written = std::fs::File::create(&part).and_then(|mut file| {
                     file.write_all(&pdf)?;
                     file.sync_all()?;

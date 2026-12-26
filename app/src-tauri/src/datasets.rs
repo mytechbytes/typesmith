@@ -289,6 +289,7 @@ mod tests {
             connection: "c".into(),
             params: Vec::new(),
             entries: vec![entry("a"), entry("b")],
+            batch: None,
         };
         write(folder.path(), &definition).unwrap();
         let there = |name: &str| folder.path().join(name).exists();

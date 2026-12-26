@@ -62,8 +62,16 @@ pub fn backup(data: &Path, to: &Path) -> Result<(), String> {
             .map_err(database)?;
         let snapshot = Connection::open(&copy).map_err(database)?;
         // Their PDFs are not in the backup.
+        // A finished batch goes whole; one in hand renders its records again.
         snapshot
-            .execute("delete from jobs where status = 'done'", [])
+            .execute_batch(
+                "delete from jobs where batch in
+                     (select id from batches where status <> 'running');
+                 delete from batches where status <> 'running';
+                 delete from jobs where status = 'done' and batch is null;
+                 update jobs set status = 'queued', attempts = 0, finished = null
+                     where status = 'done';",
+            )
             .map_err(database)?;
         let folders: Vec<String> = snapshot
             .prepare("select folder from versions")

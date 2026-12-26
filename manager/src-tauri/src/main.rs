@@ -95,10 +95,15 @@ fn save_pdf(
             body: String::from_utf8_lossy(&pdf).into_owned(),
         }));
     }
+    // A batch's output may be a ZIP of PDFs.
+    let kind = match name.ends_with(".zip") {
+        true => ("ZIP", "zip"),
+        false => ("PDF", "pdf"),
+    };
     let chosen = handle
         .dialog()
         .file()
-        .add_filter("PDF", &["pdf"])
+        .add_filter(kind.0, &[kind.1])
         .set_file_name(name)
         .blocking_save_file();
     let Some(file) = chosen else {

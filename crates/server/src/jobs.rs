@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Notify;
 
+use crate::batch;
 use crate::http::renderable;
 use crate::http::{Server, store};
 use crate::outputs::Outputs;
@@ -32,6 +33,7 @@ pub struct Settings {
     /// How long a finished job is kept.
     pub keep_hours: u64,
     pub max_queued: u64,
+    pub max_batch_records: u64,
 }
 
 pub struct Jobs {
@@ -40,6 +42,8 @@ pub struct Jobs {
     pub settings: Settings,
     running: AtomicUsize,
     stopping: AtomicBool,
+    /// A batch's ZIP or merged PDF is being made. One at a time.
+    assembling: AtomicBool,
     wake: Notify,
 }
 
@@ -95,7 +99,7 @@ fn state(row: &Row) -> rusqlite::Result<State> {
     })
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| d.as_secs() as i64)
 }
@@ -139,11 +143,12 @@ impl Store {
             .collect()
     }
 
-    /// Jobs that have not finished.
+    /// Jobs of their own, not a batch's records, that have not finished.
     pub fn waiting_jobs(&self) -> Result<u64, String> {
         self.db
             .query_row(
-                "select count(*) from jobs where status in ('queued', 'running')",
+                "select count(*) from jobs
+                 where status in ('queued', 'running') and batch is null",
                 [],
                 |row| row.get::<_, u32>(0),
             )
@@ -168,7 +173,8 @@ impl Store {
             .db
             .prepare(&format!(
                 "select {COLUMNS} from jobs
-                 where (?1 is null or key_id = ?1) and (?2 is null or status = ?2)
+                 where batch is null
+                   and (?1 is null or key_id = ?1) and (?2 is null or status = ?2)
                  order by rowid desc limit 200"
             ))
             .map_err(database)?;
@@ -197,7 +203,9 @@ impl Store {
             .execute(
                 "update jobs set status = 'queued', attempts = 0, run_after = 0,
                      finished = null, failure = null
-                 where id = ?1 and status in ('failed', 'cancelled')",
+                 where id = ?1 and status in ('failed', 'cancelled')
+                     and (batch is null or batch in
+                         (select id from batches where status = 'running'))",
                 [id],
             )
             .map(|changed| changed == 1)
@@ -216,13 +224,23 @@ impl Store {
             .map_err(database)
     }
 
+    /// The next job: one of its own before any batch's record.
     fn claim_job(&mut self) -> Result<Option<Claimed>, String> {
+        match self.claim("and batch is null")? {
+            Some(claimed) => Ok(Some(claimed)),
+            None => self.claim(""),
+        }
+    }
+
+    fn claim(&mut self, which: &str) -> Result<Option<Claimed>, String> {
         self.db
             .query_row(
-                "update jobs set status = 'running', attempts = attempts + 1
+                &format!(
+                    "update jobs set status = 'running', attempts = attempts + 1
                  where rowid = (select rowid from jobs
-                     where status = 'queued' and run_after <= ?1 order by rowid limit 1)
-                 returning id, attempts, template, version, data, params",
+                     where status = 'queued' and run_after <= ?1 {which} order by rowid limit 1)
+                 returning id, attempts, template, version, data, params"
+                ),
                 [now()],
                 |row| {
                     Ok(Claimed {
@@ -275,7 +293,7 @@ impl Store {
     fn old_jobs(&self, time: i64) -> Result<Vec<String>, String> {
         let mut query = self
             .db
-            .prepare("select id from jobs where finished <= ?1")
+            .prepare("select id from jobs where finished <= ?1 and batch is null")
             .map_err(database)?;
         let rows = query
             .query_map([time], |row| row.get(0))
@@ -302,6 +320,7 @@ impl Jobs {
             settings,
             running: AtomicUsize::new(0),
             stopping: AtomicBool::new(false),
+            assembling: AtomicBool::new(false),
             wake: Notify::new(),
         }
     }
@@ -450,7 +469,30 @@ async fn purge(server: &Server) -> Result<(), String> {
         store_of(server)?.remove_job(&id, before)?;
         server.jobs.outputs.delete(&id).await?;
     }
-    Ok(())
+    batch::purge(server, before).await
+}
+
+/// Makes the output of a batch whose records have all ended.
+fn assemble(server: &Arc<Server>) {
+    if server.jobs.assembling.load(Ordering::SeqCst) {
+        return;
+    }
+    let ready = store_of(server).and_then(|store| store.ready_batch());
+    match ready {
+        Ok(None) => {}
+        Ok(Some(id)) => {
+            server.jobs.assembling.store(true, Ordering::SeqCst);
+            let server = server.clone();
+            tokio::spawn(async move {
+                if let Err(error) = batch::assemble(&server, &id).await {
+                    println!("error batch={id} {error}");
+                }
+                server.jobs.assembling.store(false, Ordering::SeqCst);
+                server.jobs.wake();
+            });
+        }
+        Err(error) => println!("error batches {error}"),
+    }
 }
 
 /// Renders queued jobs until told to stop.
@@ -464,7 +506,10 @@ pub async fn run(server: Arc<Server>) {
             purged = Some(tokio::time::Instant::now());
         }
         let stopping = server.jobs.stopping.load(Ordering::SeqCst);
-        if stopping && server.jobs.running.load(Ordering::SeqCst) == 0 {
+        if stopping
+            && server.jobs.running.load(Ordering::SeqCst) == 0
+            && !server.jobs.assembling.load(Ordering::SeqCst)
+        {
             return;
         }
         while !stopping && server.jobs.running.load(Ordering::SeqCst) < server.jobs.settings.workers
@@ -472,6 +517,9 @@ pub async fn run(server: Arc<Server>) {
             let Some(claimed) = claim(&server) else { break };
             server.jobs.running.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(attempt(server.clone(), claimed));
+        }
+        if !stopping {
+            assemble(&server);
         }
         // A job may also become due, or be queued again from the command line.
         let _ = tokio::time::timeout(Duration::from_millis(500), server.jobs.wake.notified()).await;

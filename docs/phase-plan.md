@@ -75,6 +75,8 @@ Phase 5 is delivered in [parts](phase-5.md).
 Phase 8 is delivered in [parts](phase-8.md). SQL reports from the server's database moved into it from
 Phase 9.
 
+Phases 9 and 10 are delivered in [parts](phase-9.md) and [parts](phase-10.md).
+
 Release v0.1 (Studio only) can follow Phase 5, the MVP release follows Phase 8, and version 1 follows Phase 11.
 
 ## 5. Checks that apply to every phase

@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 
 use crate::accounts::{self, Accounts};
 use crate::admin;
+use crate::batch;
 use crate::database::Database;
 use crate::example::example;
 use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
@@ -86,6 +87,7 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -
         .route("/api/v1/jobs/{id}/pdf", get(job_pdf))
         .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
         .route("/api/v1/jobs/{id}/retry", post(retry_job))
+        .merge(batch::routes(large))
         .route(version, post(publish).layer(large))
         .route(
             "/api/v1/admin/templates/{name}/preview",
@@ -212,7 +214,10 @@ pub(crate) fn permitted(
 }
 
 /// A key that may render and run jobs.
-fn reader(server: &Server, headers: &HeaderMap) -> Result<(String, Permissions), Failure> {
+pub(crate) fn reader(
+    server: &Server,
+    headers: &HeaderMap,
+) -> Result<(String, Permissions), Failure> {
     permitted(server, headers, Permissions::READ, "can read")
 }
 
@@ -238,16 +243,19 @@ struct Found {
     params: Option<Params>,
 }
 
-fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Failure> {
-    let request: Request = parsed(&body.map_err(rejected)?)?;
-    let version = request.version.as_deref();
-    let found = if is_name(&request.template) && version.is_none_or(is_label) {
+/// The version to render, and its folder.
+pub(crate) fn found(
+    server: &Server,
+    template: &str,
+    version: Option<&str>,
+) -> Result<(String, PathBuf), Failure> {
+    let found = if is_name(template) && version.is_none_or(is_label) {
         let store = server
             .store
             .lock()
             .map_err(|_| Failure::new(Kind::Internal, "The template store is not usable."))?;
         store
-            .find(&request.template, version)
+            .find(template, version)
             .map_err(|e| Failure::new(Kind::Internal, e))?
     } else {
         None
@@ -260,10 +268,16 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Fa
         return Err(Failure::new(Kind::UnknownTemplate, message));
     };
     renderable(&found.version, found.state)?;
+    Ok((found.version, found.folder))
+}
+
+fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Failure> {
+    let request: Request = parsed(&body.map_err(rejected)?)?;
+    let (version, folder) = found(server, &request.template, request.version.as_deref())?;
     Ok(Found {
         template: request.template,
-        version: found.version,
-        folder: found.folder,
+        version,
+        folder,
         data: request.data.map(|data| data.get().to_owned()),
         params: request.params,
     })
@@ -539,7 +553,7 @@ async fn preview(
     }
 }
 
-fn internal(error: String) -> Failure {
+pub(crate) fn internal(error: String) -> Failure {
     Failure::new(Kind::Internal, error)
 }
 
@@ -612,7 +626,7 @@ async fn submit(
 }
 
 /// Whether the key sees the jobs of others.
-fn sees_all(held: Permissions) -> bool {
+pub(crate) fn sees_all(held: Permissions) -> bool {
     held.any(Permissions::WRITE.and(Permissions::ADMIN))
 }
 
@@ -625,7 +639,7 @@ fn visible(server: &Server, headers: &HeaderMap, id: &str) -> Result<JobState, F
         .ok_or_else(|| Failure::new(Kind::UnknownJob, "There is no such job."))
 }
 
-fn told<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, Failure> {
+pub(crate) fn told<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, Failure> {
     serde_json::to_value(value).map_err(|e| internal(e.to_string()))
 }
 

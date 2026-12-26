@@ -613,6 +613,43 @@ async function account() {
 
 let wanted = "";
 
+/** The batches, newest first, with what may be done to each. */
+async function batches() {
+  const { batches: listed } = await get("/api/v1/batches");
+  const change = (id, action) => act(async () => {
+    await send("POST", `/api/v1/batches/${id}/${action}`);
+    await show();
+  });
+  const why = async (b) => {
+    const { errors } = await get(`/api/v1/batches/${b.id}`);
+    const first = errors[0] && `First: record ${errors[0].record}. ${errors[0].failure.message ?? ""}`;
+    return element("p", { className: "min-w-56", textContent: [b.failure, first].filter(Boolean).join(" ") });
+  };
+  const rows = await Promise.all(
+    listed.slice(0, 20).map(async (b) => [
+      code(b.id.slice(0, 8), b.id),
+      `${b.template} ${b.version}`,
+      badge(b.status),
+      `${b.done} of ${b.total}${b.failed ? `, ${b.failed} failed` : ""}`,
+      b.created_at,
+      b.failed || b.failure ? await why(b) : "",
+      actions(
+        b.status === "done"
+          ? button(b.output === "zip" ? "ZIP" : "PDF", () =>
+              act(() => savePdf(`/api/v1/batches/${b.id}/output`, `${b.id}.${b.output === "zip" ? "zip" : "pdf"}`)),
+            )
+          : null,
+        b.status === "running" ? button("Cancel", () => change(b.id, "cancel")) : null,
+        b.status !== "running" && (b.status !== "done" || b.done < b.total) ? button("Retry", () => change(b.id, "retry")) : null,
+      ),
+    ]),
+  );
+  return [
+    element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Batches" }),
+    table(["Batch", "Template", "Status", "Records", "Made", "Why records failed", ""], rows, "No batches."),
+  ];
+}
+
 async function jobs() {
   const { jobs: listed } = await get(`/api/v1/jobs${wanted ? `?status=${wanted}` : ""}`);
   const filter = element(
@@ -647,6 +684,7 @@ async function jobs() {
     heading("Jobs", filter, button("Refresh", () => act(show))),
     table(["Job", "Template", "Status", "Attempts", "Made", "Why it failed", ""], rows, "No jobs."),
     hint("The newest 200 are listed."),
+    ...(await batches()),
   ];
 }
 

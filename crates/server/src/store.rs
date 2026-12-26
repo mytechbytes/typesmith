@@ -17,7 +17,7 @@ use crate::render::ENTRY;
 use typesmith_connect::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     "
     create table versions (
         template text not null,
@@ -106,6 +106,26 @@ const MIGRATIONS: [&str; 5] = [
         user text not null,
         expires_at text not null
     );
+",
+    "
+    create table batches (
+        id text primary key,
+        key_id text not null,
+        template text not null,
+        version text not null,
+        output text not null,
+        status text not null default 'running',
+        failure text,
+        created_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        finished integer
+    );
+    -- A batch's records are jobs.
+    alter table jobs add column batch text;
+    alter table jobs add column record integer;
+    alter table jobs add column name text;
+    create index jobs_by_batch on jobs (batch, status);
+    drop index jobs_by_status;
+    create index jobs_by_status on jobs (status, batch);
 ",
 ];
 

@@ -27,6 +27,8 @@ export interface Definition {
   connection: string;
   params: ParamDefinition[];
   entries: EntryDefinition[];
+  /** A batch's query, written by hand in report.toml and kept as it is. */
+  batch?: EntryDefinition;
 }
 
 export interface Offered {
