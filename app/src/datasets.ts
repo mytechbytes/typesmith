@@ -21,6 +21,8 @@ export interface EntryDefinition {
   /** For a web address: added to it. */
   path: string;
   file: string;
+  /** The batch's column of email addresses. */
+  email?: string;
 }
 
 export interface Definition {

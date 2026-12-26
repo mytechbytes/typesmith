@@ -70,7 +70,9 @@ pub fn backup(data: &Path, to: &Path) -> Result<(), String> {
                  delete from batches where status <> 'running';
                  delete from jobs where status = 'done' and batch is null;
                  update jobs set status = 'queued', attempts = 0, finished = null
-                     where status = 'done';",
+                     where status = 'done';
+                 delete from deliveries where source not in (select id from jobs)
+                     and source not in (select id from batches);",
             )
             .map_err(database)?;
         let folders: Vec<String> = snapshot

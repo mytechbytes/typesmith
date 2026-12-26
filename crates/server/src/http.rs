@@ -22,6 +22,7 @@ use crate::accounts::{self, Accounts};
 use crate::admin;
 use crate::batch;
 use crate::database::Database;
+use crate::delivery::{self, Deliver, Delivery, Target};
 use crate::example::example;
 use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
 use crate::keys::Permissions;
@@ -44,6 +45,7 @@ pub struct Server {
     pub uploads: PathBuf,
     pub max_template_bytes: usize,
     pub jobs: Jobs,
+    pub delivery: Delivery,
     pub metrics: Metrics,
     pub started: Instant,
     /// The options the server was started with.
@@ -74,6 +76,8 @@ struct Request {
     data: Option<Box<RawValue>>,
     /// For a report with queries.
     params: Option<Params>,
+    /// For a job: who is sent the PDF, and which webhooks are told.
+    deliver: Option<Deliver>,
 }
 
 pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -> Router {
@@ -90,6 +94,7 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -
         .route("/api/v1/jobs/{id}/retry", post(retry_job))
         .merge(batch::routes(large))
         .merge(schedule::routes())
+        .merge(delivery::routes())
         .route(version, post(publish).layer(large))
         .route(
             "/api/v1/admin/templates/{name}/preview",
@@ -243,6 +248,7 @@ struct Found {
     folder: PathBuf,
     data: Option<String>,
     params: Option<Params>,
+    deliver: Option<Deliver>,
 }
 
 /// The version to render, and its folder.
@@ -282,6 +288,7 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Fa
         folder,
         data: request.data.map(|data| data.get().to_owned()),
         params: request.params,
+        deliver: request.deliver,
     })
 }
 
@@ -317,10 +324,15 @@ async fn rendered(
         folder,
         data,
         params,
+        deliver,
     } = match job(server, body) {
         Ok(found) => found,
         Err(failure) => return refused(failure),
     };
+    if deliver.is_some() {
+        let message = "deliver is for jobs and batches.";
+        return refused(Failure::new(Kind::BadRequest, message));
+    }
     let result = match source::data(&server.database, &folder, data, params).await {
         Ok(data) => server.pool.render(&Job { folder, data }).await,
         Err(failure) => Err(failure),
@@ -563,8 +575,9 @@ pub(crate) fn internal(error: String) -> Failure {
 pub(crate) fn checked_job(
     server: &Server,
     body: Result<Bytes, BytesRejection>,
-) -> Result<Wanted, Failure> {
+) -> Result<(Wanted, Vec<Target>), Failure> {
     let found = job(server, body)?;
+    let targets = server.delivery.targets(found.deliver.as_ref(), false)?;
     if found.data.is_some() && found.params.is_some() {
         let message = "Send data or params, not both.";
         return Err(Failure::new(Kind::BadRequest, message));
@@ -594,12 +607,13 @@ pub(crate) fn checked_job(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| internal(e.to_string()))?;
-    Ok(Wanted {
+    let wanted = Wanted {
         template: found.template,
         version: found.version,
         data: found.data,
         params,
-    })
+    };
+    Ok((wanted, targets))
 }
 
 /// Accepts a job. What can be seen to be wrong is refused now rather than later.
@@ -608,13 +622,14 @@ pub(crate) fn accept_job(
     key: &str,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<serde_json::Value, Failure> {
-    let wanted = checked_job(server, body)?;
+    let (wanted, targets) = checked_job(server, body)?;
     let mut store = store(server)?;
     if store.waiting_jobs().map_err(internal)? >= server.jobs.settings.max_queued {
         let message = "The queue is full. Try again later.";
         return Err(Failure::new(Kind::Busy, message));
     }
     let id = store.add_job(key, &wanted).map_err(internal)?;
+    delivery::add(&store.db, &id, &targets).map_err(internal)?;
     let (template, version) = (&wanted.template, &wanted.version);
     println!("job id={id} template={template} version={version} key={key} status=queued");
     Ok(json!({ "id": id, "status": "queued", "template": template, "version": version }))
@@ -682,7 +697,16 @@ async fn show_job(
     Parts(id): Parts<String>,
     headers: HeaderMap,
 ) -> Response {
-    answered(visible(&server, &headers, &id).and_then(|job| told(&job)))
+    answered(visible(&server, &headers, &id).and_then(|job| {
+        let mut value = told(&job)?;
+        let sent = store(&server)?
+            .deliveries(Some(&job.id))
+            .map_err(internal)?;
+        if !sent.is_empty() {
+            value["deliveries"] = told(&sent)?;
+        }
+        Ok(value)
+    }))
 }
 
 async fn job_pdf(

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::delivery::{Email, Webhooks};
 use crate::jobs;
 use crate::outputs::S3;
 
@@ -33,6 +34,9 @@ struct File {
     schedule_catch_up: Option<usize>,
     admin_page: Option<bool>,
     s3: Option<S3>,
+    public_url: Option<String>,
+    email: Option<Email>,
+    webhooks: Option<Webhooks>,
     #[serde(default)]
     connections: BTreeMap<String, Connection>,
 }
@@ -97,6 +101,10 @@ pub struct Config {
     pub admin_page: bool,
     /// Where job PDFs go, if not the data folder.
     pub s3: Option<S3>,
+    /// Where the server is reached from outside, for download links.
+    pub public_url: Option<String>,
+    pub email: Option<Email>,
+    pub webhooks: Option<Webhooks>,
     pub connections: BTreeMap<String, Connection>,
     filed: Vec<&'static str>,
     overrides: BTreeMap<String, u64>,
@@ -295,6 +303,9 @@ impl Config {
             workers,
             jobs,
             s3: file.s3,
+            public_url: file.public_url,
+            email: file.email,
+            webhooks: file.webhooks,
             admin_page: file.admin_page.unwrap_or(true),
             timeout_seconds: number(
                 "--timeout-seconds",

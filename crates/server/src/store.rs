@@ -17,7 +17,7 @@ use crate::render::ENTRY;
 use typesmith_connect::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     "
     create table versions (
         template text not null,
@@ -154,6 +154,24 @@ const MIGRATIONS: [&str; 7] = [
     );
     create index runs_by_status on schedule_runs (status, run_after);
     create index runs_by_schedule on schedule_runs (schedule, id);
+",
+    "
+    create table deliveries (
+        id integer primary key,
+        -- The job or batch it is for.
+        source text not null,
+        kind text not null,
+        target text not null,
+        subject text,
+        -- What a download link is known by.
+        token text not null unique,
+        status text not null default 'waiting',
+        attempts integer not null default 0,
+        run_after integer not null default 0,
+        message text
+    );
+    create index deliveries_by_status on deliveries (status, run_after);
+    create index deliveries_by_source on deliveries (source);
 ",
 ];
 

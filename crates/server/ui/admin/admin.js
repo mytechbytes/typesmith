@@ -650,6 +650,31 @@ async function batches() {
   ];
 }
 
+/** Where jobs and batches were sent, for those who may see it. */
+async function deliveries() {
+  if (!can("write", "admin")) return [];
+  const { deliveries: sent } = await get("/api/v1/deliveries");
+  const rows = sent.map((d) => [
+    code(d.source.slice(0, 8), d.source),
+    d.kind,
+    element("span", { className: "wrap-anywhere", textContent: d.to }),
+    badge(d.status === "sent" ? "done" : d.status === "waiting" ? "queued" : d.status === "held" ? "cancelled" : d.status, d.status),
+    d.message ?? "",
+    d.status === "failed"
+      ? actions(
+          button("Send again", () => act(async () => {
+            await send("POST", `/api/v1/deliveries/${d.id}/retry`);
+            await show();
+          })),
+        )
+      : "",
+  ]);
+  return [
+    element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Deliveries" }),
+    table(["For", "By", "To", "Status", "Why", ""], rows, "Nothing has been sent."),
+  ];
+}
+
 async function jobs() {
   const { jobs: listed } = await get(`/api/v1/jobs${wanted ? `?status=${wanted}` : ""}`);
   const filter = element(
@@ -685,6 +710,7 @@ async function jobs() {
     table(["Job", "Template", "Status", "Attempts", "Made", "Why it failed", ""], rows, "No jobs."),
     hint("The newest 200 are listed."),
     ...(await batches()),
+    ...(await deliveries()),
   ];
 }
 
@@ -748,6 +774,14 @@ async function schedules() {
   const times = timing();
   const zone = element("input", { value: Intl.DateTimeFormat().resolvedOptions().timeZone, required: true, ariaLabel: "Time zone", className: `w-56! ${FIELD}` });
   const values = element("textarea", { rows: 3, ariaLabel: "Parameters or data", className: `font-mono ${FIELD}`, placeholder: '{ "params": { "month": "$last_month" } }' });
+  const emails = element("input", { placeholder: "Email to, parted by commas", ariaLabel: "Email to", className: FIELD });
+  const hooks = element("input", { placeholder: "Webhook URL", ariaLabel: "Webhook URL", className: FIELD });
+  const each = element("input", { type: "checkbox", className: "size-4 accent-indigo-600" });
+  const eachLabel = element("label", { className: "flex items-center gap-2 text-sm" }, each, "Email each record its own PDF, to the address [batch] gives");
+  const showEach = () => (eachLabel.hidden = kind.value === "job");
+  kind.onchange = showEach;
+  showEach();
+  const several = (text) => text.split(/[\s,;]+/).filter(Boolean);
   const submit = element("button", { className: PRIMARY, textContent: "Add schedule" });
   // The one being changed, if any, with what the form has no field for.
   let changing = null;
@@ -758,6 +792,8 @@ async function schedules() {
     element("div", { className: "grid gap-3 sm:grid-cols-3" }, name, template, kind),
     row(...times.inputs, zone),
     values,
+    element("div", { className: "grid gap-3 sm:grid-cols-2" }, emails, hooks),
+    eachLabel,
     element("div", {}, submit),
   );
   form.onsubmit = (event) => {
@@ -765,7 +801,11 @@ async function schedules() {
     act(async () => {
       const extra = values.value.trim() ? JSON.parse(values.value) : {};
       const batch = kind.value !== "job";
-      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}) };
+      // Kept as written, with what the form has no field for.
+      const deliver = { ...extra.deliver, email: several(emails.value), webhooks: several(hooks.value), each: batch && each.checked };
+      const delivering = deliver.email.length || deliver.webhooks.length || deliver.each;
+      delete extra.deliver;
+      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}), ...(delivering ? { deliver } : {}) };
       const body = { name: name.value, cron: times.cron(), timezone: zone.value.trim(), [batch ? "batch" : "job"]: request };
       await send(changing ? "PUT" : "POST", `/api/v1/schedules${changing ? `/${changing}` : ""}`, body);
       await show();
@@ -773,11 +813,16 @@ async function schedules() {
   };
   const edit = (id) => act(async () => {
     const one = await get(`/api/v1/schedules/${id}`);
-    const { template: chosen, output, ...extra } = one.request;
+    const { template: chosen, output, deliver = {}, ...extra } = one.request;
+    emails.value = (deliver.email ?? []).join(", ");
+    hooks.value = (deliver.webhooks ?? []).join(", ");
+    each.checked = Boolean(deliver.each);
+    if (deliver.subject) extra.deliver = { subject: deliver.subject };
     changing = id;
     name.value = one.name;
     template.value = chosen;
     kind.value = one.kind === "batch" ? (output ?? "zip") : "job";
+    showEach();
     times.set(one.cron);
     zone.value = one.timezone;
     values.value = Object.keys(extra).length ? JSON.stringify(extra, null, 2) : "";

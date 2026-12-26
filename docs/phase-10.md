@@ -1,6 +1,6 @@
 # Phase 10: scheduling and batch
 
-Status: started 26 December 2026. Parts 1 and 2 are built.
+Status: started 26 December 2026. Parts 1 to 3 are built.
 
 ## Parts
 
@@ -173,8 +173,8 @@ schedule_catch_up = 100   # missed times made up, for each schedule
   other keys without the right to see all jobs do not see them.
 - **A schedule keeps running after its maker's key is revoked or account
   disabled.** Pause or delete it.
-- Results are removed after `job_hours`. Until part 3 sends them by email, they
-  have to be fetched before then.
+- Results are removed after `job_hours`. Have them emailed (part 3), or fetch
+  them before then.
 - Stopping the server at the instant a run is being accepted can send it twice.
 - The newest 200 runs of each schedule are kept.
 - Backups hold the schedules. Restoring an old one makes up the times since it
@@ -189,3 +189,104 @@ job and a batch, a restart after 130 missed hours (100 run, 30 skipped), a dated
 parameter on a SQLite report, and adding, changing and pausing on the admin page.
 Not tried: a wait for a real due time beyond what a restart shows, and Linux or
 Windows.
+
+## Part 3: email and webhooks
+
+A finished PDF or ZIP is emailed, and webhooks are told how a job or batch ended.
+
+### Setting up
+
+Nothing is sent until `config.toml` says how, and to where.
+
+```toml
+public_url = "https://reports.example.com"  # where download links lead
+
+[email]
+host = "smtp.example.com"
+security = "starttls"          # or "tls"; "none" only for this machine
+port = 587                     # optional
+username = "reports"           # optional
+password_env = "SMTP_PASSWORD" # or password_file
+from = "Reports <reports@example.com>"
+domains = ["example.com"]      # who may be mailed; "*" for anyone
+attach_bytes = 10000000        # a larger file is sent as a link
+
+[webhooks]
+hosts = ["hooks.example.com"]  # "*" for any host, over https
+secret_env = "WEBHOOK_SECRET"  # or secret_file; 16 characters or more
+```
+
+An `http` webhook is allowed only for a host that is listed by name. Redirects
+are not followed. With `"*"`, anyone who may render can have the server call any
+`https` address it can reach, including ones inside your network.
+
+### Asking
+
+Add `deliver` to a job or a batch, and so to a schedule:
+
+```json
+{ "template": "invoice", "params": { "month": "2026-05" },
+  "deliver": { "email": ["accounts@example.com"], "subject": "May invoices",
+               "webhooks": ["https://hooks.example.com/reports"], "each": true } }
+```
+
+`each` is for batches: every record's own PDF is mailed to its address. With
+`records`, give each an `email` list. With `[batch]`, name the column:
+
+```toml
+[batch]
+file = "queries/batch.sql"
+name = "invoice_no"
+email = "customer_email"   # one address, or several parted by commas
+```
+
+Without `each`, that column is not used, so trying a batch mails no customer.
+An address that may not be mailed does not stop the batch; its delivery fails
+and says why.
+
+### What is sent
+
+- **Email** is sent only when there is a file: nothing is mailed for a job or
+  batch that failed. Each address gets its own message. The file is attached, or
+  linked if larger than `attach_bytes`.
+- **Webhooks** are told of success, failure and cancelling, with a `download`
+  link on success.
+
+```json
+{ "event": "batch.done", "id": "...", "template": "invoice", "version": "3",
+  "status": "done", "total": 120, "done": 118, "failed": 2,
+  "download": "https://reports.example.com/api/v1/download/..." }
+```
+
+To check that a call is from this server, compute HMAC-SHA256 with the secret
+over `X-TypeSmith-Timestamp`, a full stop and the body as received. It is
+`X-TypeSmith-Signature`, after `sha256=`. Refuse old timestamps.
+
+A **download link** needs no key: anyone who has it can read the file. It stops
+working when the file is removed, `job_hours` after finishing.
+
+### When sending fails
+
+It is tried `job_attempts` times, waiting longer each time, unless the mail
+server refuses it for good. `GET /api/v1/jobs/{id}` and
+`/api/v1/batches/{id}` show how each went. Publishers and admins see the newest
+100 at `GET /api/v1/deliveries` and under **Jobs** on the admin page, and can
+send a failed one again (`POST /api/v1/deliveries/{id}/retry`, or
+`delivery retry` on the server's machine).
+
+### Things to know
+
+- A server stopped while sending may send that message again.
+- Mail goes one at a time, so thousands of records take a while.
+- A delivery not sent within `job_hours` is dropped with its file.
+- A schedule whose job or batch could not be accepted tells nobody.
+- Rendering a batch again (`retry`) sends the new output again, and only those
+  record mails that had not gone.
+
+### Checked
+
+An automated test with stand-in mail and webhook servers on the same machine:
+refusals, an attachment, the signature, a link, a mail for each record from a
+list and from a query, a failed job, and the allow-lists. **Not tried with a
+real mail server**, so not over TLS or with a password, nor a real `https`
+webhook.

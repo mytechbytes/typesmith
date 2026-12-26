@@ -7,12 +7,15 @@ rust-version.workspace = true
 
 [dependencies]
 argon2 = "0.6.0"
+aws-lc-rs = "1"
 axum = "0.8"
 bytes = "1.12.2"
 getrandom = "0.3"
 jiff = { version = "1", features = ["tzdb-bundle-always"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
 lopdf = { version = "0.48", default-features = false }
 object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rpassword = "8.0.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

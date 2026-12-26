@@ -13,6 +13,7 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use crate::batch;
+use crate::delivery;
 use crate::http::renderable;
 use crate::http::{Server, store};
 use crate::outputs::Outputs;
@@ -201,7 +202,8 @@ impl Store {
 
     /// Puts a job that failed or was cancelled back in the queue.
     pub fn retry_job(&mut self, id: &str) -> Result<bool, String> {
-        self.db
+        let again = self
+            .db
             .execute(
                 "update jobs set status = 'queued', attempts = 0, run_after = 0,
                      finished = null, failure = null
@@ -210,8 +212,20 @@ impl Store {
                          (select id from batches where status = 'running'))",
                 [id],
             )
-            .map(|changed| changed == 1)
-            .map_err(database)
+            .map_err(database)?
+            == 1;
+        if again {
+            // A webhook told of the failure is told how it ends this time.
+            self.db
+                .execute(
+                    "update deliveries set status = 'waiting', attempts = 0, run_after = 0,
+                         message = null
+                     where source = ?1 and (status <> 'sent' or kind = 'webhook')",
+                    [id],
+                )
+                .map_err(database)?;
+        }
+        Ok(again)
     }
 
     /// Queues again what was running when the server stopped. That attempt
@@ -342,7 +356,7 @@ impl Jobs {
     }
 
     /// How long to wait after a failed attempt.
-    fn wait(&self, attempts: u32) -> u64 {
+    pub(crate) fn wait(&self, attempts: u32) -> u64 {
         let times = 4u64.saturating_pow(attempts.saturating_sub(1));
         self.settings
             .retry_seconds
@@ -475,7 +489,12 @@ async fn purge(server: &Server) -> Result<(), String> {
         store_of(server)?.remove_job(&id, before)?;
         server.jobs.outputs.delete(&id).await?;
     }
-    batch::purge(server, before).await
+    batch::purge(server, before).await?;
+    store_of(server)?
+        .db
+        .execute(delivery::FORGET, [])
+        .map_err(database)?;
+    Ok(())
 }
 
 /// Makes the output of a batch whose records have all ended.

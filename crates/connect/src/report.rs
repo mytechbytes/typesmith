@@ -33,6 +33,8 @@ struct BatchEntry {
     path: Option<String>,
     /// The column that names each record's PDF.
     name: Option<String>,
+    /// The column with the addresses each record's PDF may be sent to.
+    email: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -135,6 +137,8 @@ pub struct Batch {
     query: Query,
     /// The column that names each record's PDF, empty for none.
     pub name: String,
+    /// The column of email addresses, empty for none.
+    email: String,
 }
 
 /// The name the batch's rows go by when it is run.
@@ -398,6 +402,7 @@ fn batch(
             path: entry.path.unwrap_or_default(),
         },
         name: entry.name.unwrap_or_default(),
+        email: entry.email.unwrap_or_default(),
     })
 }
 
@@ -555,6 +560,12 @@ impl Report {
         self.batch.is_some()
     }
 
+    /// The column of the batch's rows that holds email addresses.
+    pub fn batch_email(&self) -> Option<&str> {
+        let batch = self.batch.as_ref()?;
+        Some(batch.email.as_str()).filter(|column| !column.is_empty())
+    }
+
     /// The report that lists a batch's records, under [`BATCH`], and the column
     /// that names them. Only what its query reads has to be given.
     pub fn batch(&self) -> Option<(Report, &str)> {
@@ -681,6 +692,9 @@ pub struct EntryDefinition {
     /// The SQL file it was read from, kept when written again.
     #[serde(default)]
     pub file: String,
+    /// The batch's column of email addresses; kept as it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub email: String,
 }
 
 impl Definition {
@@ -729,6 +743,7 @@ impl Definition {
                     records: entry.records.unwrap_or_default(),
                     path: entry.path.unwrap_or_default(),
                     file: entry.file.unwrap_or_default(),
+                    email: String::new(),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -748,6 +763,7 @@ impl Definition {
                     records: entry.records.unwrap_or_default(),
                     path: entry.path.unwrap_or_default(),
                     file: entry.file.unwrap_or_default(),
+                    email: entry.email.unwrap_or_default(),
                 })
             })
             .transpose()?;
@@ -845,6 +861,9 @@ impl Definition {
                     entry.insert(key.into(), text(value.trim()));
                 }
             }
+            if !wanted.email.trim().is_empty() {
+                entry.insert("email".into(), text(wanted.email.trim()));
+            }
             manifest.insert("batch".into(), entry.into());
         }
         let manifest = toml::to_string(&manifest).map_err(|e| e.to_string())?;
@@ -879,6 +898,7 @@ rows = \"one\"
 [batch]
 file = \"batch.sql\"
 name = \"no\"
+email = \"mail\"
 ";
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("report.toml"), manifest).unwrap();
@@ -887,6 +907,7 @@ name = \"no\"
         let report = Report::load(folder.path()).unwrap().unwrap();
         let (batch, name) = report.batch().unwrap();
         assert_eq!(name, "no");
+        assert_eq!(report.batch_email(), Some("mail"));
         let given = |json: &str| serde_json::from_str::<BTreeMap<_, _>>(json).unwrap();
         assert!(batch.values(&given(r#"{"month":"May"}"#)).is_ok());
         assert!(batch.values(&given("{}")).is_err());
@@ -897,6 +918,7 @@ name = \"no\"
             .unwrap();
         let (written, files) = edited.written("queries").unwrap();
         assert!(written.contains("[batch]") && written.contains("name = \"no\""));
+        assert!(written.contains("email = \"mail\""));
         assert!(files.iter().any(|(file, _)| file == "batch.sql"));
     }
 
@@ -1023,6 +1045,7 @@ name = \"no\"
                     records: String::new(),
                     path: String::new(),
                     file: "queries/invoice.sql".into(),
+                    email: String::new(),
                 },
                 EntryDefinition {
                     name: "items".into(),
@@ -1031,6 +1054,7 @@ name = \"no\"
                     records: "data.items".into(),
                     path: "invoices/{no}".into(),
                     file: String::new(),
+                    email: String::new(),
                 },
             ],
         };

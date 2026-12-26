@@ -7,6 +7,7 @@ mod batch;
 mod config;
 mod cron;
 mod database;
+mod delivery;
 mod example;
 mod http;
 mod jobs;
@@ -35,6 +36,7 @@ use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::database::Database;
+use crate::delivery::Delivery;
 use crate::jobs::Jobs;
 use crate::keys::Permissions;
 use crate::metrics::Metrics;
@@ -71,6 +73,8 @@ Usage:
   typesmith-server schedule list
   typesmith-server schedule pause <id>
   typesmith-server schedule delete <id>
+  typesmith-server delivery list
+  typesmith-server delivery retry <id>
   typesmith-server backup <file.zip>
   typesmith-server restore <file.zip>
   typesmith-server render <template folder or report file> [--data <file.json> | --params <file.json>] -o <file.pdf> [--data-dir <folder>]
@@ -178,6 +182,11 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         Some(s3) => Outputs::bucket(s3).await?,
         None => Outputs::folder(config.data_dir.join("jobs"))?,
     };
+    let delivery = Delivery::new(
+        config.public_url.as_deref(),
+        config.email.as_ref(),
+        config.webhooks.as_ref(),
+    )?;
     let jobs = Jobs::new(outputs, config.jobs);
     // Left by a server that stopped while a template was being sent to it.
     let _ = std::fs::remove_dir_all(config.data_dir.join("uploads"));
@@ -188,6 +197,7 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         max_template_bytes: config.max_template_bytes,
         pool,
         jobs,
+        delivery,
         metrics: Metrics::default(),
         started: Instant::now(),
         options: arguments.named.clone(),
@@ -226,6 +236,7 @@ async fn serve(words: &[String]) -> Result<bool, String> {
     }
     let queue = tokio::spawn(jobs::run(server.clone()));
     tokio::spawn(schedule::run(server.clone()));
+    tokio::spawn(delivery::run(server.clone()));
     let asked = server.clone();
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
@@ -494,6 +505,37 @@ fn schedule_command(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn delivery_command(words: &[String]) -> Result<(), String> {
+    let (action, rest) = words.split_first().ok_or(USAGE)?;
+    let arguments = Arguments::read(rest, &["--config", "--data-dir"], &[])?;
+    let mut store = Store::open(&arguments.config()?.data_dir)?;
+    let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
+    match (action.as_str(), plain.as_slice()) {
+        ("list", []) => {
+            for d in store.deliveries(None)? {
+                println!(
+                    "{}  {}  {}  {}  {}  {}",
+                    d.id,
+                    d.status,
+                    d.kind,
+                    d.to,
+                    d.source,
+                    d.message.unwrap_or_default()
+                );
+            }
+        }
+        ("retry", [id]) => {
+            let number = id.parse().map_err(|_| "No delivery has that id.")?;
+            if !store.retry_delivery(number)? {
+                return Err("No delivery of that id has failed.".into());
+            }
+            println!("It will be sent by the running server.");
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
 fn batch_command(words: &[String]) -> Result<(), String> {
     let (action, rest) = words.split_first().ok_or(USAGE)?;
     let arguments = Arguments::read(rest, &["--config", "--data-dir"], &[])?;
@@ -668,6 +710,7 @@ fn run() -> Result<(), String> {
         "job" => job(rest),
         "batch" => batch_command(rest),
         "schedule" => schedule_command(rest),
+        "delivery" => delivery_command(rest),
         "backup" | "restore" => copy(command, rest),
         // A restart drops everything and reads the settings again, so it needs
         // nothing outside the server to start it.

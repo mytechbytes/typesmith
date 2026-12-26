@@ -17,6 +17,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use typesmith_connect::Report;
 
+use crate::delivery::{self, Deliver, Target};
 use crate::http::{
     Server, answered, found, internal, parsed, reader, rejected, sees_all, store, told,
 };
@@ -49,7 +50,7 @@ impl Output {
 }
 
 /// Where a batch's output is kept.
-fn kept(id: &str, output: &str) -> String {
+pub(crate) fn kept(id: &str, output: &str) -> String {
     match output {
         "zip" => format!("batch-{id}.zip"),
         _ => format!("batch-{id}.pdf"),
@@ -67,6 +68,8 @@ struct Request {
     params: Option<Params>,
     /// The records; without them the report's `[batch]` query lists them.
     records: Option<Vec<Sent>>,
+    /// Who is sent the output, or each record's PDF.
+    deliver: Option<Deliver>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +78,9 @@ struct Sent {
     name: Option<String>,
     data: Option<Box<RawValue>>,
     params: Option<Params>,
+    /// Who is sent this record's own PDF.
+    #[serde(default)]
+    email: Vec<String>,
 }
 
 /// A record ready to be queued.
@@ -82,6 +88,16 @@ pub struct Record {
     pub name: Option<String>,
     pub data: Option<String>,
     pub params: Option<String>,
+    pub email: Vec<String>,
+}
+
+/// What is to be sent for a batch.
+#[derive(Default)]
+pub struct Mailing {
+    /// Of the output.
+    pub whole: Vec<Target>,
+    /// Of each record's own PDF, in the records' order.
+    pub records: Vec<Vec<Target>>,
 }
 
 /// A batch as it is told to whoever asks.
@@ -158,6 +174,7 @@ impl Store {
         version: &str,
         output: Output,
         records: &[Record],
+        mailing: &Mailing,
     ) -> Result<String, String> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|e| format!("No random numbers: {e}"))?;
@@ -193,8 +210,12 @@ impl Store {
                     record.name
                 ])
                 .map_err(database)?;
+                if let Some(mails) = mailing.records.get(at) {
+                    delivery::add(&change, &format!("{id}-{number}"), mails)?;
+                }
             }
         }
+        delivery::add(&change, &id, &mailing.whole)?;
         change.commit().map_err(database)?;
         Ok(id)
     }
@@ -352,6 +373,17 @@ impl Store {
                     "update jobs set status = 'queued', attempts = 0, run_after = 0,
                          finished = null, failure = null
                      where batch = ?1 and status in ('failed', 'cancelled')",
+                    [id],
+                )
+                .map_err(database)?;
+            // The output is made anew, so it is sent anew. A record's own mail
+            // that has gone is not sent twice.
+            change
+                .execute(
+                    "update deliveries set status = 'waiting', attempts = 0, run_after = 0,
+                         message = null
+                     where source = ?1 or (status <> 'sent' and source in
+                         (select id from jobs where batch = ?1))",
                     [id],
                 )
                 .map_err(database)?;
@@ -529,16 +561,33 @@ fn named(raw: &RawValue) -> Option<String> {
     }
 }
 
+/// The addresses in a row's value, parted by commas or semicolons.
+fn addresses(raw: &RawValue) -> Vec<String> {
+    named(raw)
+        .unwrap_or_default()
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The records the report's own query lists.
 async fn listed(
     server: &Server,
     report: Option<&Report>,
     shared: &Params,
+    each: bool,
 ) -> Result<Vec<Record>, Failure> {
     let Some((report, (batch, name))) = report.and_then(|r| Some((r, r.batch()?))) else {
         let message = "Send records: this template has no [batch] query to list them.";
         return Err(Failure::new(Kind::BadRequest, message));
     };
+    let email = report.batch_email();
+    if each && email.is_none() {
+        let message = "[batch] names no email column to send each record to.";
+        return Err(Failure::new(Kind::BadRequest, message));
+    }
     let values = batch.values(shared).map_err(|problems| {
         Failure::new(Kind::BadData, "The parameters do not fit.").with(problems)
     })?;
@@ -562,6 +611,13 @@ async fn listed(
                 name: row.get(name).and_then(|raw| named(raw)),
                 data: None,
                 params: Some(record_params(shared, row, &kinds).map_err(internal)?),
+                email: match email.filter(|_| each) {
+                    Some(column) => row
+                        .get(column)
+                        .map(|raw| addresses(raw))
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                },
             })
         })
         .collect()
@@ -594,6 +650,7 @@ fn given(
             name: record.name,
             data: record.data.map(|d| d.get().to_owned()),
             params: params.filter(|p| p != "{}"),
+            email: record.email,
         });
     }
     Ok(records)
@@ -612,10 +669,12 @@ pub(crate) async fn accept(
     if store(server)?.waiting_records().map_err(internal)? >= most {
         return Err(full());
     }
+    let targets = server.delivery.targets(request.deliver.as_ref(), true)?;
+    let each = request.deliver.as_ref().is_some_and(|d| d.each);
     let shared = request.params.unwrap_or_default();
     let records = match request.records {
         Some(sent) => given(report.as_ref(), &shared, sent)?,
-        None => listed(server, report.as_ref(), &shared).await?,
+        None => listed(server, report.as_ref(), &shared, each).await?,
     };
     if records.is_empty() {
         return Err(Failure::new(
@@ -628,8 +687,26 @@ pub(crate) async fn accept(
         return Err(Failure::new(Kind::TooLarge, message));
     }
     let template = request.template;
+    let mails: Vec<Vec<Target>> = records
+        .iter()
+        .map(|record| {
+            server
+                .delivery
+                .record_targets(&record.email, request.deliver.as_ref())
+        })
+        .collect();
     let id = store(server)?
-        .add_batch(key, &template, &version, request.output, &records)
+        .add_batch(
+            key,
+            &template,
+            &version,
+            request.output,
+            &records,
+            &Mailing {
+                whole: targets,
+                records: mails,
+            },
+        )
         .map_err(internal)?;
     let total = records.len();
     println!("batch id={id} template={template} version={version} key={key} records={total}");
@@ -642,6 +719,14 @@ pub(crate) fn check(server: &Server, body: &[u8]) -> Result<(), Failure> {
     let request: Request = parsed(body)?;
     let (_, folder) = found(server, &request.template, request.version.as_deref())?;
     let report = Report::load(&folder).map_err(|e| Failure::new(Kind::TemplateError, e))?;
+    server.delivery.targets(request.deliver.as_ref(), true)?;
+    if request.deliver.as_ref().is_some_and(|d| d.each)
+        && request.records.is_none()
+        && report.as_ref().and_then(Report::batch_email).is_none()
+    {
+        let message = "[batch] names no email column to send each record to.";
+        return Err(Failure::new(Kind::BadRequest, message));
+    }
     if request.records.is_none() && !report.is_some_and(|r| r.has_batch()) {
         let message = "Send records: this template has no [batch] query to list them.";
         return Err(Failure::new(Kind::BadRequest, message));
@@ -682,6 +767,15 @@ fn whole(server: &Server, batch: &Batch) -> Result<Value, Failure> {
     let mut value = told(batch)?;
     let problems = store(server)?.problems(&batch.id).map_err(internal)?;
     value["errors"] = told(&problems)?;
+    let store = store(server)?;
+    let sent = store.deliveries(Some(&batch.id)).map_err(internal)?;
+    if !sent.is_empty() {
+        value["deliveries"] = told(&sent)?;
+    }
+    let mail = store.record_mail(&batch.id).map_err(internal)?;
+    if !mail.is_empty() {
+        value["record_mail"] = told(&mail.into_iter().collect::<BTreeMap<_, _>>())?;
+    }
     Ok(value)
 }
 
@@ -799,6 +893,7 @@ mod tests {
             name: Some("a".into()),
             data: Some("{}".into()),
             params: None,
+            email: Vec::new(),
         }
     }
 
@@ -807,7 +902,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut store = Store::open(folder.path()).unwrap();
         let id = store
-            .add_batch("k", "t", "1", Output::Zip, &[record(), record()])
+            .add_batch(
+                "k",
+                "t",
+                "1",
+                Output::Zip,
+                &[record(), record()],
+                &Mailing::default(),
+            )
             .unwrap();
         assert_eq!(store.waiting_records().unwrap(), 2);
         assert_eq!(store.waiting_jobs().unwrap(), 0);
