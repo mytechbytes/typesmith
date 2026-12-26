@@ -201,6 +201,7 @@ pub(crate) enum Dialect {
     Mysql,
     SqlServer,
     Sqlite,
+    Oracle,
     /// A MongoDB pipeline, which is JSON.
     Json,
 }
@@ -243,7 +244,7 @@ fn passed(sql: &str, at: usize, dialect: Dialect) -> Option<usize> {
         (Dialect::Json, b'"') => Some(quoted(b'"', true)),
         (Dialect::Json, _) => None,
         (Dialect::Mysql, quote @ (b'\'' | b'"')) => Some(quoted(quote, true)),
-        (Dialect::SqlServer | Dialect::Sqlite, quote @ (b'\'' | b'"')) => {
+        (Dialect::SqlServer | Dialect::Sqlite | Dialect::Oracle, quote @ (b'\'' | b'"')) => {
             Some(quoted(quote, false))
         }
         (Dialect::Mysql | Dialect::Sqlite, b'`') => Some(quoted(b'`', false)),
@@ -300,19 +301,22 @@ pub(crate) fn placeholders(sql: &str, dialect: Dialect) -> Result<(String, Vec<S
             }
             // MySQL's `?` takes a value each time it is written.
             let known = sources.iter().position(|s| *s == source);
-            let number = match known.filter(|_| dialect != Dialect::Mysql) {
-                Some(found) => found + 1,
-                None => {
-                    sources.push(source);
-                    sources.len()
-                }
-            };
+            let number =
+                match known.filter(|_| !matches!(dialect, Dialect::Mysql | Dialect::Oracle)) {
+                    Some(found) => found + 1,
+                    None => {
+                        sources.push(source);
+                        sources.len()
+                    }
+                };
             out.push_str(&sql[copied..at]);
             match dialect {
                 Dialect::Postgres => out.push_str(&format!("${number}")),
                 Dialect::Mysql => out.push('?'),
                 Dialect::SqlServer => out.push_str(&format!("@P{number}")),
                 Dialect::Sqlite => out.push_str(&format!("?{number}")),
+                // Oracle counts each place it stands as a value of its own.
+                Dialect::Oracle => out.push_str(&format!(":{number}")),
                 Dialect::Json => out.push_str(&format!("{{\"{PLACE}\":{number}}}")),
             }
             (copied, at) = (end, end);
@@ -730,6 +734,10 @@ mod tests {
             "select ':no', ?1, ?2, ?1 -- :no\n"
         );
         assert_eq!(placeholders(sql, Dialect::Mysql).unwrap().1.len(), 3);
+        assert_eq!(
+            marked(sql, Dialect::Oracle),
+            "select ':no', :1, :2, :3 -- :no\n"
+        );
         assert_eq!(
             marked(r"select 'it\'s :no' # :no", Dialect::Mysql),
             r"select 'it\'s :no' # :no"

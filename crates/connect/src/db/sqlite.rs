@@ -6,7 +6,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
-use super::{Bound, Fault, asks, float, hex, object, text};
+use super::{Bound, Fault, asks, blocking, float, hex, object, text};
 use crate::Limits;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,15 +23,6 @@ fn fault(error: rusqlite::Error) -> Fault {
         passing: busy,
         ..Fault::source(error.to_string())
     }
-}
-
-/// Work on the file, which blocks, off the threads that must not.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
-) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| Fault::source(e.to_string()))?
 }
 
 /// One transaction, which sees the data at one moment.

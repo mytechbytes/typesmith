@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod blocks;
 mod changes;
 mod comments;
 mod connections;
@@ -341,6 +342,10 @@ fn open_file(handle: &AppHandle, path: &Path) -> Result<(), String> {
     } else {
         path.to_owned()
     };
+    if let Some(folder) = path.parent() {
+        // A block that cannot be copied leaves the copy the document has.
+        let _ = blocks::update(handle, folder);
+    }
     app.workspace
         .lock()
         .unwrap()
@@ -1011,6 +1016,11 @@ fn main() {
             data::block_condition,
             data::set_watermark,
             data::code,
+            data::part,
+            blocks::block_list,
+            blocks::block_save,
+            blocks::block_delete,
+            blocks::block_insert,
             packages::missing_packages,
             packages::download_packages,
             packages::template_list,

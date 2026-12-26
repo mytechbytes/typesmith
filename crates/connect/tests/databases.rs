@@ -2,8 +2,8 @@
 //! used by the next, exact numbers and dates kept, and nothing written.
 //!
 //! SQLite is always tried. The others are tried when a server is named by
-//! `TYPESMITH_TEST_MYSQL`, `TYPESMITH_TEST_SQLSERVER` or
-//! `TYPESMITH_TEST_MONGODB`, each a connection as JSON, with its password in
+//! `TYPESMITH_TEST_MYSQL`, `TYPESMITH_TEST_SQLSERVER`,
+//! `TYPESMITH_TEST_ORACLE` or `TYPESMITH_TEST_MONGODB`, each a connection as JSON, with its password in
 //! `TYPESMITH_TEST_PASSWORD`. `tests/seed` holds what each server must have.
 
 use std::collections::BTreeMap;
@@ -192,6 +192,36 @@ async fn sqlserver() {
         let _ = fetch(&source, secret, &query, LIMITS).await;
     }
     refused(&source, secret, &["delete from items", "exec sp_who"]).await;
+    let still = fetch(&source, secret, "select count(*) as n from items", LIMITS)
+        .await
+        .unwrap();
+    assert_eq!(still.value.to_string(), r#"[{"n":4}]"#);
+}
+
+#[tokio::test]
+async fn oracle() {
+    let Some((source, password)) = server("TYPESMITH_TEST_ORACLE") else {
+        return;
+    };
+    let secret = Some(password.as_str());
+    test(&source, secret, LIMITS).await.unwrap();
+    // Oracle drops the trailing zeros of a number.
+    check(&read(&source, secret, SQL).await, "90501");
+    let many = fetch(&source, secret, "select name from items", LIMITS)
+        .await
+        .unwrap();
+    assert!(many.truncated);
+    refused(
+        &source,
+        secret,
+        &[
+            "delete from items",
+            "drop table items",
+            "begin delete from items; end",
+            "select * from items for update",
+        ],
+    )
+    .await;
     let still = fetch(&source, secret, "select count(*) as n from items", LIMITS)
         .await
         .unwrap();

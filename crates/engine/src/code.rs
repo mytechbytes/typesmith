@@ -227,7 +227,7 @@ impl Document {
         }
     }
 
-    fn put_code(&mut self, at: usize, mut written: String) -> Result<usize, EditError> {
+    pub(crate) fn put_code(&mut self, at: usize, mut written: String) -> Result<usize, EditError> {
         if let Some(region) = header::region_at(self.text(), at, at) {
             let start = region.start;
             return self

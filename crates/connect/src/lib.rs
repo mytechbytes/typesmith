@@ -55,6 +55,7 @@ pub enum Source {
     Sqlserver(db::Server),
     Sqlite(db::Sqlite),
     Mongodb(db::Mongo),
+    Oracle(db::Server),
 }
 
 pub use db::{Mongo, Postgres, Server, Sqlite};
@@ -76,7 +77,9 @@ impl Source {
     pub fn takes_secret(&self) -> bool {
         match self {
             Source::Rest(rest) => rest.auth != Auth::None,
-            Source::Postgres(_) | Source::Mysql(_) | Source::Sqlserver(_) => true,
+            Source::Postgres(_) | Source::Mysql(_) | Source::Sqlserver(_) | Source::Oracle(_) => {
+                true
+            }
             Source::Mongodb(mongo) => !mongo.user.is_empty(),
             _ => false,
         }
@@ -88,7 +91,7 @@ impl Source {
         match self {
             Source::Rest(rest) => Some(format!("{}\n{:?}", rest.url.trim(), rest.auth)),
             Source::Postgres(p) => Some(format!("{}\n{}\n{}\n{}", p.host, p.port, p.user, p.tls)),
-            Source::Mysql(s) | Source::Sqlserver(s) => {
+            Source::Mysql(s) | Source::Sqlserver(s) | Source::Oracle(s) => {
                 Some(format!("{}\n{}\n{}\n{}", s.host, s.port, s.user, s.tls))
             }
             Source::Mongodb(m) => Some(format!(
@@ -108,6 +111,7 @@ impl Source {
                 | Source::Sqlserver(_)
                 | Source::Sqlite(_)
                 | Source::Mongodb(_)
+                | Source::Oracle(_)
         )
     }
 }

@@ -1,6 +1,6 @@
 /** Saved connections to data, as the app keeps them. */
 
-export type ServerKind = "postgres" | "mysql" | "sqlserver";
+export type ServerKind = "postgres" | "mysql" | "sqlserver" | "oracle";
 export type Kind = "json" | "csv" | "rest" | ServerKind | "sqlite" | "mongodb";
 
 export const KINDS: { kind: Kind; label: string }[] = [
@@ -10,11 +10,12 @@ export const KINDS: { kind: Kind; label: string }[] = [
   { kind: "postgres", label: "PostgreSQL" },
   { kind: "mysql", label: "MySQL / MariaDB" },
   { kind: "sqlserver", label: "SQL Server" },
+  { kind: "oracle", label: "Oracle" },
   { kind: "sqlite", label: "SQLite" },
   { kind: "mongodb", label: "MongoDB" },
 ];
 
-export const PORTS = { postgres: 5432, mysql: 3306, sqlserver: 1433, mongodb: 27017 };
+export const PORTS = { postgres: 5432, mysql: 3306, sqlserver: 1433, oracle: 1521, mongodb: 27017 };
 
 /** Whether data is asked for with a query. */
 export const isDatabase = (kind: Kind | undefined) => kind !== undefined && !["json", "csv", "rest"].includes(kind);
@@ -65,6 +66,9 @@ export function blank(kind: Kind): Source {
     case "mysql":
     case "sqlserver":
       return { type: kind, host: "localhost", port: PORTS[kind], database: "", user: "", tls: true, ca_file: "" };
+    // An Oracle listener takes plain connections unless it is set up for TCPS.
+    case "oracle":
+      return { type: kind, host: "localhost", port: PORTS.oracle, database: "", user: "", tls: false, ca_file: "" };
     case "sqlite":
       return { type: "sqlite", path: "" };
     case "mongodb":
@@ -74,7 +78,7 @@ export function blank(kind: Kind): Source {
 
 /** What the secret is called, or nothing when none is used. */
 export function secretLabel(source: Source): string | null {
-  if (source.type === "postgres" || source.type === "mysql" || source.type === "sqlserver") return "Password";
+  if (source.type === "postgres" || source.type === "mysql" || source.type === "sqlserver" || source.type === "oracle") return "Password";
   if (source.type === "mongodb") return source.user ? "Password" : null;
   if (source.type !== "rest") return null;
   return { none: null, basic: "Password", bearer: "Token", header: "Key" }[source.auth.kind];

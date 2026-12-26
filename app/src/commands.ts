@@ -15,7 +15,7 @@ import {
   BookMarked, PanelLeft, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    ListChecks, MessageSquare, MessagesSquare, PencilLine, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, Omega, Smile, Tag, SquareCheck, CircleDot, Gauge, Dot, Star, SquareDashed, CreditCard, Circle, CircleDashed, Slash, SunMoon, Table, TableOfContents, Undo2, X,
-  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, LayoutTemplate, Package,
+  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, ChartColumn, ListTree, Blocks, LayoutTemplate, Package,
 } from "lucide-react";
 
 export interface Command {
@@ -67,6 +67,9 @@ export const commands: Record<string, Command> = {
   table: { label: "Table", icon: Table, help: "Insert a table", needsDocument: doc },
   qrCode: { label: "QR code", icon: QrCode, help: "Insert a QR code; the document is saved first", needsDocument: doc },
   barcode: { label: "Barcode", icon: Barcode, help: "Insert a Code 128 barcode; the document is saved first", needsDocument: doc },
+  chart: { label: "Chart", icon: ChartColumn, help: "A bar, line or pie chart of a list in the data", needsDocument: doc },
+  subreport: { label: "Subreport", icon: ListTree, help: "A block repeated for each row, with its lines", needsDocument: doc },
+  sharedBlock: { label: "Shared block", icon: Blocks, help: "Keep and insert blocks used by several reports", needsDocument: doc },
   fromTemplate: { label: "From template", icon: LayoutTemplate, help: "Start a new document from a template" },
   picture: { label: "Picture", icon: Image, help: "Insert a picture", needsDocument: doc },
   container: { label: "Container", icon: SquareDashed, help: "A bordered box for text", needsDocument: doc },
@@ -145,6 +148,7 @@ export const ribbon: Record<string, Group[]> = {
   ],
   Insert: [{ name: "Insert", items: ["table", "picture", "link", "symbol", "emoji", "equation"] },
     { name: "Codes", items: ["qrCode", "barcode"] },
+    { name: "Report", items: ["chart", "subreport", "sharedBlock"] },
     { name: "Indicators", items: ["badge", "checkbox", "radio", "progress", "status", "rating"] },
     { name: "Layout", items: ["container", "card", "columnsBlock", "divider", "spacer"] },
     { name: "Shapes", items: ["rectangle", "square", "circle", "ellipse", "lineShape"] },

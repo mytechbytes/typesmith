@@ -249,6 +249,7 @@ pub fn offered(folder: &Path, name: &str) -> Result<Option<Offered>, String> {
                 Source::Sqlserver(_) => "sqlserver",
                 Source::Sqlite(_) => "sqlite",
                 Source::Mongodb(_) => "mongodb",
+                Source::Oracle(_) => "oracle",
             },
             ask: held.source.takes_secret() && held.secret.is_none(),
         }))
@@ -293,6 +294,7 @@ pub async fn export_report(
     };
     let path = path.ok_or("Save the document before exporting it.")?;
     let folder = path.parent().ok_or("Save the document first.")?.to_owned();
+    crate::blocks::update(&handle, &folder)?;
     let bundle = {
         let mut renderer = app.renderer.lock().unwrap();
         renderer.set_root(Some(folder.clone()));

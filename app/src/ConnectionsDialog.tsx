@@ -216,7 +216,7 @@ export function ConnectionsDialog({ close }: Props) {
 
             {draft.type === "sqlite" && file(draft.path, "sqlite")}
 
-            {(draft.type === "postgres" || draft.type === "mysql" || draft.type === "sqlserver" || draft.type === "mongodb") && (
+            {(draft.type === "postgres" || draft.type === "mysql" || draft.type === "sqlserver" || draft.type === "oracle" || draft.type === "mongodb") && (
               <>
                 {text("Host", draft.host, (host) => alter({ host }))}
                 {draft.type === "mongodb" && (
@@ -237,14 +237,20 @@ export function ConnectionsDialog({ close }: Props) {
                     />
                   </label>
                 )}
-                {text("Database", draft.database, (database) => alter({ database }))}
+                {text(draft.type === "oracle" ? "Service name" : "Database", draft.database, (database) => alter({ database }))}
                 {text("User", draft.user, (user) => alter({ user }), draft.type === "mongodb" ? { placeholder: "empty if it asks for no sign-in" } : {})}
                 {draft.type === "mongodb" && draft.user && text("User is known to", draft.auth_source, (auth_source) => alter({ auth_source }), { placeholder: "admin" })}
                 <label>
                   <input type="checkbox" checked={draft.tls} onChange={(e) => alter({ tls: e.target.checked })} />
-                  Encrypt and check the server's certificate
+                  Encrypt and check the server's certificate{draft.type === "oracle" && " (TCPS, usually port 2484)"}
                 </label>
-                {draft.tls && text("Extra certificate file", draft.ca_file, (ca_file) => alter({ ca_file }), { placeholder: "optional" })}
+                {draft.tls &&
+                  text("Extra certificate file", draft.ca_file, (ca_file) => alter({ ca_file }), {
+                    placeholder: draft.type === "oracle" ? "a wallet's ewallet.pem (optional)" : "optional",
+                  })}
+                {draft.type === "oracle" && (
+                  <p className="hint">Reports are read in a read-only transaction. Still give a user that can only read.</p>
+                )}
                 {draft.type === "sqlserver" && (
                   <p className="hint">
                     SQL Server has no read-only transaction. Reports are rolled back, but give a login that can only read.

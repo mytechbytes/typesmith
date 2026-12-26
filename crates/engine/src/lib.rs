@@ -20,6 +20,7 @@ mod library;
 mod packages;
 mod page;
 mod paragraph;
+mod parts;
 mod picture;
 mod proof;
 mod reference;
@@ -59,6 +60,7 @@ pub use library::{
 pub use packages::{Packages, Template, package_index, templates, templates_in, versions_in};
 pub use page::{PageSetup, page_setup};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};
+pub use parts::{PARTS_FOLDER, part_files, uses_parts};
 pub use picture::{Picture, PictureOp, picture_at};
 pub use proof::{Counts, DIALECTS, Finding, Fix, Proofer, accessibility, counts, printed};
 pub use reference::{

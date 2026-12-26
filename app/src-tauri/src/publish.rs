@@ -161,6 +161,7 @@ pub async fn publish_document(
         (tab.document.text().to_owned(), root)
     };
     let root = root.ok_or("Save the document before publishing it.")?;
+    crate::blocks::update(&handle, &root)?;
     let bundle = {
         let mut renderer = app.renderer.lock().unwrap();
         renderer.set_root(Some(root));

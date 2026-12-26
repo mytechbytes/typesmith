@@ -6,8 +6,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use typesmith_engine::{
     BlockOp, CODE_FOLDER, CodeOp, Condition, DataField, DataOp, DataSetup, Edit, GST_INVOICE_DATA,
-    TableOp, Watermark, code_files, codes, conditions, data_fields, data_file, data_problems,
-    data_setup, gst_invoice, typed_field, watermark,
+    PARTS_FOLDER, TableOp, Watermark, code_files, codes, conditions, data_fields, data_file,
+    data_problems, data_setup, gst_invoice, part_files, typed_field, uses_parts, watermark,
 };
 use typesmith_workspace::{Tab, write_safely};
 
@@ -301,6 +301,59 @@ fn keep_package(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the chart and subreport library beside a document.
+fn keep_parts(folder: &Path) -> Result<(), String> {
+    let folder = folder.join(PARTS_FOLDER);
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("Could not make {}: {e}", folder.display()))?;
+    for (name, bytes) in part_files() {
+        let path = folder.join(name);
+        if !path.exists() {
+            write_safely(&path, bytes)
+                .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The blocks copied beside a document go with it.
+fn carry_blocks(before: &Path, after: &Path) {
+    let Ok(entries) = std::fs::read_dir(before.join("blocks")) else {
+        return;
+    };
+    let after = after.join("blocks");
+    if std::fs::create_dir_all(&after).is_err() {
+        return;
+    }
+    for entry in entries.filter_map(Result::ok) {
+        let target = after.join(entry.file_name());
+        if entry.file_type().is_ok_and(|k| k.is_file()) && !target.exists() {
+            // A missing block leaves the problem for the page to report.
+            let _ = std::fs::copy(entry.path(), target);
+        }
+    }
+}
+
+/// Inserts a chart or a subreport.
+#[tauri::command]
+pub async fn part(handle: AppHandle, id: u32, at: usize, code: String) -> Result<Snapshot, String> {
+    let app = handle.state::<App>();
+    if !saved(&handle, id)? {
+        return Ok(current(&app, None));
+    }
+    let mut workspace = app.workspace.lock().unwrap();
+    let tab = workspace.tab_mut(id).map_err(|e| e.to_string())?;
+    let file = ensure_file(tab)?;
+    if let Some(folder) = tab.path().and_then(Path::parent) {
+        keep_parts(folder)?;
+    }
+    let to = tab
+        .document
+        .insert_part(at, &code, &file)
+        .map_err(|_| "That cannot be put there.")?;
+    Ok(snapshot(&workspace, Some(to)))
+}
+
 /// Inserts, changes or removes a QR code or barcode.
 #[tauri::command]
 pub async fn code(handle: AppHandle, id: u32, mut op: CodeOp) -> Result<Snapshot, String> {
@@ -401,6 +454,15 @@ pub fn bind_typed(tab: &mut Tab, edit: &Edit, cursor: usize) -> usize {
 pub fn carry(app: &App, id: u32, before: Option<&Path>, chosen: &Path) {
     let workspace = app.workspace.lock().unwrap();
     let Ok(tab) = workspace.tab(id) else { return };
+    let moved = before.zip(chosen.parent()).filter(|(a, b)| a != b);
+    if let Some((before, folder)) = moved {
+        if tab.document.text().contains("\"blocks/") {
+            carry_blocks(before, folder);
+        }
+        if uses_parts(tab.document.text()) {
+            let _ = keep_parts(folder);
+        }
+    }
     let Some(file) = data_file(tab.document.text()) else {
         return;
     };

@@ -1,5 +1,7 @@
 import { PackageBar } from "./PackageBar";
 import { TemplateDialog } from "./TemplateDialog";
+import { PartDialog } from "./PartDialog";
+import { BlocksDialog } from "./BlocksDialog";
 import { CodePanel } from "./CodePanel";
 import { ReferencesPanel } from "./ReferencesPanel";
 import { SourcesPanel } from "./SourcesPanel";
@@ -546,6 +548,16 @@ export function App() {
     [onDocument],
   );
 
+  /** Runs an insert of a chart, subreport or shared block at the caret. */
+  const insertAtCaret = useCallback(
+    (command: "part" | "block_insert", args: Record<string, unknown>) => {
+      if (current.current.view !== "design") return setNotice("This can be inserted in Design view.");
+      const at = cursors.current.get(open.current?.id ?? -1);
+      if (at !== undefined) onDocument(command, { at, ...args });
+    },
+    [onDocument],
+  );
+
   const insertPicture = useCallback(
     (inline: boolean) => {
       if (current.current.view !== "design") return setNotice("Pictures can be inserted in Design view.");
@@ -575,6 +587,8 @@ export function App() {
   const [table, setTable] = useState<TableState | null>(null);
   const [newTable, setNewTable] = useState(false);
   const [templates, setTemplates] = useState(false);
+  const [part, setPart] = useState<"chart" | "subreport" | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [help, setHelp] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -798,6 +812,9 @@ export function App() {
         qrCode: () => insertCode("qr"),
         barcode: () => insertCode("code128"),
         fromTemplate: () => setTemplates(true),
+        chart: () => setPart("chart"),
+        subreport: () => setPart("subreport"),
+        sharedBlock: () => setSharing(true),
         picture: () => insertPicture(false),
         pictureInline: () => insertPicture(true),
         container: () => insertComponent("container"),
@@ -1728,6 +1745,21 @@ export function App() {
       )}
       {newTable && document && <TableDialog insert={insertTable} close={() => setNewTable(false)} />}
       {templates && <TemplateDialog create={createFromTemplate} close={() => setTemplates(false)} />}
+      {part && document && (
+        <PartDialog
+          part={part}
+          lists={lists(parseData(dataInfo?.text ?? null).data)}
+          insert={(code) => insertAtCaret("part", { code })}
+          close={() => setPart(null)}
+        />
+      )}
+      {sharing && document && (
+        <BlocksDialog
+          insert={(name) => insertAtCaret("block_insert", { name })}
+          changed={refreshData}
+          close={() => setSharing(false)}
+        />
+      )}
       {exporting && document && <ExportDialog choose={exportAs} close={() => setExporting(false)} />}
       {publishing && document && (
         <PublishDialog

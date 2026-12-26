@@ -186,7 +186,9 @@ impl Database {
             Source::Postgres(postgres) if !postgres.ca_file.is_empty() => {
                 postgres.ca_file = inside(&postgres.ca_file)?;
             }
-            Source::Mysql(server) | Source::Sqlserver(server) if !server.ca_file.is_empty() => {
+            Source::Mysql(server) | Source::Sqlserver(server) | Source::Oracle(server)
+                if !server.ca_file.is_empty() =>
+            {
                 server.ca_file = inside(&server.ca_file)?;
             }
             Source::Mongodb(mongo) if !mongo.ca_file.is_empty() => {

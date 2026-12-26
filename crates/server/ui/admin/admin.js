@@ -723,10 +723,11 @@ const KINDS = {
   postgres: "PostgreSQL",
   mysql: "MySQL / MariaDB",
   sqlserver: "SQL Server",
+  oracle: "Oracle",
   sqlite: "SQLite",
   mongodb: "MongoDB",
 };
-const PORTS = { postgres: 5432, mysql: 3306, sqlserver: 1433, mongodb: 27017 };
+const PORTS = { postgres: 5432, mysql: 3306, sqlserver: 1433, oracle: 1521, mongodb: 27017 };
 const AUTH = { none: "No sign-in", basic: "User and password", bearer: "Bearer token", header: "Key in a header" };
 
 const choice = (label, options, chosen) =>
@@ -807,24 +808,26 @@ function sourceFields(source) {
     return [[labelled("File in connection-files", path)], () => ({ type: "sqlite", path: path.value.trim() })];
   }
   const mongo = source.type === "mongodb";
+  const oracle = source.type === "oracle";
   const host = written(source.host ?? "localhost", { required: true });
   const port = written(source.port || PORTS[source.type], { type: "number", min: 1, max: 65535, required: true });
   const database = written(source.database, { required: true });
   const user = written(source.user, mongo ? { placeholder: "empty if it asks for no sign-in" } : { required: true });
-  const [tls, tlsLabel] = ticked("Encrypt and check the server’s certificate", source.tls ?? true);
-  const ca = written(source.ca_file, { placeholder: "optional" });
+  const [tls, tlsLabel] = ticked(`Encrypt and check the server’s certificate${oracle ? " (TCPS, usually port 2484)" : ""}`, source.tls ?? !oracle);
+  const ca = written(source.ca_file, { placeholder: oracle ? "a wallet’s ewallet.pem (optional)" : "optional" });
   const known = written(source.auth_source, { placeholder: "admin" });
   const [srv, srvLabel] = ticked("The host names a cluster’s address records (mongodb+srv)", source.srv ?? false);
   const warning = {
     sqlserver: "SQL Server has no read-only transaction. Reports are rolled back, but give a login that can only read.",
     mongodb: "Give a user with the read role. Stages that write are refused.",
+    oracle: "Reports are read in a read-only transaction. Still give a user that can only read.",
   }[source.type];
   return [
     [
       labelled("Host", host),
       ...(mongo ? [srvLabel] : []),
       labelled("Port", port),
-      labelled("Database", database),
+      labelled(oracle ? "Service name" : "Database", database),
       labelled("User", user),
       ...(mongo ? [labelled("User is known to", known)] : []),
       tlsLabel,

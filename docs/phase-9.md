@@ -10,16 +10,15 @@ Status: started 26 December 2026.
 | 2 | Reports that name a connection, with parameters and queries, in Studio and Server; server connections of these types, managed from the admin page; a report as one file |
 | 3 | MySQL, SQL Server and SQLite |
 | 4 | MongoDB |
-| 5 | Oracle, downloading Oracle Instant Client when first chosen |
+| 5 | Oracle |
 | 6 | Shared blocks, subreports and charts |
 
 ## Decisions
 
-- No Java. Database drivers are Rust libraries built into the programs. Oracle
-  is the exception: it needs Oracle's own Instant Client, which is downloaded
-  when an Oracle connection is chosen, after showing Oracle's licence. Databases
-  outside this list, such as DB2 or Snowflake, are not covered; JDBC can be
-  reconsidered if one is needed.
+- No Java. Database drivers are Rust libraries built into the programs. For
+  Oracle this is Oracle's own driver, `oracledb`, **which is still a beta**; no
+  Instant Client is needed. Databases outside this list, such as DB2 or
+  Snowflake, are not covered; JDBC can be reconsidered if one is needed.
 - Studio and Server each keep their own connections. A report names one, such as
   `billing`, and each side resolves the name. A server takes only the name from
   a report: its own settings are used for everything else, and it refuses to
@@ -174,6 +173,69 @@ digits. The connection can name a single server or, with **mongodb+srv**, a
 cluster such as Atlas. The user is looked up in `admin` unless another database
 is given.
 
+## Part 5: Oracle
+
+Oracle Database 12 or later, on 64-bit computers. A connection takes the host,
+port (1521), **service name**, user and password. Each entry is one `select` or
+`with`, in a read-only transaction, with `:name` values bound. Column names
+written without quotes come out in small letters: `INVOICE_NO` is `invoice_no`.
+
+- Numbers keep their digits. Dates and times come out as text; a time with a
+  zone is turned into universal time and ends in `Z`.
+- `XMLTYPE`, objects and similar types cannot be read; convert them with
+  `to_char` or similar in the query.
+- Encryption (TCPS) is **off** until ticked, as most listeners take plain
+  connections. When on, the server's certificate must come from a public
+  authority, or be in a wallet file named `ewallet.pem` given as the extra
+  certificate file. The system's certificate store is not used.
+- **Give a user that can only read.** A read-only transaction does not stop
+  what a function called from a query does in a transaction of its own.
+
+## Part 6: shared blocks, subreports and charts
+
+All three are under **Insert → Report** in Studio, and all are plain Typst that
+can be edited in the source.
+
+### Charts and subreports
+
+Both read lists of the document's data, such as the results of its queries, so
+add the data first. Inserting one writes `typesmith/lib.typ` beside the document
+and imports it as `ts`.
+
+```typ
+#ts.bar-chart(json(dc-file).at("sales", default: ()), label: "region", value: "total", title: "Sales")
+#ts.line-chart(rows, label: "month", value: "total")
+#ts.pie-chart(rows, label: "region", value: "total")
+```
+
+A subreport repeats a block for each row of one list, with the rows of another
+that name it. Each comes from one query, however many parents there are:
+
+```typ
+#ts.subreport(customers, invoices, key: "id", match: "customer_id", (customer, lines) => [
+  == #customer.name
+  ...
+])
+```
+
+The dialog writes a heading and a table of the lines' columns to start from.
+Charts show one series; many labels, or long ones, get crowded.
+
+### Shared blocks
+
+**Shared block** keeps a library of pieces of Typst, such as a letterhead or
+terms, in Studio's data folder. Inserting one copies it to `blocks/name.typ`
+beside the document and includes it there.
+
+The copy is brought up to date from the library when the block is saved, and
+when the document is opened, exported or published. A published version carries
+its own copy and never changes: publish again to update it. Deleting a block
+from the library leaves the copies. Change a block in the library, not in the
+copy, which is written over.
+
+A block does not see the report's data. The library is per computer, and is not
+shared between computers.
+
 ## Checked
 
 Automated tests of each reader, the sign-in headers, refused redirects, the
@@ -189,7 +251,13 @@ By hand on macOS, with a test PostgreSQL:
 - Studio: a report file opened, its connection added, data refreshed and written
   back into the file, and exported without a password.
 
-Not yet tried by hand: a password or token anywhere, REST, CSV and JSON
+Parts 5 and 6: Oracle against Oracle Database Free in a container (column
+types, refused writes, 5000 rows, a wrong password), without encryption. Charts,
+a subreport and a shared block were published to a server and rendered; the
+dialogs have component tests.
+
+Not yet tried by hand: Oracle over TCPS; Oracle, charts, subreports and shared
+blocks in Studio's and the admin page's windows; a password or token anywhere, REST, CSV and JSON
 connections from the Data panel, Preview, typing a new query, adding a connection
 in the admin page's form, the Server Manager's upload, and opening a report file
 from the Open dialog. Nothing here has run on Linux or Windows.

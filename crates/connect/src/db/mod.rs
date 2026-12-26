@@ -3,6 +3,7 @@
 
 mod mongo;
 mod mysql;
+mod oracle;
 mod postgres;
 mod sqlite;
 mod sqlserver;
@@ -110,6 +111,15 @@ pub(crate) async fn postgres_session(
     ))
 }
 
+/// Work that blocks, done off the threads that must not.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
+) -> Result<T, Fault> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| Fault::source(e.to_string()))?
+}
+
 /// A query that only asks: its first word is `select` or `with`.
 fn asks(sql: &str) -> Result<(), Fault> {
     let mut rest = sql;
@@ -173,6 +183,7 @@ pub(crate) enum Session {
     SqlServer(Box<sqlserver::Session>),
     Sqlite(sqlite::Session),
     Mongo(mongo::Session),
+    Oracle(oracle::Session),
 }
 
 impl Session {
@@ -193,6 +204,9 @@ impl Session {
                 sqlserver::Session::open(server, secret, limits).await?,
             )),
             Source::Sqlite(file) => Self::Sqlite(sqlite::Session::open(file, limits).await?),
+            Source::Oracle(server) => {
+                Self::Oracle(oracle::Session::open(server, secret, limits).await?)
+            }
             Source::Mongodb(mongo) => {
                 Self::Mongo(mongo::Session::open(mongo, secret, limits).await?)
             }
@@ -207,6 +221,7 @@ impl Session {
             Self::SqlServer(_) => Dialect::SqlServer,
             Self::Sqlite(_) => Dialect::Sqlite,
             Self::Mongo(_) => Dialect::Json,
+            Self::Oracle(_) => Dialect::Oracle,
         }
     }
 
@@ -241,6 +256,7 @@ impl Session {
             Self::SqlServer(session) => session.rows(query, values, most).await,
             Self::Sqlite(session) => session.rows(query, values, most).await,
             Self::Mongo(session) => session.rows(query, values, most).await,
+            Self::Oracle(session) => session.rows(query, values, most).await,
         }
     }
 
@@ -249,6 +265,7 @@ impl Session {
         match self {
             Self::SqlServer(session) => (*session).close().await,
             Self::Mysql(session) => session.close().await,
+            Self::Oracle(session) => session.close().await,
             // Dropping the connection ends the rest.
             _ => {}
         }
