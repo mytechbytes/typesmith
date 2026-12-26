@@ -19,8 +19,9 @@ restart.
 | 6. Background jobs | Persistent queue, status, retries, cancel, failed jobs, recovery after restart |
 | 7. Storage and deployment | Local or S3-compatible storage, retention, backup and restore, `systemd`, optional Docker, logs and metrics |
 
-Data sources other than SQL databases, scheduling, email, batch, users and the
-web portal come in later phases.
+Data sources other than SQL databases, scheduling, email, batch and the web
+portal come in later phases. Users and roles came early: see
+[approvals and users](approvals-and-users.md).
 
 ## Decisions
 
@@ -572,3 +573,20 @@ the built app on macOS, clicked through: opening a template, rolling back,
 retrying and cancelling a job, saving a PDF through the save dialog, and signing
 out. The test key was filled into the sign-in form by a temporary hook, not
 typed. The app has not been run on Linux or Windows.
+
+## Checked on Linux, 26 December 2026
+
+In a container on Ubuntu 24.04 (arm64): every step CI runs, with the database
+tests against PostgreSQL 18. The release server, on eight processors and a
+report of one page with a 40-row table:
+
+| Measure | Result |
+| --- | --- |
+| Renders one at a time | about 700 a second, 2 ms at the 95th percentile |
+| Renders eight at a time | about 2,370 a second, 6 ms at the 95th percentile |
+| Jobs submitted, 32 at a time | 7,952 accepted in 5 seconds |
+
+The server and its render processes were killed once while jobs were being
+submitted and three times while they ran. All 7,952 accepted jobs finished, and
+every PDF was complete. A power cut was not tried: killing the processes does
+not show what a disk keeps when the power goes.

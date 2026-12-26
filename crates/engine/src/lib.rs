@@ -40,8 +40,8 @@ pub use comment::{Comment, CommentOp, Message, comments, without_comments};
 pub use component::{Component, ComponentOp, Kind, component_at};
 pub use condition::{BlockOp, Condition, Watermark, conditions, watermark};
 pub use data::{
-    DataField, DataOp, DataSetup, ParamType, Parameter, data_fields, data_file, data_problems,
-    data_setup, is_date, is_path, typed_field,
+    DataField, DataOp, DataSetup, ParamType, Parameter, data_fields, data_file, data_lists,
+    data_problems, data_setup, is_date, is_path, typed_field,
 };
 pub use document::{Document, Edit, EditError, Replaced};
 pub use export::{ExportFormat, ExportOptions, Exported, page_numbers, zip};
@@ -56,7 +56,7 @@ pub use library::{
     FIELDS, Format, SourceRecord, merge as merge_sources, remove as remove_source,
     save as save_source, sources,
 };
-pub use packages::{Packages, Template, templates};
+pub use packages::{Packages, Template, package_index, templates, templates_in, versions_in};
 pub use page::{PageSetup, page_setup};
 pub use paragraph::{ListKind, ParagraphOp, paragraph_styles};
 pub use picture::{Picture, PictureOp, picture_at};

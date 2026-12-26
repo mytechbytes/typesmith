@@ -970,6 +970,8 @@ fn main() {
             packages::missing_packages,
             packages::download_packages,
             packages::template_list,
+            packages::package_versions,
+            packages::template_preview,
             packages::template_settings,
             packages::set_setting,
             packages::code_items,

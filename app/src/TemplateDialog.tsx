@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState, type FormEvent } from "react";
-import { FEATURED, searchTemplates, type Template } from "./templates";
+import { useEffect, useState, type FormEvent } from "react";
+import { FEATURED, packageRef, searchTemplates, withVersion, type Template } from "./templates";
+import { VersionPicker } from "./VersionPicker";
 
 interface Props {
   create: (template: string) => Promise<unknown>;
@@ -14,7 +15,22 @@ export function TemplateDialog({ create, close }: Props) {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState("");
   const [problem, setProblem] = useState("");
+  const [picture, setPicture] = useState("");
   const found = all ? searchTemplates(all, query) : null;
+  const chosen = packageRef(picked);
+
+  // A preview belongs to one template and version.
+  useEffect(() => setPicture(""), [picked]);
+  useEffect(() => () => void (picture && URL.revokeObjectURL(picture)), [picture]);
+
+  const preview = () => {
+    setBusy("preview");
+    setProblem("");
+    invoke<ArrayBuffer>("template_preview", { template: picked })
+      .then((png) => setPicture(URL.createObjectURL(new Blob([png], { type: "image/png" }))))
+      .catch((error) => setProblem(String(error)))
+      .finally(() => setBusy(""));
+  };
 
   const browse = () => {
     setBusy("list");
@@ -35,8 +51,17 @@ export function TemplateDialog({ create, close }: Props) {
         setBusy("");
       });
   };
+  // A row stands for its package, whichever version of it is picked.
+  const isPicked = (id: string) => picked === id || (chosen !== null && packageRef(id)?.name === chosen.name);
   const row = (id: string, title: string, detail: string, about: string) => (
-    <button type="button" key={id} className="template" aria-pressed={picked === id} onClick={() => setPicked(id)}>
+    <button
+      type="button"
+      key={id}
+      className="template"
+      aria-pressed={isPicked(id)}
+      disabled={busy === "preview"}
+      onClick={() => setPicked(id)}
+    >
       <strong>{title}</strong> <span>{detail}</span>
       <small>{about}</small>
     </button>
@@ -70,8 +95,17 @@ export function TemplateDialog({ create, close }: Props) {
             </div>
           </>
         )}
+        <div className="preview">
+          {chosen && (
+            <VersionPicker key={chosen.name} {...chosen} disabled={busy !== ""} pick={(v) => setPicked(withVersion(picked, v))} />
+          )}
+          <button type="button" onClick={preview} disabled={busy !== ""}>
+            {busy === "preview" ? "Laying it out…" : "Preview first page"}
+          </button>
+          {picture && <img src={picture} alt="First page of the template" />}
+        </div>
         <p className="hint">
-          Creating makes a new folder. A template not yet on this computer is downloaded from packages.typst.org, with what it needs.
+          Creating makes a new folder. A template not yet on this computer, to preview or create, is downloaded from packages.typst.org, with what it needs.
           Each has its own licence.
         </p>
         {problem && <p role="alert">{problem}</p>}

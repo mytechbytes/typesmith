@@ -215,57 +215,80 @@ pub struct Template {
     pub version: String,
     pub license: String,
     pub description: String,
+    /// The versions this compiler can lay out, the newest first.
+    pub versions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    name: String,
+    version: String,
+    #[serde(default)]
+    license: String,
+    #[serde(default)]
+    description: String,
+    compiler: Option<String>,
+    template: Option<serde_json::Value>,
+}
+
+/// The entries of a package index this compiler can lay out, the oldest
+/// version of each package first.
+fn entries(index: &[u8]) -> Result<Vec<Entry>, String> {
+    let mut entries: Vec<Entry> = serde_json::from_slice(index)
+        .map_err(|e| format!("The package list could not be read: {e}"))?;
+    let newest_compiler = version(TYPST);
+    entries.retain(|entry| {
+        let needs = entry.compiler.as_deref().and_then(version);
+        version(&entry.version).is_some() && needs <= newest_compiler
+    });
+    entries.sort_by_key(|entry| version(&entry.version));
+    Ok(entries)
+}
+
+/// The versions of a package that can be chosen, the newest first.
+pub fn versions_in(index: &[u8], name: &str) -> Result<Vec<String>, String> {
+    let found = entries(index)?.into_iter().rev();
+    Ok(found
+        .filter(|entry| entry.name == name)
+        .map(|entry| entry.version)
+        .collect())
 }
 
 /// The templates of a package index: the newest version of each that this
 /// compiler can lay out.
-pub(crate) fn templates_in(index: &[u8]) -> Result<Vec<Template>, String> {
-    #[derive(Deserialize)]
-    struct Entry {
-        name: String,
-        version: String,
-        #[serde(default)]
-        license: String,
-        #[serde(default)]
-        description: String,
-        compiler: Option<String>,
-        template: Option<serde_json::Value>,
-    }
-    let entries: Vec<Entry> = serde_json::from_slice(index)
-        .map_err(|e| format!("The package list could not be read: {e}"))?;
-    let newest_compiler = version(TYPST);
-    let mut newest = BTreeMap::new();
-    for entry in entries {
-        let Some(number) = version(&entry.version) else {
+pub fn templates_in(index: &[u8]) -> Result<Vec<Template>, String> {
+    let mut found: BTreeMap<String, Template> = BTreeMap::new();
+    for entry in entries(index)? {
+        if entry.template.is_none() {
             continue;
+        }
+        let mut versions = found
+            .remove(&entry.name)
+            .map_or_else(Vec::new, |held| held.versions);
+        versions.insert(0, entry.version.clone());
+        let template = Template {
+            name: entry.name.clone(),
+            version: entry.version,
+            license: entry.license,
+            description: entry.description,
+            versions,
         };
-        let needs = entry.compiler.as_deref().and_then(version);
-        if entry.template.is_none() || needs > newest_compiler {
-            continue;
-        }
-        if newest
-            .get(&entry.name)
-            .is_none_or(|(held, _)| *held < number)
-        {
-            let template = Template {
-                name: entry.name.clone(),
-                version: entry.version,
-                license: entry.license,
-                description: entry.description,
-            };
-            newest.insert(entry.name, (number, template));
-        }
+        found.insert(entry.name, template);
     }
-    Ok(newest.into_values().map(|(_, t)| t).collect())
+    Ok(found.into_values().collect())
+}
+
+/// The list of every package on Typst Universe, downloaded.
+pub fn package_index() -> Result<Vec<u8>, String> {
+    let url = "https://packages.typst.org/preview/index.json";
+    SystemDownloader::new(AGENT)
+        .download(&"package index", url)
+        .map_err(|e| format!("Could not download the package list: {e}"))
 }
 
 /// Every template on Typst Universe. Downloads the package list.
 pub fn templates() -> Result<Vec<Template>, String> {
-    let url = "https://packages.typst.org/preview/index.json";
-    let index = SystemDownloader::new(AGENT)
-        .download(&"package index", url)
-        .map_err(|e| format!("Could not download the package list: {e}"))?;
-    templates_in(&index)
+    templates_in(&package_index()?)
 }
 
 /// Copies plain files and folders, never links.
@@ -363,5 +386,8 @@ mod tests {
         let found = templates_in(index).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].version, "0.10.0");
+        assert_eq!(found[0].versions, ["0.10.0", "0.2.0"]);
+        assert_eq!(versions_in(index, "a").unwrap(), ["0.10.0", "0.2.0"]);
+        assert_eq!(versions_in(index, "library").unwrap(), ["1.0.0"]);
     }
 }

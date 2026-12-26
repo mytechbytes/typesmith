@@ -1,9 +1,13 @@
 //! Packages a document imports, downloaded only when the user says so.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
-use typesmith_engine::{CodeItem, Packages, ReferenceOp, References, Settings, Template};
+use typesmith_engine::{
+    CodeItem, ExportFormat, ExportOptions, Packages, ReferenceOp, References, Renderer, Settings,
+    Template, package_index, templates_in, versions_in,
+};
 
 use crate::{App, Snapshot, current, data, files, home, snapshot};
 
@@ -32,12 +36,73 @@ pub async fn download_packages(handle: AppHandle, id: u32) -> Result<Vec<String>
 /// The sample that needs no package.
 const SAMPLE: &str = "gst-invoice";
 
+/// The package list, kept while the application runs.
+fn index() -> Result<Arc<Vec<u8>>, String> {
+    static INDEX: Mutex<Option<Arc<Vec<u8>>>> = Mutex::new(None);
+    let mut held = INDEX.lock().unwrap();
+    if let Some(index) = &*held {
+        return Ok(index.clone());
+    }
+    let index = Arc::new(package_index()?);
+    *held = Some(index.clone());
+    Ok(index)
+}
+
 /// Every template on Typst Universe.
 #[tauri::command]
 pub async fn template_list() -> Result<Vec<Template>, String> {
-    tauri::async_runtime::spawn_blocking(typesmith_engine::templates)
+    tauri::async_runtime::spawn_blocking(|| templates_in(&index()?))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The versions of a public package, the newest first.
+#[tauri::command]
+pub async fn package_versions(name: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || versions_in(&index()?, &name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Makes a folder of the template and returns its document.
+fn make(template: &str, folder: &Path) -> Result<PathBuf, String> {
+    if template == SAMPLE {
+        data::sample_in(folder)
+    } else {
+        Packages::default().create(template, folder)
+    }
+}
+
+/// A picture of the first page a template makes, as a PNG. The template is
+/// downloaded if need be; no document of the user's is made.
+#[tauri::command]
+pub async fn template_preview(template: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || first_page(&template))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
+fn first_page(template: &str) -> Result<Vec<u8>, String> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let folder = scratch.path().join("preview");
+    let document = make(template, &folder)?;
+    let text = std::fs::read_to_string(&document).map_err(|e| e.to_string())?;
+    let mut renderer = Renderer::new();
+    renderer.set_root(Some(folder));
+    let asked = ExportOptions {
+        format: ExportFormat::Png,
+        pages: "1".into(),
+        dpi: 60,
+    };
+    let page = renderer
+        .export(&text, &asked)
+        .map_err(|e| format!("This template cannot be shown: {e}"))?;
+    let page = page
+        .into_iter()
+        .next()
+        .ok_or("This template has no page.")?;
+    Ok(page.bytes)
 }
 
 /// Asks for a name, makes a folder of it from the template, and opens the
@@ -60,15 +125,9 @@ pub async fn new_from_template(handle: AppHandle, template: String) -> Result<Sn
     if folder.extension().is_some_and(|e| e == "typ") {
         folder.set_extension("");
     }
-    let document = tauri::async_runtime::spawn_blocking(move || {
-        if template == SAMPLE {
-            data::sample_in(&folder)
-        } else {
-            Packages::default().create(&template, &folder)
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let document = tauri::async_runtime::spawn_blocking(move || make(&template, &folder))
+        .await
+        .map_err(|e| e.to_string())??;
     let mut workspace = app.workspace.lock().unwrap();
     workspace.open(&document).map_err(|e| e.to_string())?;
     Ok(snapshot(&workspace, Some(0)))
@@ -155,4 +214,24 @@ pub fn reference(
         .reference(&op, cursor)
         .map_err(|_| "That cannot go here.")?;
     Ok(snapshot(&workspace, Some(cursor)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_sample_has_a_preview_and_leaves_nothing_behind() {
+        let page = first_page(SAMPLE).unwrap();
+        assert!(page.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    #[ignore = "downloads from packages.typst.org"]
+    fn a_universe_template_has_a_preview_and_versions() {
+        let page = first_page("@preview/basic-report:0.5.0").unwrap();
+        assert!(page.starts_with(&[0x89, b'P', b'N', b'G']));
+        let versions = versions_in(&index().unwrap(), "basic-report").unwrap();
+        assert!(versions.contains(&"0.5.0".to_owned()));
+    }
 }

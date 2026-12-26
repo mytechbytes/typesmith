@@ -3,6 +3,8 @@ export interface Template {
   version: string;
   license: string;
   description: string;
+  /** Newest first. */
+  versions: string[];
 }
 
 /** Always offered. The Universe ones stay at the versions tried here. */
@@ -22,4 +24,16 @@ export function searchTemplates(all: Template[], query: string, limit = 50) {
   const named = (t: Template) => (words.every((word) => t.name.includes(word)) ? 0 : 1);
   matches.sort((a, b) => named(a) - named(b));
   return { shown: matches.slice(0, limit), more: Math.max(0, matches.length - limit) };
+}
+
+/** The public package an import or template names, and its version. */
+export function packageRef(text: string) {
+  const found = /@preview\/([A-Za-z0-9_-]+):(\d+\.\d+\.\d+)/.exec(text);
+  return found ? { name: found[1], version: found[2] } : null;
+}
+
+/** `text` with the version of the package it names replaced. */
+export function withVersion(text: string, version: string) {
+  const found = packageRef(text);
+  return found ? text.replace(`@preview/${found.name}:${found.version}`, `@preview/${found.name}:${version}`) : text;
 }

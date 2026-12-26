@@ -322,6 +322,63 @@ pub(super) fn single_path(text: &str) -> Option<String> {
     }
 }
 
+/// Functions whose arguments are read as numbers.
+const NUMERIC: [&str; 10] = [
+    "dc-add",
+    "dc-sub",
+    "dc-mul",
+    "dc-div",
+    "dc-mod",
+    "dc-neg",
+    "dc-round",
+    "dc-inr",
+    "dc-number",
+    "dc-words",
+];
+
+/// What a formula reads from each item of a list, as the list, the field and
+/// whether it is used as a number. An empty field names the list alone. `row`
+/// is the list of the repeating row the formula is in.
+pub(super) fn item_reads(text: &str, row: Option<&str>) -> Vec<(String, String, bool)> {
+    fn walk(expr: &Expr, row: Option<&str>, number: bool, out: &mut Vec<(String, String, bool)>) {
+        // The list a total is over, as a path from the top of the data.
+        let target = |list: &str| match list.strip_prefix("item.") {
+            Some(inner) => row.map(|row| format!("{row}.{inner}")),
+            None if list.is_empty() || is_local(list) => row.map(str::to_owned),
+            None => Some(list.to_owned()),
+        };
+        match expr {
+            Expr::Path(path) => {
+                if let (Some(list), Some(field)) = (row, path.strip_prefix("item.")) {
+                    out.push((list.to_owned(), field.to_owned(), number));
+                }
+            }
+            Expr::Call(name, args) => {
+                let number = NUMERIC.contains(name);
+                args.iter().for_each(|a| walk(a, row, number, out));
+            }
+            Expr::Total(kind, list, each) => {
+                if let Some(list) = target(list) {
+                    out.push((list.clone(), String::new(), false));
+                    walk(each, Some(&list), *kind != "count", out);
+                }
+            }
+            Expr::Tax(list, parts) => {
+                if let Some(list) = target(list) {
+                    out.push((list.clone(), String::new(), false));
+                    parts.iter().for_each(|p| walk(p, Some(&list), true, out));
+                }
+            }
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(expr) = parse(text) {
+        walk(&expr, row, false, &mut out);
+    }
+    out
+}
+
 /// The values a formula reads.
 pub(super) fn paths(text: &str) -> Vec<String> {
     fn walk(expr: &Expr, out: &mut Vec<String>) {

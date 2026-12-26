@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { settingLabel } from "./settings";
 import { EXAMPLES, KINDS, type CodeItem } from "./script";
+import { packageRef, withVersion } from "./templates";
+import { VersionPicker } from "./VersionPicker";
 
 interface Props {
   items: CodeItem[];
@@ -99,6 +101,14 @@ export function CodePanel({ items, change, setField, insert, go, disabled }: Pro
                 />
               </label>
             ),
+          )}
+          {item.kind === "import" && packageRef(item.source) && (
+            <VersionPicker
+              key={packageRef(item.source)!.name}
+              {...packageRef(item.source)!}
+              disabled={disabled}
+              pick={(version) => void change(item.from, withVersion(item.source, version))}
+            />
           )}
           {open === item.from ? (
             <Editor

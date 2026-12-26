@@ -1,10 +1,11 @@
 //! Fields bound to the JSON file beside a document. Each is written as a call
 //! to a small function, so data is only ever shown, never run as code.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
-use typst_syntax::{LinkedNode, Source, SyntaxKind};
+use typst_syntax::{LinkedNode, Source, SyntaxKind, ast};
 
 use crate::code::{CodeOp, codes};
 use crate::document::{Document, Edit, EditError};
@@ -294,6 +295,80 @@ pub fn data_fields(text: &str) -> Vec<DataField> {
     if text.contains(FIELD) || text.contains(FORMULA) {
         let source = Source::detached(text);
         walk(&LinkedNode::new(source.root()), text, &mut out);
+    }
+    out
+}
+
+/// The lists a document repeats or totals, and for each the fields it reads of
+/// an item, with whether each is used as a number.
+pub fn data_lists(text: &str) -> BTreeMap<String, BTreeMap<String, bool>> {
+    /// The repeating rows of tables: where they are, their list and grouping.
+    fn rows(node: &LinkedNode, out: &mut Vec<(Range<usize>, String, Vec<String>)>) {
+        if node.kind() == SyntaxKind::FuncCall
+            && let Some(call) = node.get().cast::<ast::FuncCall>()
+            && let ast::Expr::Ident(name) = call.callee()
+            && name.as_str() == "dc-rows"
+        {
+            let mut list = None;
+            let mut by = Vec::new();
+            for arg in call.args().items() {
+                match arg {
+                    ast::Arg::Pos(ast::Expr::Str(path)) if list.is_none() => {
+                        list = Some(path.get().to_string());
+                    }
+                    ast::Arg::Named(named) if named.name().as_str() == "by" => {
+                        if let ast::Expr::Array(fields) = named.expr() {
+                            by.extend(fields.items().filter_map(|item| match item {
+                                ast::ArrayItem::Pos(ast::Expr::Str(s)) => Some(s.get().to_string()),
+                                _ => None,
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(list) = list {
+                out.push((node.range(), list, by));
+            }
+        }
+        for child in node.children() {
+            rows(&child, out);
+        }
+    }
+    let mut repeats = Vec::new();
+    if text.contains("dc-rows(") {
+        rows(
+            &LinkedNode::new(Source::detached(text).root()),
+            &mut repeats,
+        );
+    }
+    let mut out: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
+    let mut read = |list: &str, field: &str, number: bool| {
+        let fields = out.entry(list.to_owned()).or_default();
+        if !field.is_empty() {
+            *fields.entry(field.to_owned()).or_default() |= number;
+        }
+    };
+    for (_, list, by) in &repeats {
+        read(list, "", false);
+        for field in by {
+            read(list, field, false);
+        }
+    }
+    for field in data_fields(text) {
+        let row = repeats
+            .iter()
+            .find(|(range, ..)| range.contains(&field.from))
+            .map(|(_, list, _)| list.as_str());
+        if text[field.from..].starts_with(FIELD) {
+            if let (Some(list), Some(name)) = (row, field.path.strip_prefix("item.")) {
+                read(list, name, false);
+            }
+        } else {
+            for (list, name, number) in formula::item_reads(&field.path, row) {
+                read(&list, &name, number);
+            }
+        }
     }
     out
 }

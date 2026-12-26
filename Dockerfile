@@ -1,6 +1,10 @@
 # TypeSmith Server. Build from the repository root:
 #   docker build -t typesmith-server .
+# The last step of the build needs much memory. If it is killed, as it can be on
+# a machine that gives Docker 8 GB, add --build-arg LTO=thin.
 FROM rust:1.95-bookworm AS build
+ARG LTO=true
+ENV CARGO_PROFILE_RELEASE_LTO=$LTO
 WORKDIR /src
 COPY . .
 RUN cargo build --locked --release -p typesmith-server

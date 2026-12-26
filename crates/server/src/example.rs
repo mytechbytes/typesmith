@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
-use typesmith_engine::{ParamType, data_fields, data_setup};
+use typesmith_engine::{ParamType, data_fields, data_lists, data_setup};
 
 use crate::render::{ENTRY, schema_of};
 use crate::report::{Parameter, Report};
@@ -52,6 +52,25 @@ fn place(data: &mut Map<String, Value>, path: &str, value: Value) {
     }
 }
 
+/// Puts a list of one item at a dotted path. A list within a list goes in the
+/// outer one's item.
+fn place_list(data: &mut Map<String, Value>, path: &str, item: Map<String, Value>) {
+    let Some((head, rest)) = path.split_once('.') else {
+        data.insert(path.to_owned(), json!([item]));
+        return;
+    };
+    let mut inner = data.entry(head).or_insert_with(|| json!({}));
+    if inner.is_array() {
+        inner = &mut inner[0];
+    }
+    if !inner.is_object() {
+        *inner = json!({});
+    }
+    if let Some(inner) = inner.as_object_mut() {
+        place_list(inner, rest, item);
+    }
+}
+
 /// The data a template without queries expects: from its schema if it has one,
 /// and otherwise from the names it reads.
 fn data(folder: &Path) -> Value {
@@ -84,6 +103,15 @@ fn data(folder: &Path) -> Value {
     for name in names {
         place(&mut data, &name, json!("text"));
     }
+    // Outer lists come first, so that an inner one finds its place.
+    for (list, fields) in data_lists(&text) {
+        let mut item = Map::new();
+        for (field, number) in fields {
+            let value = if number { json!(0) } else { json!("text") };
+            place(&mut item, &field, value);
+        }
+        place_list(&mut data, &list, item);
+    }
     Value::Object(data)
 }
 
@@ -108,5 +136,22 @@ pub fn example(folder: &Path, template: &str) -> Result<(Value, Vec<Parameter>),
             json!({ "template": template, "data": data(folder) }),
             Vec::new(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_without_a_schema_is_given_its_lists_as_lists() {
+        let folder = tempfile::tempdir().unwrap();
+        let document = typesmith_engine::gst_invoice("data.json").unwrap();
+        std::fs::write(folder.path().join(ENTRY), document).unwrap();
+        let made = data(folder.path());
+        let item = &made["items"][0];
+        assert_eq!(item["name"], "text");
+        assert_eq!(item["qty"], 0);
+        assert_eq!(item["rate"], 0);
     }
 }

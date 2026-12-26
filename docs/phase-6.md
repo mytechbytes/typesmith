@@ -109,7 +109,7 @@ as a problem like any other. Show rules are edited as code. Plain uses of a
 variable are not listed. Removing a variable or function does not remove its
 uses.
 
-Choosing a package's version and previewing a template (§14) are deferred.
+Choosing a package's version and previewing a template (§14) came later, below.
 
 ### Checked
 
@@ -120,3 +120,22 @@ refusing incomplete code, removing an entry and saving.
 
 Not yet tried in the app: imports, functions, yes or no and date values, the
 blank example, and the panel on a large document.
+
+## Versions and preview
+
+New from template can show the first page a template makes before creating
+anything, and lists the other versions of a template from Typst Universe. In the
+Code panel, a line that imports a public package offers its other versions; if
+the chosen one is not on the computer, the usual bar offers to download it.
+Only versions this compiler can lay out are listed.
+
+A preview downloads the template if need be, lays it out in a temporary folder
+and removes the folder.
+
+### Checked
+
+Automated tests of the version list, the built-in sample's preview and, on
+request, a Universe template's preview and versions. In the app on macOS:
+previewing the GST invoice and `basic-report`, and listing the latter's
+versions.
+
