@@ -54,7 +54,10 @@ jobs:
       - name: Build Server Manager
         shell: bash
         working-directory: manager
-        run: ../app/node_modules/.bin/tauri build --bundles ${{ matrix.bundles }}
+        run: |
+          # Bundling an AppImage empties its folder, so Studio's is moved aside first.
+          if [ -d ../target/release/bundle/appimage ]; then mv ../target/release/bundle/appimage ../target/studio-appimage; fi
+          ../app/node_modules/.bin/tauri build --bundles ${{ matrix.bundles }}
       - name: Attach the installers
         shell: bash
         run: |
@@ -64,6 +67,7 @@ jobs:
             target/release/bundle/nsis/*.exe \
             target/release/bundle/deb/*.deb \
             target/release/bundle/rpm/*.rpm \
+            target/studio-appimage/*.AppImage \
             target/release/bundle/appimage/*.AppImage
 
   server:
