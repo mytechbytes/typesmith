@@ -177,6 +177,45 @@ const badge = (kind, text = kind) => element("span", { className: BADGE + COLOUR
 const hint = (text) => element("p", { className: HINT, textContent: text });
 const code = (text, title = "") => element("code", { className: "text-xs", textContent: text, title });
 
+const LINK = "text-sm font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300";
+const textButton = (label, onclick, look = LINK) => button(label, onclick, look);
+
+/** A time the server gave, as read here or in `zone`. */
+const when = (time, zone) =>
+  new Date(time).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: zone });
+
+/**
+ * A part of a page that keeps itself current: often while something is in
+ * hand, now and then otherwise. `draw` gives its nodes and whether it is busy.
+ */
+async function live(draw) {
+  const holder = element("div");
+  let shown = "";
+  const fill = async () => {
+    const { nodes, busy } = await draw();
+    const drawn = element("div", {}, ...nodes);
+    // Only what changed is redrawn, so that a button stays under the pointer.
+    if (drawn.innerHTML !== shown) {
+      shown = drawn.innerHTML;
+      holder.replaceChildren(...drawn.childNodes);
+    }
+    return busy;
+  };
+  const again = (busy) =>
+    setTimeout(async () => {
+      // Another page has been drawn, or nobody is signed in.
+      if (!holder.isConnected || !key) return;
+      if (document.hidden) return again(busy);
+      try {
+        again(await fill());
+      } catch {
+        again(false);
+      }
+    }, busy ? 2000 : 15000);
+  again(await fill());
+  return holder;
+}
+
 /** The top of a page: what it is, and what can be done to all of it. */
 function heading(title, ...actions) {
   return element(
@@ -613,6 +652,18 @@ async function account() {
 
 let wanted = "";
 
+/** How far a batch has come. */
+function progress(b) {
+  const ended = b.done + b.failed + b.cancelled;
+  const text = `${b.done.toLocaleString()} of ${b.total.toLocaleString()}${b.failed ? `, ${b.failed.toLocaleString()} failed` : ""}`;
+  return element(
+    "div",
+    { className: "min-w-32" },
+    b.status === "running" ? element("progress", { max: b.total, value: ended, ariaLabel: "Records ended", className: "block h-2 w-full accent-indigo-600" }) : null,
+    element("p", { textContent: text }),
+  );
+}
+
 /** The batches, newest first, with what may be done to each. */
 async function batches() {
   const { batches: listed } = await get("/api/v1/batches");
@@ -623,16 +674,15 @@ async function batches() {
   const why = async (b) => {
     const { errors } = await get(`/api/v1/batches/${b.id}`);
     const first = errors[0] && `First: record ${errors[0].record}. ${errors[0].failure.message ?? ""}`;
-    return element("p", { className: "min-w-56", textContent: [b.failure, first].filter(Boolean).join(" ") });
+    return element("p", { className: "mt-1 max-w-64 text-xs", textContent: [b.failure, first].filter(Boolean).join(" ") });
   };
   const rows = await Promise.all(
     listed.slice(0, 20).map(async (b) => [
       code(b.id.slice(0, 8), b.id),
       `${b.template} ${b.version}`,
-      badge(b.status),
-      `${b.done} of ${b.total}${b.failed ? `, ${b.failed} failed` : ""}`,
-      b.created_at,
-      b.failed || b.failure ? await why(b) : "",
+      b.status === "done" && b.failed ? badge("pending", "some failed") : badge(b.status),
+      element("div", {}, progress(b), b.failed || b.failure ? await why(b) : null),
+      element("span", { className: "whitespace-nowrap", textContent: when(b.created_at) }),
       actions(
         b.status === "done"
           ? button(b.output === "zip" ? "ZIP" : "PDF", () =>
@@ -644,20 +694,23 @@ async function batches() {
       ),
     ]),
   );
-  return [
-    element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Batches" }),
-    table(["Batch", "Template", "Status", "Records", "Made", "Why records failed", ""], rows, "No batches."),
-  ];
+  return {
+    busy: listed.some((b) => b.status === "running"),
+    nodes: [
+      element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Batches" }),
+      table(["Batch", "Template", "Status", "Records", "Made", ""], rows, "No batches."),
+    ],
+  };
 }
 
 /** Where jobs and batches were sent, for those who may see it. */
 async function deliveries() {
-  if (!can("write", "admin")) return [];
+  if (!can("write", "admin")) return { busy: false, nodes: [] };
   const { deliveries: sent } = await get("/api/v1/deliveries");
   const rows = sent.map((d) => [
     code(d.source.slice(0, 8), d.source),
     d.kind,
-    element("span", { className: "wrap-anywhere", textContent: d.to }),
+    element("span", { className: "inline-block max-w-56 min-w-40 wrap-anywhere", textContent: d.to }),
     badge(d.status === "sent" ? "done" : d.status === "waiting" ? "queued" : d.status === "held" ? "cancelled" : d.status, d.status),
     d.message ?? "",
     d.status === "failed"
@@ -669,14 +722,16 @@ async function deliveries() {
         )
       : "",
   ]);
-  return [
-    element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Deliveries" }),
-    table(["For", "By", "To", "Status", "Why", ""], rows, "Nothing has been sent."),
-  ];
+  return {
+    busy: sent.some((d) => d.status === "waiting"),
+    nodes: [
+      element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Deliveries" }),
+      table(["For", "By", "To", "Status", "Why", ""], rows, "Nothing has been sent."),
+    ],
+  };
 }
 
 async function jobs() {
-  const { jobs: listed } = await get(`/api/v1/jobs${wanted ? `?status=${wanted}` : ""}`);
   const filter = element(
     "select",
     { ariaLabel: "Status", className: `w-40! ${FIELD}` },
@@ -692,29 +747,100 @@ async function jobs() {
     await send("POST", `/api/v1/jobs/${id}/${action}`);
     await show();
   });
-  const rows = listed.map((j) => [
-    code(j.id.slice(0, 8), j.id),
-    `${j.template} ${j.version}`,
-    badge(j.status),
-    j.attempts,
-    j.created_at,
-    j.failure ? [j.failure.message, ...(j.failure.problems ?? [])].join(" ") : "",
-    actions(
-      j.status === "done" ? button("PDF", () => act(() => savePdf(`/api/v1/jobs/${j.id}/pdf`, `${j.id}.pdf`))) : null,
-      j.status === "queued" || j.status === "running" ? button("Cancel", () => change(j.id, "cancel")) : null,
-      j.status === "failed" || j.status === "cancelled" ? button("Retry", () => change(j.id, "retry")) : null,
-    ),
-  ]);
+  const single = async () => {
+    const { jobs: listed } = await get(`/api/v1/jobs${wanted ? `?status=${wanted}` : ""}`);
+    const rows = listed.map((j) => [
+      code(j.id.slice(0, 8), j.id),
+      `${j.template} ${j.version}`,
+      element(
+        "div",
+        {},
+        badge(j.status),
+        j.attempts > 1 ? element("p", { className: "mt-1 text-xs whitespace-nowrap", textContent: `${j.attempts} attempts` }) : null,
+      ),
+      element("span", { className: "whitespace-nowrap", textContent: when(j.created_at) }),
+      j.failure ? [j.failure.message, ...(j.failure.problems ?? [])].join(" ") : "",
+      actions(
+        j.status === "done" ? button("PDF", () => act(() => savePdf(`/api/v1/jobs/${j.id}/pdf`, `${j.id}.pdf`))) : null,
+        j.status === "queued" || j.status === "running" ? button("Cancel", () => change(j.id, "cancel")) : null,
+        j.status === "failed" || j.status === "cancelled" ? button("Retry", () => change(j.id, "retry")) : null,
+      ),
+    ]);
+    return {
+      busy: listed.some((j) => j.status === "queued" || j.status === "running"),
+      nodes: [table(["Job", "Template", "Status", "Made", "Why it failed", ""], rows, "No jobs."), hint("The newest 200 are listed.")],
+    };
+  };
   return [
     heading("Jobs", filter, button("Refresh", () => act(show))),
-    table(["Job", "Template", "Status", "Attempts", "Made", "Why it failed", ""], rows, "No jobs."),
-    hint("The newest 200 are listed."),
-    ...(await batches()),
-    ...(await deliveries()),
+    await live(async () => {
+      const parts = await Promise.all([single(), batches(), deliveries()]);
+      return { busy: parts.some((part) => part.busy), nodes: parts.flatMap((part) => part.nodes) };
+    }),
   ];
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+const two = (number) => String(number).padStart(2, "0");
+
+/** Browsers still give some zones the names they had before. */
+const RENAMED = {
+  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+  "America/Godthab": "America/Nuuk",
+  "Asia/Calcutta": "Asia/Kolkata",
+  "Asia/Katmandu": "Asia/Kathmandu",
+  "Asia/Rangoon": "Asia/Yangon",
+  "Asia/Saigon": "Asia/Ho_Chi_Minh",
+  "Atlantic/Faeroe": "Atlantic/Faroe",
+  "Europe/Kiev": "Europe/Kyiv",
+};
+const currentName = (zone) => RENAMED[zone] ?? zone;
+
+/** A cron line said in words, or the line itself where words would not be shorter. */
+function inWords(cron) {
+  const [minute, hour, date, month, week] = cron.trim().split(/\s+/);
+  const number = (text) => /^\d+$/.test(text);
+  if (month !== "*") return cron;
+  const always = date === "*" && week === "*";
+  const step = Number(/^\*\/(\d+)$/.exec(minute)?.[1]);
+  if (step && 60 % step === 0 && hour === "*" && always) return `Every ${step} minutes`;
+  if (!number(minute)) return cron;
+  if (hour === "*" && always) return `Every hour, at ${two(minute)} minutes past`;
+  if (!number(hour)) return cron;
+  const at = `${two(hour)}:${two(minute)}`;
+  if (always) return `Every day at ${at}`;
+  if (date === "*") {
+    if (week === "1-5") return `Monday to Friday at ${at}`;
+    const days = week.split(",");
+    if (days.every((d) => /^[0-7]$/.test(d))) return `${days.map((d) => `${DAYS[d % 7]}s`).join(" and ")} at ${at}`;
+  }
+  if (week === "*" && number(date)) return `Monthly on day ${date} at ${at}`;
+  return cron;
+}
+
+/** What became of a run, or of the job or batch it made. */
+function ending({ status, outcome, undelivered }) {
+  const known = {
+    done: ["done", "done"],
+    partial: ["pending", "some failed"],
+    failed: ["failed", "failed"],
+    queued: ["queued", "waiting"],
+    running: ["running", "running"],
+    cancelled: ["cancelled", "cancelled"],
+  };
+  const [kind, text] =
+    status === "failed" ? ["failed", "could not start"]
+    : status === "skipped" ? ["cancelled", "skipped"]
+    : status === "pending" ? ["queued", "due"]
+    : (known[outcome] ?? ["cancelled", "sent"]);
+  return element(
+    "div",
+    { className: "flex flex-wrap gap-1" },
+    badge(kind, text),
+    undelivered ? badge("failed", "not delivered") : null,
+  );
+}
 
 /** The times that can be chosen without writing a cron line, and the line each gives. */
 function timing() {
@@ -747,8 +873,21 @@ function timing() {
       return `${minute} ${hour} ${on}`;
     },
     set(cron) {
-      every.value = "cron";
+      const [minute, hour, date, month, week] = cron.split(/\s+/);
+      const number = (text) => /^\d+$/.test(text);
       line.value = cron;
+      every.value = "cron";
+      if (number(minute) && number(hour) && month === "*") {
+        if (date === "*" && week === "*") every.value = "daily";
+        else if (date === "*" && /^[0-7]$/.test(week)) {
+          every.value = "weekly";
+          weekday.value = String(week % 7);
+        } else if (week === "*" && number(date) && date <= 28) {
+          every.value = "monthly";
+          day.value = date;
+        }
+        if (every.value !== "cron") time.value = `${two(hour)}:${two(minute)}`;
+      }
       shown();
     },
   };
@@ -756,7 +895,7 @@ function timing() {
 
 /** What runs at set times, and the making and changing of it. */
 async function schedules() {
-  const [{ schedules: listed }, { templates }] = await Promise.all([get("/api/v1/schedules"), get(admin("templates"))]);
+  const { templates } = await get(admin("templates"));
   const change = (path, method, done) => act(async () => {
     await send(method, `/api/v1/schedules/${path}`);
     await show();
@@ -772,7 +911,13 @@ async function schedules() {
     element("option", { value: "merged", textContent: "Batch: one merged PDF" }),
   );
   const times = timing();
-  const zone = element("input", { value: Intl.DateTimeFormat().resolvedOptions().timeZone, required: true, ariaLabel: "Time zone", className: `w-56! ${FIELD}` });
+  const here = currentName(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const zone = element(
+    "select",
+    { ariaLabel: "Time zone", className: `w-56! ${FIELD}` },
+    ...[...new Set(["UTC", ...[...Intl.supportedValuesOf("timeZone").map(currentName), here].sort()])].map((name) => element("option", { textContent: name })),
+  );
+  zone.value = here;
   const values = element("textarea", { rows: 3, ariaLabel: "Parameters or data", className: `font-mono ${FIELD}`, placeholder: '{ "params": { "month": "$last_month" } }' });
   const emails = element("input", { placeholder: "Email to, parted by commas", ariaLabel: "Email to", className: FIELD });
   const hooks = element("input", { placeholder: "Webhook URL", ariaLabel: "Webhook URL", className: FIELD });
@@ -824,7 +969,7 @@ async function schedules() {
       delete extra.protect;
       delete extra.sign;
       const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}), ...(delivering ? { deliver } : {}), ...(protecting ? { protect } : {}), ...(sign.checked ? { sign: true } : {}) };
-      const body = { name: name.value, cron: times.cron(), timezone: zone.value.trim(), [batch ? "batch" : "job"]: request };
+      const body = { name: name.value, cron: times.cron(), timezone: zone.value, [batch ? "batch" : "job"]: request };
       await send(changing ? "PUT" : "POST", `/api/v1/schedules${changing ? `/${changing}` : ""}`, body);
       await show();
     }, "Saved.");
@@ -848,38 +993,78 @@ async function schedules() {
     kind.value = one.kind === "batch" ? (output ?? "zip") : "job";
     showEach();
     times.set(one.cron);
+    // A name made through the API may not be among those listed here.
+    if (![...zone.options].some((o) => o.value === one.timezone)) zone.append(element("option", { textContent: one.timezone }));
     zone.value = one.timezone;
     values.value = Object.keys(extra).length ? JSON.stringify(extra, null, 2) : "";
     submit.textContent = `Save ${one.name}`;
     form.scrollIntoView({ behavior: "smooth" });
   });
-  const latest = async (s) => {
-    if (s.last !== "failed") return s.last ? badge(s.last === "queued" ? "done" : s.last, s.last === "queued" ? "sent" : s.last) : "";
+  const history = element("div");
+  const runsOf = (s) => act(async () => {
     const { runs } = await get(`/api/v1/schedules/${s.id}`);
-    return element("p", { className: "min-w-40", textContent: runs.find((r) => r.status === "failed")?.message ?? "failed" });
-  };
-  const rows = await Promise.all(
-    listed.map(async (s) => [
-      s.name,
-      code(s.cron, s.timezone),
-      s.enabled ? (s.next_local ?? "").replace("T", " ").slice(0, 16) : badge("cancelled", "paused"),
-      await latest(s),
+    const rows = runs.map((r) => [
+      element("span", { className: "whitespace-nowrap", textContent: when(r.due, s.timezone) }),
+      ending(r),
+      r.message ?? "",
+      r.made ? code(r.made.slice(0, 8), r.made) : "",
+    ]);
+    history.replaceChildren(
       element(
         "div",
-        { className: "flex min-w-40 flex-wrap justify-end gap-2" },
-        button("Run now", () => change(`${s.id}/run`, "POST", "Sent. It appears under Jobs.")),
-        button(s.enabled ? "Pause" : "Resume", () => change(`${s.id}/${s.enabled ? "pause" : "resume"}`, "POST")),
-        button("Change", () => edit(s.id)),
-        button("Delete", async () => {
-          if (await ask(`Delete the schedule ${s.name}?`)) change(s.id, "DELETE", "Deleted.");
-        }),
+        { className: "mt-10 mb-4 flex items-center justify-between gap-3" },
+        element("h2", { className: "text-base font-semibold", textContent: `Runs of ${s.name}, in ${s.timezone}` }),
+        textButton("Close", () => history.replaceChildren()),
       ),
-    ]),
-  );
+      table(["Due", "Result", "Note", "Job or batch"], rows, "It has not run yet."),
+    );
+    history.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+  const draw = async () => {
+    const { schedules: listed } = await get("/api/v1/schedules");
+    const rows = await Promise.all(
+      listed.map(async (s) => {
+        let why = null;
+        if (s.last === "failed") {
+          const { runs } = await get(`/api/v1/schedules/${s.id}`);
+          why = element("p", { className: "mt-1 max-w-48 text-xs", textContent: runs.find((r) => r.status === "failed")?.message ?? "" });
+        }
+        return [
+          element(
+            "div",
+            { className: "min-w-40" },
+            element("p", { textContent: s.name }),
+            element("p", { className: "text-xs font-normal text-gray-500 dark:text-gray-400", textContent: inWords(s.cron), title: s.cron }),
+            element("p", { className: "text-xs font-normal text-gray-500 dark:text-gray-400", textContent: s.timezone }),
+          ),
+          s.enabled
+            ? element("span", { className: "whitespace-nowrap", textContent: s.next_run ? when(s.next_run, s.timezone) : "" })
+            : badge("cancelled", "paused"),
+          s.last ? element("div", {}, ending({ status: s.last, outcome: s.outcome, undelivered: s.undelivered }), why) : "",
+          element(
+            "div",
+            { className: "ml-auto flex min-w-44 flex-wrap justify-end gap-x-3 gap-y-1 whitespace-nowrap" },
+            textButton("Run now", () => change(`${s.id}/run`, "POST", "Sent. It appears under Jobs.")),
+            textButton(s.enabled ? "Pause" : "Resume", () => change(`${s.id}/${s.enabled ? "pause" : "resume"}`, "POST")),
+            textButton("History", () => runsOf(s)),
+            textButton("Change", () => edit(s.id)),
+            textButton("Delete", async () => {
+              if (await ask(`Delete the schedule ${s.name}?`)) change(s.id, "DELETE", "Deleted.");
+            }, "text-sm font-semibold text-red-600 hover:text-red-500 dark:text-red-400"),
+          ),
+        ];
+      }),
+    );
+    return {
+      busy: listed.some((s) => s.outcome === "queued" || s.outcome === "running"),
+      nodes: [table(["Schedule", "Next run", "Last run", ""], rows, "Nothing is scheduled.")],
+    };
+  };
   return [
     heading("Schedules", button("Refresh", () => act(show))),
     templates.length ? form : null,
-    table(["Name", "When", "Next run", "Last run", ""], rows, "Nothing is scheduled."),
+    await live(draw),
+    history,
     hint('In parameters, "$date", "$yesterday", "$month" and "$last_month" are filled in for the day of each run.'),
   ];
 }
@@ -1226,6 +1411,8 @@ async function show() {
   const [page, name, version] = location.hash.slice(1).split("/").map(decodeURIComponent);
   const current = open.includes(page) ? page : (open[0] ?? "account");
   for (const link of nav.querySelectorAll("a")) link.toggleAttribute("aria-current", link.hash === `#${current}`);
+  // The menu is one line on a narrow window.
+  nav.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   const one = current === "templates" && name;
   const content = await (!one ? pages[current]() : version ? review(name, version) : template(name));
   // A slower page asked for earlier must not take the place of this one.

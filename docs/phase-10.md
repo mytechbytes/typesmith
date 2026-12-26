@@ -190,6 +190,11 @@ parameter on a SQLite report, and adding, changing and pausing on the admin page
 Not tried: a wait for a real due time beyond what a restart shows, and Linux or
 Windows.
 
+The admin page lists each schedule with its times in words and how its last
+run ended: done, some failed, failed, or not delivered. **History** lists the
+last 20 runs with why any failed, and that is still known after the job itself
+has been removed. A run of a job removed before this was recorded shows "sent".
+
 ## Part 3: email and webhooks
 
 A finished PDF or ZIP is emailed, and webhooks are told how a job or batch ended.

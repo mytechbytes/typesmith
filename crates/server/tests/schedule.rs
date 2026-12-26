@@ -131,6 +131,14 @@ fn a_schedule_sends_its_job_and_can_be_paused() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    // The list says how the run ended, not only that it was sent.
+    let (_, listed) = as_writer("GET", "/api/v1/schedules", "");
+    assert_eq!(listed["schedules"][0]["last"], "queued");
+    assert_eq!(listed["schedules"][0]["outcome"], "done");
+    assert_eq!(listed["schedules"][0]["undelivered"], false);
+    let (_, shown) = as_writer("GET", &path, "");
+    assert_eq!(shown["runs"][0]["outcome"], "done");
+
     let (_, paused) = as_writer("POST", &format!("{path}/pause"), "");
     assert_eq!(paused["enabled"], false);
     assert_eq!(paused["next_run"], Value::Null);

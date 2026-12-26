@@ -17,7 +17,7 @@ use crate::render::ENTRY;
 use typesmith_connect::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     "
     create table versions (
         template text not null,
@@ -182,6 +182,11 @@ const MIGRATIONS: [&str; 10] = [
     -- Whether the PDF is to be signed.
     alter table jobs add column sign integer not null default 0;
     alter table batches add column sign integer not null default 0;
+",
+    "
+    -- How the job or batch a run made ended, kept after it is removed.
+    alter table schedule_runs add column outcome text;
+    alter table schedule_runs add column undelivered integer not null default 0;
 ",
 ];
 

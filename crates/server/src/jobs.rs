@@ -511,6 +511,7 @@ fn claim(server: &Server) -> Option<Claimed> {
 async fn purge(server: &Server) -> Result<(), String> {
     let keep = server.jobs.settings.keep_hours.saturating_mul(3600);
     let before = now().saturating_sub(i64::try_from(keep).unwrap_or(i64::MAX));
+    store_of(server)?.keep_outcomes()?;
     let old = store_of(server)?.old_jobs(before)?;
     for id in old {
         // The row goes first: a retry must not find its PDF taken from it.

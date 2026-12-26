@@ -70,8 +70,13 @@ pub struct Schedule {
     /// When it is next due, as universal time and as the zone's clocks show it.
     pub next_run: Option<String>,
     pub next_local: Option<String>,
-    /// How its latest run ended: queued, skipped or failed.
+    /// What became of its latest run: queued, skipped or failed.
     pub last: Option<String>,
+    /// How the job or batch of that run stands, partial being a batch with
+    /// records that failed.
+    pub outcome: Option<String>,
+    /// Something of that run could not be delivered.
+    pub undelivered: bool,
     #[serde(skip)]
     pub request: String,
     #[serde(skip)]
@@ -84,6 +89,10 @@ pub struct Schedule {
 pub struct Run {
     pub due: String,
     pub status: String,
+    /// How that job or batch stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    pub undelivered: bool,
     /// The id of the job or batch it made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub made: Option<String>,
@@ -107,10 +116,44 @@ fn zone_of(name: &str) -> Result<TimeZone, String> {
     TimeZone::get(name).map_err(|_| format!("There is no time zone {name}."))
 }
 
-const COLUMNS: &str = "s.id, s.name, s.cron, s.zone, s.kind, s.enabled, s.created_at, \
-    s.next_run, s.request, s.key_id, \
-    (select status from schedule_runs where schedule = s.id and status <> 'pending'
-     order by id desc limit 1)";
+/// How the job or batch that run `r` made stands, or stood when last seen.
+const OUTCOME: &str = "coalesce(
+    (select case when b.status = 'done' and exists
+         (select 1 from jobs where batch = b.id and status = 'failed')
+         then 'partial' else b.status end
+     from batches b where b.id = r.made),
+    (select status from jobs where id = r.made),
+    r.outcome)";
+
+/// Whether something of run `r` could not be delivered, or was not when last seen.
+const UNDELIVERED: &str = "case
+    when exists (select 1 from jobs where id = r.made)
+        or exists (select 1 from batches where id = r.made)
+    then exists (select 1 from deliveries d where d.status = 'failed'
+        and (d.source = r.made or (d.source > r.made || '-' and d.source < r.made || '.')))
+    else r.undelivered end";
+
+/// What is noted on run `r`, or else why its job or batch failed.
+const NOTE: &str = "coalesce(r.message,
+    (select json_extract(failure, '$.message') from jobs where id = r.made),
+    (select failure from batches where id = r.made))";
+
+/// The columns a [`Schedule`] is read from, `s` being its table.
+fn columns() -> String {
+    let last = |what: &str| {
+        format!(
+            "(select {what} from schedule_runs r where r.schedule = s.id
+                  and r.status <> 'pending' order by r.id desc limit 1)"
+        )
+    };
+    format!(
+        "s.id, s.name, s.cron, s.zone, s.kind, s.enabled, s.created_at, s.next_run,
+         s.request, s.key_id, {}, {}, {}",
+        last("r.status"),
+        last(OUTCOME),
+        last(UNDELIVERED)
+    )
+}
 
 fn schedule(row: &Row) -> rusqlite::Result<Schedule> {
     let zone: String = row.get(3)?;
@@ -134,6 +177,8 @@ fn schedule(row: &Row) -> rusqlite::Result<Schedule> {
         request: row.get(8)?,
         key: row.get(9)?,
         last: row.get(10)?,
+        outcome: row.get(11)?,
+        undelivered: row.get::<_, Option<bool>>(12)?.unwrap_or_default(),
     })
 }
 
@@ -186,7 +231,8 @@ impl Store {
         let mut query = self
             .db
             .prepare(&format!(
-                "select {COLUMNS} from schedules s order by s.name, s.rowid"
+                "select {} from schedules s order by s.name, s.rowid",
+                columns()
             ))
             .map_err(database)?;
         let rows = query.query_map([], schedule).map_err(database)?;
@@ -196,7 +242,7 @@ impl Store {
     fn schedule(&self, id: &str) -> Result<Option<Schedule>, String> {
         self.db
             .query_row(
-                &format!("select {COLUMNS} from schedules s where s.id = ?1"),
+                &format!("select {} from schedules s where s.id = ?1", columns()),
                 [id],
                 schedule,
             )
@@ -207,10 +253,10 @@ impl Store {
     fn runs(&self, id: &str) -> Result<Vec<Run>, String> {
         let mut query = self
             .db
-            .prepare(
-                "select due, status, made, message from schedule_runs
-                 where schedule = ?1 order by id desc limit 20",
-            )
+            .prepare(&format!(
+                "select due, status, made, {NOTE}, {OUTCOME}, {UNDELIVERED}
+                 from schedule_runs r where schedule = ?1 order by id desc limit 20"
+            ))
             .map_err(database)?;
         let rows = query
             .query_map([id], |row| {
@@ -219,10 +265,27 @@ impl Store {
                     status: row.get(1)?,
                     made: row.get(2)?,
                     message: row.get(3)?,
+                    outcome: row.get(4)?,
+                    undelivered: row.get(5)?,
                 })
             })
             .map_err(database)?;
         rows.collect::<Result<_, _>>().map_err(database)
+    }
+
+    /// Writes down how runs ended, before their jobs and batches are removed.
+    pub fn keep_outcomes(&mut self) -> Result<(), String> {
+        self.db
+            .execute(
+                &format!(
+                    "update schedule_runs as r set outcome = {OUTCOME},
+                         undelivered = {UNDELIVERED}, message = {NOTE}
+                     where made is not null"
+                ),
+                [],
+            )
+            .map(drop)
+            .map_err(database)
     }
 
     /// Pauses a schedule, or starts it again from `next`. What was waiting to
@@ -272,7 +335,8 @@ impl Store {
         let mut query = self
             .db
             .prepare(&format!(
-                "select {COLUMNS} from schedules s where s.enabled and s.next_run <= ?1"
+                "select {} from schedules s where s.enabled and s.next_run <= ?1",
+                columns()
             ))
             .map_err(database)?;
         let rows = query.query_map([at], schedule).map_err(database)?;
@@ -326,17 +390,18 @@ impl Store {
         self.db
             .query_row(
                 &format!(
-                    "select {COLUMNS}, r.id, r.due, r.attempts
+                    "select {}, r.id, r.due, r.attempts
                      from schedule_runs r join schedules s on s.id = r.schedule
-                     where r.status = 'pending' and r.run_after <= ?1 order by r.id limit 1"
+                     where r.status = 'pending' and r.run_after <= ?1 order by r.id limit 1",
+                    columns()
                 ),
                 [at],
                 |row| {
                     Ok(Pending {
                         schedule: schedule(row)?,
-                        run: row.get(11)?,
-                        due: row.get(12)?,
-                        attempts: row.get(13)?,
+                        run: row.get(13)?,
+                        due: row.get(14)?,
+                        attempts: row.get(15)?,
                     })
                 },
             )
@@ -828,6 +893,38 @@ pub fn routes() -> Router<Arc<Server>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_a_run_ended_outlasts_its_job() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        store
+            .db
+            .execute_batch(
+                "insert into schedules (id, key_id, name, cron, zone, kind, request)
+                     values ('s', 'k', 'n', '* * * * *', 'UTC', 'job', '{}');
+                 insert into schedule_runs (schedule, due, status, made)
+                     values ('s', 0, 'queued', 'j');
+                 insert into jobs (id, key_id, template, version, status, failure)
+                     values ('j', 'k', 't', '1', 'failed', '{\"message\":\"No data.\"}');
+                 insert into deliveries (source, kind, target, token, status)
+                     values ('j', 'email', 'a@b.test', 't', 'failed');",
+            )
+            .unwrap();
+        store.keep_outcomes().unwrap();
+        store
+            .db
+            .execute_batch("delete from jobs; delete from deliveries;")
+            .unwrap();
+        let run = store.runs("s").unwrap().remove(0);
+        assert_eq!(run.outcome.as_deref(), Some("failed"));
+        assert!(run.undelivered);
+        assert_eq!(run.message.as_deref(), Some("No data."));
+        assert_eq!(
+            store.schedules().unwrap()[0].outcome.as_deref(),
+            Some("failed")
+        );
+    }
 
     #[test]
     fn the_newest_missed_times_are_made_up() {
