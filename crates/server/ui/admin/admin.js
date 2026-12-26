@@ -789,6 +789,7 @@ async function schedules() {
   };
   const [noPrint, noPrintLabel] = tick("No printing");
   const [noCopy, noCopyLabel] = tick("No copying");
+  const [sign, signLabel] = tick("Sign it");
   const submit = element("button", { className: PRIMARY, textContent: "Add schedule" });
   // The one being changed, if any, with what the form has no field for.
   let changing = null;
@@ -801,7 +802,7 @@ async function schedules() {
     values,
     element("div", { className: "grid gap-3 sm:grid-cols-2" }, emails, hooks),
     eachLabel,
-    row(password, noPrintLabel, noCopyLabel),
+    row(password, noPrintLabel, noCopyLabel, signLabel),
     element("div", {}, submit),
   );
   form.onsubmit = (event) => {
@@ -821,7 +822,8 @@ async function schedules() {
       };
       const protecting = password.value || protect.owner_password || noPrint.checked || noCopy.checked;
       delete extra.protect;
-      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}), ...(delivering ? { deliver } : {}), ...(protecting ? { protect } : {}) };
+      delete extra.sign;
+      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}), ...(delivering ? { deliver } : {}), ...(protecting ? { protect } : {}), ...(sign.checked ? { sign: true } : {}) };
       const body = { name: name.value, cron: times.cron(), timezone: zone.value.trim(), [batch ? "batch" : "job"]: request };
       await send(changing ? "PUT" : "POST", `/api/v1/schedules${changing ? `/${changing}` : ""}`, body);
       await show();
@@ -829,7 +831,8 @@ async function schedules() {
   };
   const edit = (id) => act(async () => {
     const one = await get(`/api/v1/schedules/${id}`);
-    const { template: chosen, output, deliver = {}, protect = {}, ...extra } = one.request;
+    const { template: chosen, output, deliver = {}, protect = {}, sign: signed = false, ...extra } = one.request;
+    sign.checked = signed;
     // Shown as dots; sent back as it is, the server keeps the one it has.
     password.value = protect.password ?? "";
     noPrint.checked = protect.print === false;

@@ -11,8 +11,6 @@ use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
 use lopdf::{Document, EncryptionState, EncryptionVersion, Permissions};
 use serde::{Deserialize, Serialize};
 
-use crate::render::{Failure, Kind};
-
 /// The file in the data folder that holds the key.
 pub const KEY_FILE: &str = "secret.key";
 
@@ -45,15 +43,6 @@ impl Default for Protect {
             copy: true,
         }
     }
-}
-
-/// `pdf` protected, off the thread that takes requests.
-pub async fn applied(protect: Protect, pdf: Vec<u8>) -> Result<Vec<u8>, Failure> {
-    let internal = |e: String| Failure::new(Kind::Internal, e);
-    let work = tokio::task::spawn_blocking(move || protect.apply(&pdf));
-    work.await
-        .map_err(|e| internal(e.to_string()))?
-        .map_err(internal)
 }
 
 /// What a record with no password is kept as: it is never rendered without.
@@ -96,9 +85,8 @@ impl Protect {
         Ok(())
     }
 
-    pub fn apply(&self, pdf: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn encrypt(&self, document: &mut Document) -> Result<(), String> {
         let failed = |e: lopdf::Error| format!("The PDF cannot be protected: {e}");
-        let mut document = Document::load_mem(pdf).map_err(failed)?;
         let mut permissions = Permissions::all();
         if !self.print {
             permissions -= Permissions::PRINTABLE | Permissions::PRINTABLE_IN_HIGH_QUALITY;
@@ -123,12 +111,7 @@ impl Protect {
             permissions,
         })
         .map_err(failed)?;
-        document.encrypt(&state).map_err(failed)?;
-        let mut out = Vec::new();
-        document
-            .save_to(&mut out)
-            .map_err(|e| format!("The PDF cannot be written: {e}"))?;
-        Ok(out)
+        document.encrypt(&state).map_err(failed)
     }
 }
 
@@ -221,7 +204,7 @@ mod tests {
             copy: true,
             owner_password: None,
         };
-        let out = protect.apply(&pdf).unwrap();
+        let out = crate::sign::finish(&pdf, Some(&protect), None).unwrap();
         assert!(Document::load_mem(&out).unwrap().is_encrypted());
         let with =
             |password| Document::load_mem_with_options(&out, LoadOptions::with_password(password));

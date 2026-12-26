@@ -17,8 +17,9 @@ use crate::delivery;
 use crate::http::renderable;
 use crate::http::{Server, store};
 use crate::outputs::Outputs;
-use crate::protect::{MISSING, applied};
+use crate::protect::MISSING;
 use crate::render::{Failure, Job, Kind, Rendered};
+use crate::sign::finished;
 use crate::source::{self, Params};
 use crate::store::{Store, database};
 
@@ -78,6 +79,7 @@ pub struct Wanted {
     pub params: Option<String>,
     /// A sealed [`Protect`](crate::protect::Protect).
     pub protect: Option<String>,
+    pub sign: bool,
 }
 
 pub struct Claimed {
@@ -117,8 +119,8 @@ impl Store {
         let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
         self.db
             .execute(
-                "insert into jobs (id, key_id, template, version, data, params, protect)
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "insert into jobs (id, key_id, template, version, data, params, protect, sign)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id,
                     key,
@@ -126,7 +128,8 @@ impl Store {
                     wanted.version,
                     wanted.data,
                     wanted.params,
-                    wanted.protect
+                    wanted.protect,
+                    wanted.sign
                 ],
             )
             .map_err(database)?;
@@ -259,7 +262,7 @@ impl Store {
                     "update jobs set status = 'running', attempts = attempts + 1
                  where rowid = (select rowid from jobs
                      where status = 'queued' and run_after <= ?1 {which} order by rowid limit 1)
-                 returning id, attempts, template, version, data, params, protect"
+                 returning id, attempts, template, version, data, params, protect, sign"
                 ),
                 [now()],
                 |row| {
@@ -272,6 +275,7 @@ impl Store {
                             data: row.get(4)?,
                             params: row.get(5)?,
                             protect: row.get(6)?,
+                            sign: row.get(7)?,
                         },
                     })
                 },
@@ -405,12 +409,12 @@ async fn render(server: &Server, wanted: Wanted) -> Result<Rendered, Failure> {
                 .map_err(|e| Failure::new(Kind::Internal, e))?,
         ),
     };
+    // Never given out unsigned because the settings changed since it was asked.
+    let signer = server.signer_if(wanted.sign)?;
     let folder = found.folder;
     let data = source::data(&server.database, &folder, wanted.data, params).await?;
     let mut rendered = server.pool.render(&Job { folder, data }).await?;
-    if let Some(protect) = protect {
-        rendered.pdf = applied(protect, rendered.pdf).await?;
-    }
+    rendered.pdf = finished(rendered.pdf, protect, signer).await?;
     Ok(rendered)
 }
 
@@ -586,6 +590,7 @@ mod tests {
             data: None,
             params: None,
             protect: None,
+            sign: false,
         }
     }
 

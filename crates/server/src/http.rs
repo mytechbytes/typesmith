@@ -29,10 +29,11 @@ use crate::keys::Permissions;
 use crate::metrics::Metrics;
 use crate::page;
 use crate::pool::Pool;
-use crate::protect::{Protect, Vault, applied};
+use crate::protect::{Protect, Vault};
 use crate::publish::{strip, unpack};
 use crate::render::{Failure, Job, Kind, Rendered};
 use crate::schedule;
+use crate::sign::{Signer, finished};
 use crate::source::{self, Params};
 use crate::store::{State as Version, Store, is_label, is_name};
 use crate::users::TOKEN;
@@ -47,6 +48,8 @@ pub struct Server {
     pub max_template_bytes: usize,
     pub jobs: Jobs,
     pub delivery: Delivery,
+    /// What PDFs are signed with, if the settings give a certificate.
+    pub signer: Option<Arc<Signer>>,
     pub vault: Vault,
     pub metrics: Metrics,
     pub started: Instant,
@@ -81,6 +84,22 @@ struct Request {
     /// For a job: who is sent the PDF, and which webhooks are told.
     deliver: Option<Deliver>,
     protect: Option<Protect>,
+    #[serde(default)]
+    sign: bool,
+}
+
+impl Server {
+    /// The signer, when a signature is asked for.
+    pub(crate) fn signer_if(&self, sign: bool) -> Result<Option<Arc<Signer>>, Failure> {
+        match (sign, &self.signer) {
+            (false, _) => Ok(None),
+            (true, Some(signer)) => Ok(Some(signer.clone())),
+            (true, None) => Err(Failure::new(
+                Kind::BadRequest,
+                "Signing is not set up: add [signing] to config.toml.",
+            )),
+        }
+    }
 }
 
 pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -> Router {
@@ -253,6 +272,7 @@ struct Found {
     params: Option<Params>,
     deliver: Option<Deliver>,
     protect: Option<Protect>,
+    sign: bool,
 }
 
 /// The version to render, and its folder.
@@ -294,6 +314,7 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Fa
         params: request.params,
         deliver: request.deliver,
         protect: request.protect,
+        sign: request.sign,
     })
 }
 
@@ -331,6 +352,7 @@ async fn rendered(
         params,
         deliver,
         protect,
+        sign,
     } = match job(server, body) {
         Ok(found) => found,
         Err(failure) => return refused(failure),
@@ -342,12 +364,16 @@ async fn rendered(
     if let Some(Err(message)) = protect.as_ref().map(|p| p.check(false)) {
         return refused(Failure::new(Kind::BadRequest, message));
     }
+    let signer = match server.signer_if(sign) {
+        Ok(signer) => signer,
+        Err(failure) => return refused(failure),
+    };
     let result = match source::data(&server.database, &folder, data, params).await {
-        Ok(data) => match (server.pool.render(&Job { folder, data }).await, protect) {
-            (Ok(Rendered { pdf, warnings }), Some(protect)) => applied(protect, pdf)
+        Ok(data) => match server.pool.render(&Job { folder, data }).await {
+            Ok(Rendered { pdf, warnings }) => finished(pdf, protect, signer)
                 .await
                 .map(|pdf| Rendered { pdf, warnings }),
-            (result, _) => result,
+            Err(failure) => Err(failure),
         },
         Err(failure) => Err(failure),
     };
@@ -636,6 +662,7 @@ pub(crate) fn checked_job(
         data: found.data,
         params,
         protect,
+        sign: server.signer_if(found.sign)?.is_some(),
     };
     Ok((wanted, targets))
 }

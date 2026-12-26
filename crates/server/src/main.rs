@@ -21,6 +21,7 @@ mod protect;
 mod publish;
 mod render;
 mod schedule;
+mod sign;
 mod source;
 mod store;
 mod users;
@@ -45,6 +46,7 @@ use crate::outputs::Outputs;
 use crate::pool::{Limits, Pool};
 use crate::protect::Vault;
 use crate::render::{Failure, Job};
+use crate::sign::Signer;
 use crate::store::{LOCAL, State, Store};
 use crate::users::Role;
 
@@ -189,6 +191,11 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         config.email.as_ref(),
         config.webhooks.as_ref(),
     )?;
+    let signer = config.signing.as_ref().map(Signer::open).transpose()?;
+    if let Some(why) = signer.as_ref().and_then(Signer::unusable) {
+        println!("warning: {why}");
+    }
+    let signer = signer.map(Arc::new);
     let jobs = Jobs::new(outputs, config.jobs);
     // Left by a server that stopped while a template was being sent to it.
     let _ = std::fs::remove_dir_all(config.data_dir.join("uploads"));
@@ -200,6 +207,7 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         pool,
         jobs,
         delivery,
+        signer,
         vault: Vault::open(&config.data_dir)?,
         metrics: Metrics::default(),
         started: Instant::now(),

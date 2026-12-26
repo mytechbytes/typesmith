@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::delivery::{Email, Webhooks};
 use crate::jobs;
 use crate::outputs::S3;
+use crate::sign::Signing;
 
 /// The file read when `--config` names none.
 const DEFAULT_FILE: &str = "config.toml";
@@ -37,6 +38,7 @@ struct File {
     public_url: Option<String>,
     email: Option<Email>,
     webhooks: Option<Webhooks>,
+    signing: Option<Signing>,
     #[serde(default)]
     connections: BTreeMap<String, Connection>,
 }
@@ -105,6 +107,7 @@ pub struct Config {
     pub public_url: Option<String>,
     pub email: Option<Email>,
     pub webhooks: Option<Webhooks>,
+    pub signing: Option<Signing>,
     pub connections: BTreeMap<String, Connection>,
     filed: Vec<&'static str>,
     overrides: BTreeMap<String, u64>,
@@ -306,6 +309,7 @@ impl Config {
             public_url: file.public_url,
             email: file.email,
             webhooks: file.webhooks,
+            signing: file.signing,
             admin_page: file.admin_page.unwrap_or(true),
             timeout_seconds: number(
                 "--timeout-seconds",

@@ -23,8 +23,9 @@ use crate::http::{
 };
 use crate::jobs::now;
 use crate::merge::merge;
-use crate::protect::{MISSING, Protect, applied, usable};
+use crate::protect::{MISSING, Protect, usable};
 use crate::render::{Failure, Kind};
+use crate::sign::finished;
 use crate::source::Params;
 use crate::store::{Store, database};
 
@@ -72,6 +73,8 @@ struct Request {
     /// Who is sent the output, or each record's PDF.
     deliver: Option<Deliver>,
     protect: Option<Protect>,
+    #[serde(default)]
+    sign: bool,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +100,7 @@ pub struct Record {
     pub password: Option<String>,
     /// How its PDF is to be protected, sealed.
     pub protect: Option<String>,
+    pub sign: bool,
 }
 
 /// What goes with a batch and its records.
@@ -108,6 +112,8 @@ pub struct Extras {
     pub records: Vec<Vec<Target>>,
     /// How a merged PDF is to be protected, sealed.
     pub protect: Option<String>,
+    /// Whether a merged PDF is to be signed.
+    pub sign: bool,
 }
 
 /// A batch as it is told to whoever asks.
@@ -193,9 +199,17 @@ impl Store {
         let change = self.db.transaction().map_err(database)?;
         change
             .execute(
-                "insert into batches (id, key_id, template, version, output, protect)
-                 values (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, key, template, version, output.name(), extras.protect],
+                "insert into batches (id, key_id, template, version, output, protect, sign)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    key,
+                    template,
+                    version,
+                    output.name(),
+                    extras.protect,
+                    extras.sign
+                ],
             )
             .map_err(database)?;
         {
@@ -203,8 +217,8 @@ impl Store {
                 .prepare(
                     "insert into jobs
                          (id, key_id, template, version, data, params, batch, record, name,
-                          protect)
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                          protect, sign)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 )
                 .map_err(database)?;
             for (at, record) in records.iter().enumerate() {
@@ -219,7 +233,8 @@ impl Store {
                     id,
                     number as i64,
                     record.name,
-                    record.protect
+                    record.protect,
+                    record.sign
                 ])
                 .map_err(database)?;
                 if let Some(mails) = extras.records.get(at) {
@@ -348,11 +363,14 @@ impl Store {
             .map_err(database)
     }
 
-    fn batch_protect(&self, id: &str) -> Result<Option<String>, String> {
+    /// What is still to be done to a merged PDF: protecting and signing it.
+    fn batch_finish(&self, id: &str) -> Result<(Option<String>, bool), String> {
         self.db
-            .query_row("select protect from batches where id = ?1", [id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "select protect, sign from batches where id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .map_err(database)
     }
 
@@ -534,15 +552,13 @@ pub async fn assemble(server: &Server, id: &str) -> Result<(), String> {
         return Ok(());
     };
     let file = kept(id, &batch.output);
-    let sealed = locked()?.batch_protect(id)?;
+    let (sealed, sign) = locked()?.batch_finish(id)?;
     let protected = async {
         let bytes = output_of(server, id, &batch.output).await?;
-        match &sealed {
-            Some(sealed) => applied(server.vault.kept(sealed)?, bytes)
-                .await
-                .map_err(|failure| failure.message),
-            None => Ok(bytes),
-        }
+        let protect = sealed.map(|s| server.vault.kept(&s)).transpose()?;
+        let told = |failure: Failure| failure.message;
+        let signer = server.signer_if(sign).map_err(told)?;
+        finished(bytes, protect, signer).await.map_err(told)
     };
     let made = match protected.await {
         Ok(bytes) => server.jobs.outputs.put(&file, bytes).await,
@@ -620,6 +636,7 @@ fn allowed(
     each: bool,
     protect: Option<&Protect>,
     own: bool,
+    sign: bool,
 ) -> Result<(), Failure> {
     let refused = |message: String| Err(Failure::new(Kind::BadRequest, message));
     if let Some(Err(message)) = protect.map(|p| p.check(own)) {
@@ -630,8 +647,8 @@ fn allowed(
             let message = "A merged PDF has one password: give protect.password, or ask for a ZIP.";
             return refused(message.into());
         }
-        if each && protect.is_some() {
-            let message = "To mail each record its own protected PDF, ask for a ZIP.";
+        if each && (protect.is_some() || sign) {
+            let message = "To mail each record its own protected or signed PDF, ask for a ZIP.";
             return refused(message.into());
         }
     }
@@ -719,6 +736,7 @@ async fn listed(
                     .and_then(|column| row.get(column))
                     .and_then(|raw| named(raw)),
                 protect: None,
+                sign: false,
             })
         })
         .collect()
@@ -754,6 +772,7 @@ fn given(
             email: record.email,
             password: record.password,
             protect: None,
+            sign: false,
         });
     }
     Ok(records)
@@ -776,7 +795,14 @@ pub(crate) async fn accept(
     let each = request.deliver.as_ref().is_some_and(|d| d.each);
     let shared = request.params.unwrap_or_default();
     let own = own_passwords(report.as_ref(), request.records.as_deref());
-    allowed(request.output, each, request.protect.as_ref(), own)?;
+    allowed(
+        request.output,
+        each,
+        request.protect.as_ref(),
+        own,
+        request.sign,
+    )?;
+    server.signer_if(request.sign)?;
     let mut records = match request.records {
         Some(sent) => given(report.as_ref(), &shared, sent)?,
         None => listed(server, report.as_ref(), &shared, each).await?,
@@ -799,6 +825,11 @@ pub(crate) async fn accept(
         own,
         &mut records,
     )?;
+    // A merged PDF is signed whole, once made; in a ZIP each record is.
+    let merged = request.output == Output::Merged;
+    for record in &mut records {
+        record.sign = request.sign && !merged;
+    }
     let mails: Vec<Vec<Target>> = records
         .iter()
         .map(|record| {
@@ -818,6 +849,7 @@ pub(crate) async fn accept(
                 whole: targets,
                 records: mails,
                 protect: sealed,
+                sign: request.sign && merged,
             },
         )
         .map_err(internal)?;
@@ -835,7 +867,14 @@ pub(crate) fn check(server: &Server, body: &[u8]) -> Result<(), Failure> {
     server.delivery.targets(request.deliver.as_ref(), true)?;
     let each = request.deliver.as_ref().is_some_and(|d| d.each);
     let own = own_passwords(report.as_ref(), request.records.as_deref());
-    allowed(request.output, each, request.protect.as_ref(), own)?;
+    allowed(
+        request.output,
+        each,
+        request.protect.as_ref(),
+        own,
+        request.sign,
+    )?;
+    server.signer_if(request.sign)?;
     if request.deliver.as_ref().is_some_and(|d| d.each)
         && request.records.is_none()
         && report.as_ref().and_then(Report::batch_email).is_none()
@@ -1012,6 +1051,7 @@ mod tests {
             email: Vec::new(),
             password: None,
             protect: None,
+            sign: false,
         }
     }
 

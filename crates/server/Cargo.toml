@@ -10,6 +10,8 @@ argon2 = "0.6.0"
 aws-lc-rs = "1"
 axum = "0.8"
 bytes = "1.12.2"
+cms = "0.2"
+der = { version = "0.7", features = ["pem", "oid", "std"] }
 getrandom = "0.3"
 jiff = { version = "1", features = ["tzdb-bundle-always"] }
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
@@ -27,4 +29,5 @@ tokio-postgres = "0.7"
 toml = { version = "1", features = ["preserve_order"] }
 typesmith-connect = { path = "../connect" }
 typesmith-engine = { path = "../engine" }
+x509-cert = "0.2"
 zip = { version = "8", default-features = false, features = ["deflate"] }

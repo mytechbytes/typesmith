@@ -1,6 +1,6 @@
 # Phase 10: scheduling and batch
 
-Status: started 26 December 2026. Parts 1 to 4 are built.
+Status: started 26 December 2026. All five parts are built.
 
 ## Parts
 
@@ -352,3 +352,52 @@ Automated tests over HTTP: a render, a job, a password for each record in a ZIP,
 a merged PDF, and a schedule. A protected PDF was opened with its password, and
 refused without it, by Poppler and macOS PDFKit. Not tried: Adobe Reader, or
 phones.
+
+## Part 5: PDF signing
+
+The server signs PDFs with its own certificate, so that a reader can tell who
+made a file and whether it was changed since.
+
+```toml
+[signing]
+certificate = "signing.pem"  # PEM: the certificate, then any that vouch for it
+key = "signing.key"          # PEM, not encrypted
+reason = "Issued by Accounts"  # optional, shown by readers
+```
+
+The key is RSA, P-256 or P-384, and begins `BEGIN PRIVATE KEY`. To convert one:
+`openssl pkcs8 -topk8 -nocrypt -in old.key -out signing.key`. **Anyone who can
+read it can sign as you**: let only the server's account read it. It is not part
+of a backup. The server does not start if the files cannot be read or do not
+belong together.
+
+Then add `"sign": true` to a render, job, batch or schedule. Without
+`[signing]` such a request is refused, so nothing is given out unsigned by
+mistake.
+
+- The signature is not seen on the page; readers show it in their signature
+  panel.
+- Each PDF in a ZIP is signed; a merged PDF is signed once. A signed, merged
+  batch cannot also mail each record its own PDF.
+- With `protect`, the protected file is what is signed.
+- An expired or not yet valid certificate signs nothing: the render or job
+  fails.
+
+### Trust
+
+A reader trusts a signature only if it trusts the certificate. A self-made one
+shows as unknown until each reader adds it. Publicly trusted document-signing
+certificates usually keep the key in a hardware token or a cloud service, **which
+this does not support**; it needs the key in a file, as a company's own
+certificate authority gives.
+
+There is no timestamp from an outside service, so after the certificate expires a
+reader may no longer be able to say the signature was made while it was valid.
+
+### Checked
+
+An automated test with a certificate made for it: render, job, a ZIP and a merged
+batch, with and without a password, each checked byte for byte. By hand,
+Poppler's `pdfsig` and OpenSSL accepted signatures from RSA, P-256 and P-384
+keys, and OpenSSL refused one with a changed byte. **Not tried: Adobe Reader, or
+a certificate from a certificate authority.**
