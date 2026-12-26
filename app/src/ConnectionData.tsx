@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { KINDS, type Saved } from "./connections";
+import { KINDS, type Saved, isDatabase } from "./connections";
 import {
   EMPTY,
   entry,
@@ -61,7 +61,8 @@ export function ConnectionData({ document, version, filled, manage }: Props) {
   }, [document, version, times]);
 
   const chosen = list.find((s) => s.connection.name === draft.connection)?.connection;
-  const database = chosen?.type === "postgres";
+  const database = isDatabase(chosen?.type);
+  const pipeline = chosen?.type === "mongodb";
   const changed = JSON.stringify(draft) !== JSON.stringify(info?.definition ?? EMPTY);
   const missing = unnamed(draft);
   const ready = chosen !== undefined && draft.entries.length > 0 && !busy;
@@ -140,7 +141,7 @@ export function ConnectionData({ document, version, filled, manage }: Props) {
           <p className="empty">The report file brings the connection {info.carried.name}.</p>
           {info.carried.ask && (
             <label>
-              {info.carried.kind === "postgres" ? "Password" : "Password or token"}
+              {info.carried.kind === "rest" ? "Password or token" : "Password"}
               <input type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />
             </label>
           )}
@@ -208,7 +209,13 @@ export function ConnectionData({ document, version, filled, manage }: Props) {
                   {...exact}
                   aria-label={`Query of ${e.name}`}
                   rows={3}
-                  placeholder={i ? "select * from invoice_items where invoice_no = :invoice_no" : "select * from invoices where no = :invoice_no"}
+                  placeholder={
+                    pipeline
+                      ? `{"collection": "${i ? "invoice_items" : "invoices"}", "pipeline": [{"$match": {"${i ? "invoice_no" : "no"}": :invoice_no}}]}`
+                      : i
+                        ? "select * from invoice_items where invoice_no = :invoice_no"
+                        : "select * from invoices where no = :invoice_no"
+                  }
                   value={e.sql}
                   onChange={(event) => change(i, { sql: event.target.value })}
                 />

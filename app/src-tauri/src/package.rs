@@ -245,6 +245,10 @@ pub fn offered(folder: &Path, name: &str) -> Result<Option<Offered>, String> {
                 Source::Csv { .. } => "csv",
                 Source::Rest(_) => "rest",
                 Source::Postgres(_) => "postgres",
+                Source::Mysql(_) => "mysql",
+                Source::Sqlserver(_) => "sqlserver",
+                Source::Sqlite(_) => "sqlite",
+                Source::Mongodb(_) => "mongodb",
             },
             ask: held.source.takes_secret() && held.secret.is_none(),
         }))

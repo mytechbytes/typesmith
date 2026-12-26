@@ -54,6 +54,8 @@ zeros (`10.50` is `10.5`); a column can hold both numbers and text, such as code
 with and without a leading zero (turn number reading off for those); there is no
 paging of web answers.
 
+Parts 3 and 4 add more databases to the same list.
+
 ## Part 2: reports that read a connection
 
 ### In Studio
@@ -61,8 +63,9 @@ paging of web answers.
 The top of the Data panel chooses the document's connection. Below it are the
 query parameters and the data entries: each has a name, one row or many, and
 
-- for PostgreSQL, a `SELECT`, with `:invoice_no` for a parameter and
-  `:invoice.customer` for a column of an earlier one-row entry;
+- for a SQL database, a `SELECT`, with `:invoice_no` for a parameter and
+  `:invoice.customer` for a column of an earlier one-row entry; for MongoDB, a
+  pipeline (part 4);
 - for JSON, CSV and REST, where the rows are (`data.items`); for REST also what
   to add to the address (`invoices/{invoice_no}`).
 
@@ -112,6 +115,64 @@ typesmith-server render gst-invoice.tsreport --params params.json -o out.pdf
 It removes `connections.toml` and the sample data when a report is published.
 
 Publishing from Studio and publishing a folder work as before.
+
+## Part 3: MySQL, SQL Server and SQLite
+
+Studio, the admin page and reports treat them as they do PostgreSQL. Each entry
+is one query that starts with `select` or `with`, and `:name` values are bound,
+never written into the text.
+
+| Type | How nothing is written | Notes |
+| --- | --- | --- |
+| MySQL, MariaDB | A read-only transaction | Port 3306. All the entries see the data at one moment |
+| SQL Server | **A transaction that is always rolled back** | Port 1433, SQL Server sign-in only. Read the warning below |
+| SQLite | The file is opened read-only | A file path; a server reads it only from `connection-files` |
+
+**SQL Server has no read-only transaction. Give its connection a login that can
+only read**, for example one in the `db_datareader` role and no other. Rolling
+back undoes an ordinary write, but a query written to commit could still change
+data if the login is allowed to. The connection form says this too.
+
+Exact numbers keep their digits from MySQL and SQL Server. SQLite stores
+decimals as binary numbers, so format them in the document. Dates come out as
+`2026-12-26` or `2026-12-26T10:30:00`, and binary columns as hexadecimal.
+
+With SQL Server, a value that is a number with a fraction is sent as text, which
+the server converts to the column's type. A certificate file given for SQL
+Server replaces the system's certificates rather than adding to them, and must
+be `.pem`, `.crt` or `.der`.
+
+## Part 4: MongoDB
+
+Each entry is an aggregation pipeline and the collection it reads, written as
+JSON where the SQL would be:
+
+```
+{
+  "collection": "invoices",
+  "pipeline": [
+    { "$match": { "no": :invoice_no } },
+    { "$lookup": { "from": "customers", "localField": "customer_id",
+                   "foreignField": "_id", "as": "customer" } }
+  ]
+}
+```
+
+A `:name` stands where a JSON value goes, without quotes, and is passed as a
+value: what a parameter holds is never read as part of the pipeline. Parameters
+are numbers, true or false, or text, so turn text into a date or an id in the
+pipeline: `{ "$dateFromString": { "dateString": :day } }` or
+`{ "$toObjectId": :id }`, inside `$expr`.
+
+`$out` and `$merge` are refused wherever they are. **Give a user with the `read`
+role all the same.** Each entry is read on its own, so entries do not share one
+moment as they do with the SQL databases.
+
+A result keeps the fields the pipeline gives, including `_id` unless a
+`$project` removes it. Ids and dates come out as text, decimals with their
+digits. The connection can name a single server or, with **mongodb+srv**, a
+cluster such as Atlas. The user is looked up in `admin` unless another database
+is given.
 
 ## Checked
 

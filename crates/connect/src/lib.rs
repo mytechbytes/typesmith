@@ -3,8 +3,8 @@
 //! A connection never holds its password or token. That is kept apart, and
 //! given to [`fetch`] when it is needed.
 
+mod db;
 mod delimited;
-mod postgres;
 pub mod report;
 mod rest;
 mod run;
@@ -48,10 +48,16 @@ pub enum Source {
         numbers: bool,
     },
     Rest(rest::Rest),
-    Postgres(postgres::Postgres),
+    Postgres(db::Postgres),
+    /// MySQL, or MariaDB.
+    Mysql(db::Server),
+    /// Microsoft SQL Server.
+    Sqlserver(db::Server),
+    Sqlite(db::Sqlite),
+    Mongodb(db::Mongo),
 }
 
-pub use postgres::Postgres;
+pub use db::{Mongo, Postgres, Server, Sqlite};
 pub use report::{Definition, Report};
 pub use rest::at;
 pub use rest::{Auth, Rest};
@@ -70,7 +76,8 @@ impl Source {
     pub fn takes_secret(&self) -> bool {
         match self {
             Source::Rest(rest) => rest.auth != Auth::None,
-            Source::Postgres(_) => true,
+            Source::Postgres(_) | Source::Mysql(_) | Source::Sqlserver(_) => true,
+            Source::Mongodb(mongo) => !mongo.user.is_empty(),
             _ => false,
         }
     }
@@ -81,13 +88,27 @@ impl Source {
         match self {
             Source::Rest(rest) => Some(format!("{}\n{:?}", rest.url.trim(), rest.auth)),
             Source::Postgres(p) => Some(format!("{}\n{}\n{}\n{}", p.host, p.port, p.user, p.tls)),
+            Source::Mysql(s) | Source::Sqlserver(s) => {
+                Some(format!("{}\n{}\n{}\n{}", s.host, s.port, s.user, s.tls))
+            }
+            Source::Mongodb(m) => Some(format!(
+                "{}\n{}\n{}\n{}\n{}",
+                m.host, m.port, m.user, m.tls, m.srv
+            )),
             _ => None,
         }
     }
 
     /// Whether data is asked for with a query.
     pub fn takes_query(&self) -> bool {
-        matches!(self, Source::Postgres(_))
+        matches!(
+            self,
+            Source::Postgres(_)
+                | Source::Mysql(_)
+                | Source::Sqlserver(_)
+                | Source::Sqlite(_)
+                | Source::Mongodb(_)
+        )
     }
 }
 
@@ -162,7 +183,7 @@ pub async fn fetch(
                 numbers,
             } => delimited::rows(&read(path)?, delimiter, *header, *numbers)?,
             Source::Rest(rest) => rest.fetch(secret).await?,
-            Source::Postgres(p) => p.fetch(secret, query, limits).await?,
+            _ => return rows(source, secret, query, limits).await,
         };
         Ok(limited(value, limits.rows))
     };
@@ -171,11 +192,55 @@ pub async fn fetch(
         .map_err(|_| "It took too long to answer.".to_owned())?
 }
 
+/// The rows of one query of a database.
+async fn rows(
+    source: &Source,
+    secret: Option<&str>,
+    query: &str,
+    limits: Limits,
+) -> Result<Data, String> {
+    if query.trim().is_empty() {
+        return Err(match source {
+            Source::Mongodb(_) => {
+                r#"Write a pipeline, such as {"collection": "invoices", "pipeline": []}"#
+            }
+            _ => "Write a query, such as select * from invoices",
+        }
+        .into());
+    }
+    let failed = |fault: db::Fault| fault.detail;
+    let mut session = db::Session::open(source, secret, limits)
+        .await
+        .map_err(failed)?;
+    let (query, sources) = session.prepared(query)?;
+    if !sources.is_empty() {
+        return Err("A query tried here takes no :name values.".into());
+    }
+    // One row more than the limit, to know there were more.
+    let found = session
+        .rows(&query, &[], limits.rows.saturating_add(1))
+        .await
+        .map_err(failed)?;
+    session.close().await;
+    let rows = found
+        .iter()
+        .map(|row| json(row))
+        .collect::<Result<_, _>>()?;
+    Ok(limited(Value::Array(rows), limits.rows))
+}
+
 /// Connects without reading anything of the user's.
 pub async fn test(source: &Source, secret: Option<&str>, limits: Limits) -> Result<(), String> {
-    fetch(source, secret, "select 1 as ok", limits)
-        .await
-        .map(drop)
+    if source.takes_query() {
+        // Opening a session signs in, which is what is being tried.
+        let opened =
+            tokio::time::timeout(limits.timeout, db::Session::open(source, secret, limits))
+                .await
+                .map_err(|_| "It took too long to answer.".to_owned())?;
+        opened.map_err(|fault| fault.detail)?.close().await;
+        return Ok(());
+    }
+    fetch(source, secret, "", limits).await.map(drop)
 }
 
 /// Extra headers of a web request, by name.

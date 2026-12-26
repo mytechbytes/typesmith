@@ -225,11 +225,11 @@ pub async fn connection_test(
 
 /// A file for a connection to read.
 #[tauri::command]
-pub async fn connection_file(handle: AppHandle, csv: bool) -> Result<Option<String>, String> {
-    let dialog = if csv {
-        files(&handle).add_filter("CSV", &["csv", "tsv", "txt"])
-    } else {
-        files(&handle).add_filter("JSON", &["json"])
+pub async fn connection_file(handle: AppHandle, kind: String) -> Result<Option<String>, String> {
+    let dialog = match kind.as_str() {
+        "csv" => files(&handle).add_filter("CSV", &["csv", "tsv", "txt"]),
+        "sqlite" => files(&handle).add_filter("SQLite", &["db", "sqlite", "sqlite3"]),
+        _ => files(&handle).add_filter("JSON", &["json"]),
     };
     Ok(dialog
         .blocking_pick_file()

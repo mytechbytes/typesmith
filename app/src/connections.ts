@@ -1,13 +1,23 @@
 /** Saved connections to data, as the app keeps them. */
 
-export type Kind = "json" | "csv" | "rest" | "postgres";
+export type ServerKind = "postgres" | "mysql" | "sqlserver";
+export type Kind = "json" | "csv" | "rest" | ServerKind | "sqlite" | "mongodb";
 
 export const KINDS: { kind: Kind; label: string }[] = [
   { kind: "json", label: "JSON" },
   { kind: "csv", label: "CSV" },
   { kind: "rest", label: "REST (web address)" },
   { kind: "postgres", label: "PostgreSQL" },
+  { kind: "mysql", label: "MySQL / MariaDB" },
+  { kind: "sqlserver", label: "SQL Server" },
+  { kind: "sqlite", label: "SQLite" },
+  { kind: "mongodb", label: "MongoDB" },
 ];
+
+export const PORTS = { postgres: 5432, mysql: 3306, sqlserver: 1433, mongodb: 27017 };
+
+/** Whether data is asked for with a query. */
+export const isDatabase = (kind: Kind | undefined) => kind !== undefined && !["json", "csv", "rest"].includes(kind);
 
 export type AuthKind = "none" | "basic" | "bearer" | "header";
 
@@ -23,7 +33,18 @@ export type Source =
       body: string;
       records: string;
     }
-  | { type: "postgres"; host: string; port: number; database: string; user: string; tls: boolean; ca_file: string };
+  | ({ type: ServerKind } & Server)
+  | { type: "sqlite"; path: string }
+  | ({ type: "mongodb"; auth_source: string; srv: boolean } & Server);
+
+export interface Server {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  tls: boolean;
+  ca_file: string;
+}
 
 export type Connection = { name: string } & Source;
 
@@ -41,13 +62,20 @@ export function blank(kind: Kind): Source {
     case "rest":
       return { type: "rest", url: "https://", method: "GET", headers: {}, auth: { kind: "none" }, body: "", records: "" };
     case "postgres":
-      return { type: "postgres", host: "localhost", port: 5432, database: "", user: "", tls: true, ca_file: "" };
+    case "mysql":
+    case "sqlserver":
+      return { type: kind, host: "localhost", port: PORTS[kind], database: "", user: "", tls: true, ca_file: "" };
+    case "sqlite":
+      return { type: "sqlite", path: "" };
+    case "mongodb":
+      return { type: "mongodb", host: "localhost", port: PORTS.mongodb, database: "", user: "", tls: true, ca_file: "", auth_source: "", srv: false };
   }
 }
 
 /** What the secret is called, or nothing when none is used. */
 export function secretLabel(source: Source): string | null {
-  if (source.type === "postgres") return "Password";
+  if (source.type === "postgres" || source.type === "mysql" || source.type === "sqlserver") return "Password";
+  if (source.type === "mongodb") return source.user ? "Password" : null;
   if (source.type !== "rest") return null;
   return { none: null, basic: "Password", bearer: "Token", header: "Key" }[source.auth.kind];
 }

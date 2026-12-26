@@ -96,9 +96,9 @@ export function ConnectionsDialog({ close }: Props) {
       show(NEW, null);
     });
 
-  const pick = (csv: boolean) =>
+  const pick = (kind: "json" | "csv" | "sqlite") =>
     ask(async () => {
-      const path = await invoke<string | null>("connection_file", { csv });
+      const path = await invoke<string | null>("connection_file", { kind });
       if (path) alter({ path });
     });
 
@@ -109,10 +109,10 @@ export function ConnectionsDialog({ close }: Props) {
     </label>
   );
 
-  const file = (path: string, csv: boolean) => (
+  const file = (path: string, kind: "json" | "csv" | "sqlite") => (
     <div className="row">
       {text("File", path, (path) => alter({ path }))}
-      <button type="button" disabled={busy} onClick={() => pick(csv)}>
+      <button type="button" disabled={busy} onClick={() => pick(kind)}>
         Choose…
       </button>
     </div>
@@ -155,7 +155,7 @@ export function ConnectionsDialog({ close }: Props) {
 
             {draft.type === "json" && (
               <>
-                {file(draft.path, false)}
+                {file(draft.path, "json")}
                 {!draft.path && (
                   <label className="stacked">
                     Or type the JSON here
@@ -167,7 +167,7 @@ export function ConnectionsDialog({ close }: Props) {
 
             {draft.type === "csv" && (
               <>
-                {file(draft.path, true)}
+                {file(draft.path, "csv")}
                 {text("Separator", draft.delimiter, (delimiter) => alter({ delimiter }), { maxLength: 2 })}
                 <label>
                   <input type="checkbox" checked={draft.header} onChange={(e) => alter({ header: e.target.checked })} />
@@ -214,26 +214,43 @@ export function ConnectionsDialog({ close }: Props) {
               </>
             )}
 
-            {draft.type === "postgres" && (
+            {draft.type === "sqlite" && file(draft.path, "sqlite")}
+
+            {(draft.type === "postgres" || draft.type === "mysql" || draft.type === "sqlserver" || draft.type === "mongodb") && (
               <>
                 {text("Host", draft.host, (host) => alter({ host }))}
-                <label>
-                  Port
-                  <input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={draft.port}
-                    onChange={(e) => alter({ port: Number(e.target.value) })}
-                  />
-                </label>
+                {draft.type === "mongodb" && (
+                  <label>
+                    <input type="checkbox" checked={draft.srv} onChange={(e) => alter({ srv: e.target.checked, tls: e.target.checked || draft.tls })} />
+                    The host names a cluster's address records (mongodb+srv)
+                  </label>
+                )}
+                {!(draft.type === "mongodb" && draft.srv) && (
+                  <label>
+                    Port
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={draft.port}
+                      onChange={(e) => alter({ port: Number(e.target.value) })}
+                    />
+                  </label>
+                )}
                 {text("Database", draft.database, (database) => alter({ database }))}
-                {text("User", draft.user, (user) => alter({ user }))}
+                {text("User", draft.user, (user) => alter({ user }), draft.type === "mongodb" ? { placeholder: "empty if it asks for no sign-in" } : {})}
+                {draft.type === "mongodb" && draft.user && text("User is known to", draft.auth_source, (auth_source) => alter({ auth_source }), { placeholder: "admin" })}
                 <label>
                   <input type="checkbox" checked={draft.tls} onChange={(e) => alter({ tls: e.target.checked })} />
                   Encrypt and check the server's certificate
                 </label>
                 {draft.tls && text("Extra certificate file", draft.ca_file, (ca_file) => alter({ ca_file }), { placeholder: "optional" })}
+                {draft.type === "sqlserver" && (
+                  <p className="hint">
+                    SQL Server has no read-only transaction. Reports are rolled back, but give a login that can only read.
+                  </p>
+                )}
+                {draft.type === "mongodb" && <p className="hint">Give a user with the read role. Stages that write are refused.</p>}
               </>
             )}
 

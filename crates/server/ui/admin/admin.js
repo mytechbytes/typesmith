@@ -716,7 +716,17 @@ async function settings() {
   ];
 }
 
-const KINDS = { json: "JSON", csv: "CSV", rest: "REST (web address)", postgres: "PostgreSQL" };
+const KINDS = {
+  json: "JSON",
+  csv: "CSV",
+  rest: "REST (web address)",
+  postgres: "PostgreSQL",
+  mysql: "MySQL / MariaDB",
+  sqlserver: "SQL Server",
+  sqlite: "SQLite",
+  mongodb: "MongoDB",
+};
+const PORTS = { postgres: 5432, mysql: 3306, sqlserver: 1433, mongodb: 27017 };
 const AUTH = { none: "No sign-in", basic: "User and password", bearer: "Bearer token", header: "Key in a header" };
 
 const choice = (label, options, chosen) =>
@@ -792,15 +802,45 @@ function sourceFields(source) {
       }),
     ];
   }
+  if (source.type === "sqlite") {
+    const path = written(source.path, { placeholder: "sales.db", required: true });
+    return [[labelled("File in connection-files", path)], () => ({ type: "sqlite", path: path.value.trim() })];
+  }
+  const mongo = source.type === "mongodb";
   const host = written(source.host ?? "localhost", { required: true });
-  const port = written(source.port ?? 5432, { type: "number", min: 1, max: 65535, required: true });
+  const port = written(source.port || PORTS[source.type], { type: "number", min: 1, max: 65535, required: true });
   const database = written(source.database, { required: true });
-  const user = written(source.user, { required: true });
+  const user = written(source.user, mongo ? { placeholder: "empty if it asks for no sign-in" } : { required: true });
   const [tls, tlsLabel] = ticked("Encrypt and check the server’s certificate", source.tls ?? true);
   const ca = written(source.ca_file, { placeholder: "optional" });
+  const known = written(source.auth_source, { placeholder: "admin" });
+  const [srv, srvLabel] = ticked("The host names a cluster’s address records (mongodb+srv)", source.srv ?? false);
+  const warning = {
+    sqlserver: "SQL Server has no read-only transaction. Reports are rolled back, but give a login that can only read.",
+    mongodb: "Give a user with the read role. Stages that write are refused.",
+  }[source.type];
   return [
-    [labelled("Host", host), labelled("Port", port), labelled("Database", database), labelled("User", user), tlsLabel, labelled("Certificate file in connection-files", ca)],
-    () => ({ type: "postgres", host: host.value.trim(), port: Number(port.value), database: database.value.trim(), user: user.value, tls: tls.checked, ca_file: ca.value.trim() }),
+    [
+      labelled("Host", host),
+      ...(mongo ? [srvLabel] : []),
+      labelled("Port", port),
+      labelled("Database", database),
+      labelled("User", user),
+      ...(mongo ? [labelled("User is known to", known)] : []),
+      tlsLabel,
+      labelled("Certificate file in connection-files", ca),
+      ...(warning ? [element("p", { className: "text-sm text-amber-700 dark:text-amber-400", textContent: warning })] : []),
+    ],
+    () => ({
+      type: source.type,
+      host: host.value.trim(),
+      port: Number(port.value),
+      database: database.value.trim(),
+      user: user.value,
+      tls: tls.checked,
+      ca_file: ca.value.trim(),
+      ...(mongo ? { auth_source: known.value.trim(), srv: srv.checked } : {}),
+    }),
   ];
 }
 

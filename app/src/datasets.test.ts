@@ -22,3 +22,10 @@ describe("datasets", () => {
     expect(fitted(both, undefined)).toBe(both);
   });
 });
+
+describe("a MongoDB pipeline", () => {
+  it("names only the values it asks for", () => {
+    const sql = '{"collection":"c","pipeline":[{"$match":{"no": :no,"day":{"$in":[ :day, :day]},"paid":true,"note":"a:b"}}]}';
+    expect(unnamed({ connection: "m", params: [], entries: [{ ...entry(), sql }] })).toEqual(["no", "day"]);
+  });
+});

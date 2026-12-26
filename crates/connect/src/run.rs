@@ -10,10 +10,9 @@ use std::time::Duration;
 
 use serde_json::Value as Json;
 use serde_json::value::RawValue;
-use tokio_postgres::types::private::BytesMut;
-use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
-use tokio_postgres::{Client, IsolationLevel, NoTls};
+use tokio_postgres::NoTls;
 
+use crate::db::{self, Bound, Cause, Fault, Session};
 use crate::report::{Query, Report, Rows, Source as From, Value};
 use crate::{Limits, Source, at, fetch};
 
@@ -61,54 +60,19 @@ impl Error {
     }
 }
 
-/// A value sent as text, which PostgreSQL reads as the type the query needs.
-#[derive(Debug)]
-struct Text(Option<String>);
-
-impl ToSql for Text {
-    fn to_sql(
-        &self,
-        _: &Type,
-        out: &mut BytesMut,
-    ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
-        match &self.0 {
-            Some(text) => {
-                out.extend_from_slice(text.as_bytes());
-                Ok(IsNull::No)
-            }
-            None => Ok(IsNull::Yes),
-        }
-    }
-
-    fn accepts(_: &Type) -> bool {
-        true
-    }
-
-    fn encode_format(&self, _: &Type) -> Format {
-        Format::Text
-    }
-
-    to_sql_checked!();
-}
-
 /// One row as JSON, exactly as the database wrote it.
 type Row = HashMap<String, Box<RawValue>>;
 
-/// A column of an earlier row, as text for the next query.
-fn column(row: Option<&Row>, name: &str) -> Result<Option<String>, String> {
+/// A column of an earlier row, as a value for the next query.
+fn column(row: Option<&Row>, name: &str) -> Result<Bound, String> {
     let Some(row) = row else {
-        return Ok(None);
+        return Ok(Bound::Null);
     };
     let raw = row
         .get(name)
         .ok_or(format!("there is no column {name}"))?
         .get();
-    Ok(match raw.as_bytes().first() {
-        Some(b'"') => serde_json::from_str(raw).map_err(|e| e.to_string())?,
-        Some(b'{' | b'[') => return Err(format!("column {name} is not a single value")),
-        _ if raw == "null" => None,
-        _ => Some(raw.to_owned()),
-    })
+    Bound::from_json(raw).map_err(|e| format!("column {name} {e}"))
 }
 
 fn key(name: &str) -> String {
@@ -127,23 +91,31 @@ pub async fn gather(
             .iter()
             .map(|(name, value)| format!("{}:{}", key(name), value.json))
             .collect();
+        let unconnected = |fault: Fault| Error {
+            kind: ErrorKind::Source,
+            message: format!("Cannot connect to {}.", report.connection),
+            detail: Some(fault.detail),
+            passing: fault.passing,
+        };
         let entries = match origin {
             Origin::Url(config) => {
-                let (client, connection) = config
-                    .connect(NoTls)
-                    .await
-                    .map_err(|e| failed(format!("Cannot connect to {}.", report.connection), e))?;
-                tokio::spawn(connection);
-                queried(report, values, client, limits).await?
-            }
-            Origin::Saved(Source::Postgres(postgres), secret) => {
-                let client = postgres.connect(secret).await.map_err(|detail| Error {
-                    kind: ErrorKind::Source,
-                    message: format!("Cannot connect to {}.", report.connection),
-                    detail: Some(detail),
-                    passing: true,
+                let (client, connection) = config.connect(NoTls).await.map_err(|e| {
+                    unconnected(Fault::passing(match e.source() {
+                        Some(cause) => format!("{e}: {cause}"),
+                        None => e.to_string(),
+                    }))
                 })?;
-                queried(report, values, client, limits).await?
+                tokio::spawn(connection);
+                let session = db::postgres_session(client, limits)
+                    .await
+                    .map_err(unconnected)?;
+                queried(report, values, session, limits).await?
+            }
+            Origin::Saved(source, secret) if source.takes_query() => {
+                let session = Session::open(source, secret, limits)
+                    .await
+                    .map_err(unconnected)?;
+                queried(report, values, session, limits).await?
             }
             Origin::Saved(source, secret) => read(report, values, source, secret, limits).await?,
         };
@@ -160,31 +132,15 @@ pub async fn gather(
         })
 }
 
-fn failed(message: String, error: tokio_postgres::Error) -> Error {
-    let detail = error.as_db_error().map_or_else(
-        || match error.source() {
-            Some(cause) => format!("{error}: {cause}"),
-            None => error.to_string(),
-        },
-        |e| e.message().to_owned(),
-    );
-    // Class 22 is a value that the database cannot read as its type.
-    let kind = match error.code() {
-        Some(code) if code.code().starts_with("22") => ErrorKind::BadData,
-        _ => ErrorKind::Source,
-    };
-    // No code is a lost connection. The classes are a broken connection, a full
-    // server, a shutdown, and two transactions in each other's way.
-    let passing = error.code().is_none_or(|code| {
-        ["08", "53", "57", "40"]
-            .iter()
-            .any(|class| code.code().starts_with(class))
-    });
+fn failed(message: String, fault: Fault) -> Error {
     Error {
-        kind,
+        kind: match fault.cause {
+            Cause::BadData => ErrorKind::BadData,
+            Cause::Source => ErrorKind::Source,
+        },
         message,
-        detail: Some(detail),
-        passing: passing && kind == ErrorKind::Source,
+        detail: Some(fault.detail),
+        passing: fault.passing,
     }
 }
 
@@ -209,74 +165,51 @@ fn shaped(query: &Query, rows: Vec<String>) -> Result<String, Error> {
 async fn queried(
     report: &Report,
     values: &[(String, Value)],
-    mut client: Client,
+    mut session: Session,
     limits: Limits,
 ) -> Result<Vec<String>, Error> {
-    let name = &report.connection;
-    let unstarted = |e| failed(format!("Cannot read from {name}."), e);
-    let transaction = client
-        .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
-        .await
-        .map_err(unstarted)?;
-    transaction
-        .batch_execute(&format!(
-            "set local statement_timeout = {}",
-            limits.timeout.as_millis()
-        ))
-        .await
-        .map_err(unstarted)?;
-
     let mut data = Vec::new();
     let mut singles: HashMap<&str, Row> = HashMap::new();
     for query in &report.queries {
         let what = || format!("The query {} failed.", query.name);
-        let Some(sql) = &query.sql else {
+        let wrong = |e: String| Error::new(ErrorKind::Template, format!("{} {e}", what()));
+        if query.sql.is_none() {
             return Err(Error::new(
                 ErrorKind::Template,
-                format!("The query {} needs SQL for a database.", query.name),
+                format!("The query {} needs a query for a database.", query.name),
             ));
-        };
-        let mut bound = Vec::new();
-        for source in &query.sources {
-            let value = match source {
-                From::Param(param) => values
-                    .iter()
-                    .find(|(name, _)| name == param)
-                    .map(|(_, value)| value.text.clone()),
-                From::Column { query, column: c } => column(singles.get(query.as_str()), c)
-                    .map_err(|e| Error::new(ErrorKind::Template, format!("{} {e}", what())))?,
-            };
-            bound.push(Text(value));
         }
-        let bound: Vec<&(dyn ToSql + Sync)> =
-            bound.iter().map(|b| b as &(dyn ToSql + Sync)).collect();
-        // Wrapping it allows one SELECT only, and lets the database write the
-        // JSON, so that exact numbers keep their digits.
-        let wrapped = format!(
-            "select row_to_json(report_row)::text from (\n{sql}\n) as report_row limit {}",
-            limits.rows.saturating_add(1)
-        );
-        let found = transaction
-            .query(&wrapped, &bound)
+        let (text, sources) = session.prepared(&query.text).map_err(wrong)?;
+        let mut bound = Vec::new();
+        for source in &sources {
+            bound.push(match source {
+                From::Param(param) => match values.iter().find(|(name, _)| name == param) {
+                    Some((_, value)) => Bound::from_json(&value.json).map_err(wrong)?,
+                    None => Bound::Null,
+                },
+                From::Column { query, column: c } => {
+                    column(singles.get(query.as_str()), c).map_err(wrong)?
+                }
+            });
+        }
+        let found = session
+            .rows(&text, &bound, limits.rows.saturating_add(1))
             .await
-            .map_err(|e| failed(what(), e))?;
+            .map_err(|fault| failed(what(), fault))?;
         if found.len() > limits.rows {
             return Err(Error::new(
                 ErrorKind::TooLarge,
                 format!("The query {} returns too many rows.", query.name),
             ));
         }
-        let json = shaped(query, found.iter().map(|row| row.get(0)).collect())?;
+        let json = shaped(query, found)?;
         if query.rows == Rows::One {
-            let row = serde_json::from_str(&json)
-                .map_err(|e| Error::new(ErrorKind::Template, format!("{} {e}", what())))?;
+            let row = serde_json::from_str(&json).map_err(|e| wrong(e.to_string()))?;
             singles.insert(&query.name, row);
         }
         data.push(format!("{}:{json}", key(&query.name)));
     }
+    session.close().await;
     Ok(data)
 }
 

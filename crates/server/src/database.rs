@@ -182,8 +182,15 @@ impl Database {
         match &mut source {
             Source::Json { path, .. } if !path.is_empty() => *path = inside(path)?,
             Source::Csv { path, .. } => *path = inside(path)?,
+            Source::Sqlite(file) => file.path = inside(&file.path)?,
             Source::Postgres(postgres) if !postgres.ca_file.is_empty() => {
                 postgres.ca_file = inside(&postgres.ca_file)?;
+            }
+            Source::Mysql(server) | Source::Sqlserver(server) if !server.ca_file.is_empty() => {
+                server.ca_file = inside(&server.ca_file)?;
+            }
+            Source::Mongodb(mongo) if !mongo.ca_file.is_empty() => {
+                mongo.ca_file = inside(&mongo.ca_file)?;
             }
             _ => {}
         }

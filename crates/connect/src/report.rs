@@ -76,6 +76,8 @@ pub struct Query {
     pub rows: Rows,
     /// With `$1`, `$2` … in place of the names. None for a file or web address.
     pub sql: Option<String>,
+    /// As written, for a database that marks values another way.
+    pub text: String,
     pub sources: Vec<Source>,
     pub records: String,
     pub path: String,
@@ -178,11 +180,11 @@ fn skipped(sql: &str, at: usize) -> Option<usize> {
 }
 
 /// Whether there is nothing but space, comments and semicolons from `at` on.
-fn is_over(sql: &str, mut at: usize) -> bool {
+fn over(sql: &str, mut at: usize, dialect: Dialect) -> bool {
     let bytes = sql.as_bytes();
     while at < bytes.len() {
         let comment = sql[at..].starts_with("--") || sql[at..].starts_with("/*");
-        match skipped(sql, at).filter(|_| comment) {
+        match passed(sql, at, dialect).filter(|_| comment || sql[at..].starts_with('#')) {
             Some(end) => at = end,
             None if bytes[at] == b';' || bytes[at].is_ascii_whitespace() => at += 1,
             None => return false,
@@ -191,26 +193,97 @@ fn is_over(sql: &str, mut at: usize) -> bool {
     true
 }
 
-/// Replaces each `:name` with `$n`, noting where each value comes from.
-fn placeholders(sql: &str) -> Result<(String, Vec<Source>), String> {
+/// How a query is written, which decides what is skipped over and how a value's
+/// place is marked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Dialect {
+    Postgres,
+    Mysql,
+    SqlServer,
+    Sqlite,
+    /// A MongoDB pipeline, which is JSON.
+    Json,
+}
+
+/// The JSON key that stands where a pipeline's value goes.
+pub(crate) const PLACE: &str = "$typesmithValue";
+
+/// A pipeline starts with `{`, which SQL does not.
+pub(crate) fn written_as(text: &str) -> Dialect {
+    match text.trim_start().starts_with('{') {
+        true => Dialect::Json,
+        false => Dialect::Postgres,
+    }
+}
+
+/// The end of a string, comment or quoted name that starts at `at`.
+fn passed(sql: &str, at: usize, dialect: Dialect) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    let rest = &sql[at..];
+    let found = |end: &str| {
+        sql[at..]
+            .find(end)
+            .map_or(sql.len(), |i| at + i + end.len())
+    };
+    let quoted = |close: u8, escapes: bool| {
+        let mut i = at + 1;
+        while i < bytes.len() {
+            if escapes && bytes[i] == b'\\' {
+                i += 2;
+            } else if bytes[i] == close {
+                return i + 1;
+            } else {
+                i += 1;
+            }
+        }
+        sql.len()
+    };
+    match (dialect, bytes[at]) {
+        (Dialect::Postgres, _) => skipped(sql, at),
+        (Dialect::Json, b'"') => Some(quoted(b'"', true)),
+        (Dialect::Json, _) => None,
+        (Dialect::Mysql, quote @ (b'\'' | b'"')) => Some(quoted(quote, true)),
+        (Dialect::SqlServer | Dialect::Sqlite, quote @ (b'\'' | b'"')) => {
+            Some(quoted(quote, false))
+        }
+        (Dialect::Mysql | Dialect::Sqlite, b'`') => Some(quoted(b'`', false)),
+        (Dialect::SqlServer | Dialect::Sqlite, b'[') => Some(quoted(b']', false)),
+        (Dialect::Mysql, b'#') => Some(found("\n")),
+        (_, b'-') if rest.starts_with("--") => Some(found("\n")),
+        (_, b'/') if rest.starts_with("/*") => Some(found("*/")),
+        _ => None,
+    }
+}
+
+/// Replaces each `:name` with the database's mark for a value, noting where
+/// each value comes from.
+pub(crate) fn placeholders(sql: &str, dialect: Dialect) -> Result<(String, Vec<Source>), String> {
     let bytes = sql.as_bytes();
     let word_end = |from: usize| from + bytes[from..].iter().take_while(|b| is_word(**b)).count();
     let mut out = String::new();
     let mut sources: Vec<Source> = Vec::new();
     let (mut copied, mut at, mut end_of_sql) = (0, 0, sql.len());
     while at < bytes.len() {
-        if let Some(end) = skipped(sql, at) {
+        // In a pipeline a `:` also follows a key, so a value's `:` comes after
+        // that, or after `[` or `,`.
+        let in_place = dialect != Dialect::Json
+            || matches!(
+                sql[..at].trim_end().bytes().next_back(),
+                Some(b':' | b'[' | b',')
+            );
+        if let Some(end) = passed(sql, at, dialect) {
             at = end;
-        } else if bytes[at] == b';' {
-            // The query goes inside another, so it cannot keep its end.
-            if !is_over(sql, at) {
+        } else if bytes[at] == b';' && dialect != Dialect::Json {
+            // The query may go inside another, so it cannot keep its end.
+            if !over(sql, at, dialect) {
                 return Err("Write one SELECT in each file.".into());
             }
             end_of_sql = at;
             break;
-        } else if bytes[at..].starts_with(b"::") {
+        } else if bytes[at..].starts_with(b"::") && dialect != Dialect::Json {
             at += 2;
         } else if bytes[at] == b':'
+            && in_place
             && bytes
                 .get(at + 1)
                 .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
@@ -225,7 +298,9 @@ fn placeholders(sql: &str) -> Result<(String, Vec<Source>), String> {
                 };
                 end = after;
             }
-            let number = match sources.iter().position(|s| *s == source) {
+            // MySQL's `?` takes a value each time it is written.
+            let known = sources.iter().position(|s| *s == source);
+            let number = match known.filter(|_| dialect != Dialect::Mysql) {
                 Some(found) => found + 1,
                 None => {
                     sources.push(source);
@@ -233,9 +308,18 @@ fn placeholders(sql: &str) -> Result<(String, Vec<Source>), String> {
                 }
             };
             out.push_str(&sql[copied..at]);
-            out.push_str(&format!("${number}"));
+            match dialect {
+                Dialect::Postgres => out.push_str(&format!("${number}")),
+                Dialect::Mysql => out.push('?'),
+                Dialect::SqlServer => out.push_str(&format!("@P{number}")),
+                Dialect::Sqlite => out.push_str(&format!("?{number}")),
+                Dialect::Json => out.push_str(&format!("{{\"{PLACE}\":{number}}}")),
+            }
             (copied, at) = (end, end);
-        } else if bytes[at] == b'$' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
+        } else if dialect == Dialect::Postgres
+            && bytes[at] == b'$'
+            && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
+        {
             return Err("Write :name for a value, not $1.".into());
         } else {
             at += 1;
@@ -343,13 +427,14 @@ impl Report {
             if params.iter().any(|p| p.name == name) {
                 return Err(format!("{name} is both a parameter and a query."));
             }
-            let (sql, sources) = match &entry.file {
+            let (sql, text, sources) = match &entry.file {
                 Some(file) => {
-                    let (sql, sources) =
-                        placeholders(&read(file)?).map_err(|e| format!("{file}: {e}"))?;
-                    (Some(sql), sources)
+                    let text = read(file)?;
+                    let (sql, sources) = placeholders(&text, written_as(&text))
+                        .map_err(|e| format!("{file}: {e}"))?;
+                    (Some(sql), text, sources)
                 }
-                None => (None, Vec::new()),
+                None => (None, String::new(), Vec::new()),
             };
             let file = entry.file.as_deref().unwrap_or_default();
             for source in &sources {
@@ -373,6 +458,7 @@ impl Report {
                 name,
                 rows: entry.rows,
                 sql,
+                text,
                 sources,
                 records: entry.records.unwrap_or_default(),
                 path: entry.path.unwrap_or_default(),
@@ -623,9 +709,41 @@ impl Definition {
 mod tests {
     use super::*;
 
+    fn pg(sql: &str) -> Result<(String, Vec<Source>), String> {
+        placeholders(sql, Dialect::Postgres)
+    }
+
+    #[test]
+    fn each_database_has_its_own_mark_and_quotes() {
+        let marked = |sql, dialect| placeholders(sql, dialect).unwrap().0;
+        let sql = "select ':no', :a, :b, :a -- :no\n";
+        assert_eq!(
+            marked(sql, Dialect::Mysql),
+            "select ':no', ?, ?, ? -- :no\n"
+        );
+        assert_eq!(
+            marked(sql, Dialect::SqlServer),
+            "select ':no', @P1, @P2, @P1 -- :no\n"
+        );
+        assert_eq!(
+            marked(sql, Dialect::Sqlite),
+            "select ':no', ?1, ?2, ?1 -- :no\n"
+        );
+        assert_eq!(placeholders(sql, Dialect::Mysql).unwrap().1.len(), 3);
+        assert_eq!(
+            marked(r"select 'it\'s :no' # :no", Dialect::Mysql),
+            r"select 'it\'s :no' # :no"
+        );
+        assert_eq!(
+            marked("select [a:b], `:c` from t", Dialect::Sqlite),
+            "select [a:b], `:c` from t"
+        );
+        assert!(placeholders("select 1; delete from t", Dialect::Mysql).is_err());
+    }
+
     #[test]
     fn names_become_numbers_outside_strings_and_comments() {
-        let (sql, sources) = placeholders(
+        let (sql, sources) = pg(
             "select ':no', \":no\", $$ :no $$, $t$ :no $t$, E'\\':no', a::text -- :no\n\
              /* :no /* :no */ :no */ from t where a = :a and b = :inv.id or c = :a;\n",
         )
@@ -637,10 +755,10 @@ mod tests {
         assert_eq!(sql.matches(":no").count(), 9);
         assert!(sql.contains("a::text"));
         assert_eq!(sources.len(), 2);
-        assert!(placeholders("select $1").is_err());
-        let ended = placeholders("select 1 ; -- done\n/* and */\n").unwrap();
+        assert!(pg("select $1").is_err());
+        let ended = pg("select 1 ; -- done\n/* and */\n").unwrap();
         assert_eq!(ended.0, "select 1 ");
-        assert!(placeholders("select 1; delete from t").is_err());
+        assert!(pg("select 1; delete from t").is_err());
     }
 
     fn folder(manifest: &str, sql: &str) -> tempfile::TempDir {

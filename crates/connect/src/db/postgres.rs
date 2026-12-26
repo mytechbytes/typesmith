@@ -6,11 +6,13 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use rustls::{ClientConfig, RootCertStore};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio_postgres::config::SslMode;
+use tokio_postgres::types::private::BytesMut;
+use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
 use tokio_postgres::{Client, Config, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+use super::{Bound, Cause, Fault};
 use crate::{Limits, yes};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,45 +92,100 @@ impl Postgres {
             Ok(client)
         }
     }
+}
 
-    /// Runs one `SELECT` in a read-only transaction.
-    pub(crate) async fn fetch(
+/// A value sent as text, which PostgreSQL reads as the type the query needs.
+#[derive(Debug)]
+struct Text(Option<String>);
+
+impl ToSql for Text {
+    fn to_sql(
         &self,
-        secret: Option<&str>,
-        query: &str,
-        limits: Limits,
-    ) -> Result<Value, String> {
-        let query = query.trim().trim_end_matches(';').trim_end();
-        if query.is_empty() {
-            return Err("Write a query, such as select * from invoices".into());
+        _: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        match &self.0 {
+            Some(text) => {
+                out.extend_from_slice(text.as_bytes());
+                Ok(IsNull::No)
+            }
+            None => Ok(IsNull::Yes),
         }
-        let mut client = self.connect(secret).await?;
-        let failed = |e| format!("The query failed: {}", said(e));
-        let transaction = client
-            .build_transaction()
-            .read_only(true)
-            .start()
-            .await
-            .map_err(failed)?;
-        transaction
+    }
+
+    fn accepts(_: &Type) -> bool {
+        true
+    }
+
+    fn encode_format(&self, _: &Type) -> Format {
+        Format::Text
+    }
+
+    to_sql_checked!();
+}
+
+fn fault(error: tokio_postgres::Error) -> Fault {
+    // Class 22 is a value that the database cannot read as its type.
+    let cause = match error.code() {
+        Some(code) if code.code().starts_with("22") => Cause::BadData,
+        _ => Cause::Source,
+    };
+    // No code is a lost connection. The classes are a broken connection, a full
+    // server, a shutdown, and two transactions in each other's way.
+    let passing = error.code().is_none_or(|code| {
+        ["08", "53", "57", "40"]
+            .iter()
+            .any(|class| code.code().starts_with(class))
+    });
+    Fault {
+        cause,
+        detail: said(error),
+        passing: passing && cause == Cause::Source,
+    }
+}
+
+/// One read-only transaction, which sees the data at one moment.
+pub(crate) struct Session {
+    client: Client,
+}
+
+impl Session {
+    pub(crate) async fn start(client: Client, limits: Limits) -> Result<Self, Fault> {
+        client
             .batch_execute(&format!(
-                "set local statement_timeout = {}",
+                "begin isolation level repeatable read read only; set local statement_timeout = {}",
                 limits.timeout.as_millis()
             ))
             .await
-            .map_err(failed)?;
-        // Wrapping it allows one SELECT only, and lets the database write the
-        // JSON. One row beyond the limit tells that there were more.
-        let wrapped = format!(
-            "select row_to_json(found_row)::text from (\n{query}\n) as found_row limit {}",
-            limits.rows.saturating_add(1)
-        );
-        let found = transaction.query(&wrapped, &[]).await.map_err(failed)?;
-        let rows = found
+            .map_err(fault)?;
+        Ok(Self { client })
+    }
+
+    pub(super) async fn rows(
+        &mut self,
+        query: &str,
+        values: &[Bound],
+        most: usize,
+    ) -> Result<Vec<String>, Fault> {
+        let bound: Vec<Text> = values
             .iter()
-            .map(|row| crate::json(row.get(0)))
-            .collect::<Result<_, _>>()?;
-        Ok(Value::Array(rows))
+            .map(|value| {
+                Text(match value {
+                    Bound::Null => None,
+                    Bound::Bool(b) => Some(b.to_string()),
+                    Bound::Number(text) | Bound::Text(text) => Some(text.clone()),
+                })
+            })
+            .collect();
+        let bound: Vec<&(dyn ToSql + Sync)> =
+            bound.iter().map(|b| b as &(dyn ToSql + Sync)).collect();
+        // Wrapping it allows one SELECT only, and lets the database write the
+        // JSON, so that exact numbers keep their digits.
+        let wrapped = format!(
+            "select row_to_json(found_row)::text from (\n{query}\n) as found_row limit {most}"
+        );
+        let found = self.client.query(&wrapped, &bound).await.map_err(fault)?;
+        Ok(found.iter().map(|row| row.get(0)).collect())
     }
 }
 
@@ -167,15 +224,15 @@ mod tests {
             timeout: Duration::from_secs(5),
         };
         let password = password.as_deref();
-        let found = database
-            .fetch(
-                password,
-                "select n, 'x' as t from generate_series(1, 5) n;",
-                limits,
-            )
+        let read = async |query: &str, limits: Limits| {
+            let client = database.connect(password).await.map_err(Fault::passing)?;
+            let mut session = Session::start(client, limits).await?;
+            session.rows(query, &[], limits.rows + 1).await
+        };
+        let found = read("select n, 'x' as t from generate_series(1, 5) n", limits)
             .await
             .unwrap();
-        assert_eq!(found.as_array().unwrap().len(), 3);
+        assert_eq!(found.len(), 3);
         for refused in [
             "create table ts_connect_no (a int)",
             "select 1; drop table if exists x",
@@ -185,10 +242,7 @@ mod tests {
                 rows: 2,
                 timeout: Duration::from_millis(500),
             };
-            assert!(
-                database.fetch(password, refused, limits).await.is_err(),
-                "{refused}"
-            );
+            assert!(read(refused, limits).await.is_err(), "{refused}");
         }
     }
 }

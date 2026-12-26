@@ -17,6 +17,12 @@ typesmith-engine = { path = "../engine" }
 tokio = { version = "1", features = ["rt", "time", "net"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }
+mysql_async = { version = "0.37.1", default-features = false, features = ["default-rustls"] }
+tiberius = { version = "0.13.0", default-features = false, features = ["tds73", "rustls", "chrono"] }
+mongodb = "3.11.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+chrono = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
