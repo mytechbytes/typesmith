@@ -688,6 +688,133 @@ async function jobs() {
   ];
 }
 
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** The times that can be chosen without writing a cron line, and the line each gives. */
+function timing() {
+  const choice = (label, options) =>
+    element(
+      "select",
+      { ariaLabel: label, className: `w-40! ${FIELD}` },
+      ...options.map(([value, textContent]) => element("option", { value, textContent })),
+    );
+  const every = choice("How often", [["daily", "Every day"], ["weekly", "Every week"], ["monthly", "Every month"], ["cron", "Cron line"]]);
+  const weekday = choice("Day of the week", DAYS.map((name, value) => [value, name]));
+  weekday.value = "1";
+  const day = element("input", { type: "number", min: 1, max: 28, value: 1, ariaLabel: "Day of the month", className: `w-24! ${FIELD}` });
+  const time = element("input", { type: "time", value: "06:00", ariaLabel: "Time", className: `w-32! ${FIELD}` });
+  const line = element("input", { placeholder: "0 6 * * 1", ariaLabel: "Cron line", className: `w-48! ${FIELD}` });
+  const shown = () => {
+    weekday.hidden = every.value !== "weekly";
+    day.hidden = every.value !== "monthly";
+    time.hidden = every.value === "cron";
+    line.hidden = every.value !== "cron";
+  };
+  every.onchange = shown;
+  shown();
+  return {
+    inputs: [every, weekday, day, time, line],
+    cron() {
+      if (every.value === "cron") return line.value;
+      const [hour, minute] = time.value.split(":").map(Number);
+      const on = every.value === "weekly" ? `* * ${weekday.value}` : every.value === "monthly" ? `${day.value} * *` : "* * *";
+      return `${minute} ${hour} ${on}`;
+    },
+    set(cron) {
+      every.value = "cron";
+      line.value = cron;
+      shown();
+    },
+  };
+}
+
+/** What runs at set times, and the making and changing of it. */
+async function schedules() {
+  const [{ schedules: listed }, { templates }] = await Promise.all([get("/api/v1/schedules"), get(admin("templates"))]);
+  const change = (path, method, done) => act(async () => {
+    await send(method, `/api/v1/schedules/${path}`);
+    await show();
+  }, done);
+
+  const name = element("input", { placeholder: "Name, such as Monday sales", maxLength: 100, required: true, ariaLabel: "Name", className: FIELD });
+  const template = element("select", { ariaLabel: "Template", className: FIELD }, ...templates.map((t) => element("option", { textContent: t.name })));
+  const kind = element(
+    "select",
+    { ariaLabel: "What to make", className: FIELD },
+    element("option", { value: "job", textContent: "One PDF" }),
+    element("option", { value: "zip", textContent: "Batch: a ZIP" }),
+    element("option", { value: "merged", textContent: "Batch: one merged PDF" }),
+  );
+  const times = timing();
+  const zone = element("input", { value: Intl.DateTimeFormat().resolvedOptions().timeZone, required: true, ariaLabel: "Time zone", className: `w-56! ${FIELD}` });
+  const values = element("textarea", { rows: 3, ariaLabel: "Parameters or data", className: `font-mono ${FIELD}`, placeholder: '{ "params": { "month": "$last_month" } }' });
+  const submit = element("button", { className: PRIMARY, textContent: "Add schedule" });
+  // The one being changed, if any, with what the form has no field for.
+  let changing = null;
+  const row = (...children) => element("div", { className: "flex flex-wrap gap-3" }, ...children);
+  const form = element(
+    "form",
+    { className: `mb-6 flex flex-col gap-3 px-4 py-5 sm:p-6 ${CARD}` },
+    element("div", { className: "grid gap-3 sm:grid-cols-3" }, name, template, kind),
+    row(...times.inputs, zone),
+    values,
+    element("div", {}, submit),
+  );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    act(async () => {
+      const extra = values.value.trim() ? JSON.parse(values.value) : {};
+      const batch = kind.value !== "job";
+      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}) };
+      const body = { name: name.value, cron: times.cron(), timezone: zone.value.trim(), [batch ? "batch" : "job"]: request };
+      await send(changing ? "PUT" : "POST", `/api/v1/schedules${changing ? `/${changing}` : ""}`, body);
+      await show();
+    }, "Saved.");
+  };
+  const edit = (id) => act(async () => {
+    const one = await get(`/api/v1/schedules/${id}`);
+    const { template: chosen, output, ...extra } = one.request;
+    changing = id;
+    name.value = one.name;
+    template.value = chosen;
+    kind.value = one.kind === "batch" ? (output ?? "zip") : "job";
+    times.set(one.cron);
+    zone.value = one.timezone;
+    values.value = Object.keys(extra).length ? JSON.stringify(extra, null, 2) : "";
+    submit.textContent = `Save ${one.name}`;
+    form.scrollIntoView({ behavior: "smooth" });
+  });
+  const latest = async (s) => {
+    if (s.last !== "failed") return s.last ? badge(s.last === "queued" ? "done" : s.last, s.last === "queued" ? "sent" : s.last) : "";
+    const { runs } = await get(`/api/v1/schedules/${s.id}`);
+    return element("p", { className: "min-w-40", textContent: runs.find((r) => r.status === "failed")?.message ?? "failed" });
+  };
+  const rows = await Promise.all(
+    listed.map(async (s) => [
+      s.name,
+      code(s.cron, s.timezone),
+      s.enabled ? (s.next_local ?? "").replace("T", " ").slice(0, 16) : badge("cancelled", "paused"),
+      await latest(s),
+      element(
+        "div",
+        { className: "flex min-w-40 flex-wrap justify-end gap-2" },
+        button("Run now", () => change(`${s.id}/run`, "POST", "Sent. It appears under Jobs.")),
+        button(s.enabled ? "Pause" : "Resume", () => change(`${s.id}/${s.enabled ? "pause" : "resume"}`, "POST")),
+        button("Change", () => edit(s.id)),
+        button("Delete", async () => {
+          if (await ask(`Delete the schedule ${s.name}?`)) change(s.id, "DELETE", "Deleted.");
+        }),
+      ),
+    ]),
+  );
+  return [
+    heading("Schedules", button("Refresh", () => act(show))),
+    templates.length ? form : null,
+    table(["Name", "When", "Next run", "Last run", ""], rows, "Nothing is scheduled."),
+    hint('In parameters, "$date", "$yesterday", "$month" and "$last_month" are filled in for the day of each run.'),
+  ];
+}
+
 async function settings() {
   const [shown, automatic] = await Promise.all([get(admin("settings")), get(admin("auto-approve"))]);
   const accepting = element("input", { type: "checkbox", checked: automatic.server, className: "size-4 accent-indigo-600" });
@@ -1005,7 +1132,7 @@ async function restart() {
   throw new Error("The server has not come back. Look at its log.");
 }
 
-const pages = { overview, templates, approvals, connections, keys, users, jobs, settings, account };
+const pages = { overview, templates, approvals, connections, keys, users, jobs, schedules, settings, account };
 let showing = 0;
 
 /** Shows the links to what may be done, and gives the pages they lead to. */

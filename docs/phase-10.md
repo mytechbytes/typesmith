@@ -1,6 +1,6 @@
 # Phase 10: scheduling and batch
 
-Status: started 26 December 2026. Part 1 is built.
+Status: started 26 December 2026. Parts 1 and 2 are built.
 
 ## Parts
 
@@ -113,4 +113,79 @@ listed by a query on SQLite, and the state changes.
 
 Memory was sampled twice a second, so the true peak may be higher. Not tried: S3,
 a query of 10,000 records, the Server Manager's saving of a ZIP, and Linux or
+Windows.
+
+## Part 2: schedules
+
+A schedule sends a job or a batch at set times in a time zone. Admins, and
+those who may both publish and read, make them, through the API or the **Schedules** page of the admin screens.
+
+| Request | What it does |
+| --- | --- |
+| `POST /api/v1/schedules` | Adds one |
+| `GET /api/v1/schedules` | All of them, with when each is next due |
+| `GET /api/v1/schedules/{id}` | One, with what it sends and its latest 20 runs |
+| `PUT /api/v1/schedules/{id}` | Replaces it |
+| `DELETE /api/v1/schedules/{id}` | Removes it |
+| `POST /api/v1/schedules/{id}/pause`, `resume`, `run` | Stops it, starts it again, or sends it once now |
+
+On the server's machine there are `schedule list`, `schedule pause` and
+`schedule delete`.
+
+```json
+{ "name": "Monday sales", "cron": "0 6 * * 1", "timezone": "Asia/Kolkata",
+  "batch": { "template": "invoice", "output": "zip",
+             "params": { "month": "$last_month" } } }
+```
+
+`job` or `batch` holds the request that `/api/v1/jobs` or `/api/v1/batches`
+takes. A batch with no `records` runs the report's `[batch]` query each time.
+
+### When it runs
+
+`cron` has five fields: minute, hour, day of the month, month and day of the
+week (0 or 7 is Sunday). Each is `*`, a number, a range, a list or a step. When
+both days are given, either will do. Names such as `MON` are not read.
+
+A time that the clocks skip runs that much later; one they pass twice runs once.
+
+A parameter that is exactly `"$date"`, `"$yesterday"`, `"$month"` or
+`"$last_month"` is filled in for the day the run was due, as the zone's clocks
+show it, so a run made up later still reports on its own day. Queries read the
+data when the run is made, not as it was when it was due.
+
+### Missed runs
+
+Times missed while the server was off are all run when it is back, the newest
+`schedule_catch_up` of them for each schedule. Older ones are noted as skipped.
+Pausing is different: resuming carries on from now, and `run` while paused still
+sends once.
+
+```toml
+schedule_catch_up = 100   # missed times made up, for each schedule
+```
+
+### Things to know
+
+- A run is `queued` once its job or batch is accepted. Whether that then
+  rendered is shown under **Jobs**. It is `failed` if it could not be accepted.
+- Jobs and batches made by a schedule belong to whoever made the schedule, so
+  other keys without the right to see all jobs do not see them.
+- **A schedule keeps running after its maker's key is revoked or account
+  disabled.** Pause or delete it.
+- Results are removed after `job_hours`. Until part 3 sends them by email, they
+  have to be fetched before then.
+- Stopping the server at the instant a run is being accepted can send it twice.
+- The newest 200 runs of each schedule are kept.
+- Backups hold the schedules. Restoring an old one makes up the times since it
+  was taken, so pause what should not run again.
+
+### Checked
+
+Automated tests of the cron times, including clock changes, of the catch-up
+limit and of the dates, and over HTTP who may schedule, run now, pause and
+delete. By hand on a scratch server: what is refused, running a
+job and a batch, a restart after 130 missed hours (100 run, 30 skipped), a dated
+parameter on a SQLite report, and adding, changing and pausing on the admin page.
+Not tried: a wait for a real due time beyond what a restart shows, and Linux or
 Windows.

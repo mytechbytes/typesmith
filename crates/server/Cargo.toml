@@ -10,6 +10,7 @@ argon2 = "0.6.0"
 axum = "0.8"
 bytes = "1.12.2"
 getrandom = "0.3"
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
 lopdf = { version = "0.48", default-features = false }
 object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
 rpassword = "8.0.0"

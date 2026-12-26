@@ -5,6 +5,7 @@ mod admin;
 mod backup;
 mod batch;
 mod config;
+mod cron;
 mod database;
 mod example;
 mod http;
@@ -17,6 +18,7 @@ mod page;
 mod pool;
 mod publish;
 mod render;
+mod schedule;
 mod source;
 mod store;
 mod users;
@@ -66,6 +68,9 @@ Usage:
   typesmith-server batch list
   typesmith-server batch retry <id>
   typesmith-server batch cancel <id>
+  typesmith-server schedule list
+  typesmith-server schedule pause <id>
+  typesmith-server schedule delete <id>
   typesmith-server backup <file.zip>
   typesmith-server restore <file.zip>
   typesmith-server render <template folder or report file> [--data <file.json> | --params <file.json>] -o <file.pdf> [--data-dir <folder>]
@@ -220,6 +225,7 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         println!("queued again {interrupted} job(s) that were stopped part way");
     }
     let queue = tokio::spawn(jobs::run(server.clone()));
+    tokio::spawn(schedule::run(server.clone()));
     let asked = server.clone();
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
@@ -455,6 +461,39 @@ fn user(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn schedule_command(words: &[String]) -> Result<(), String> {
+    let (action, rest) = words.split_first().ok_or(USAGE)?;
+    let arguments = Arguments::read(rest, &["--config", "--data-dir"], &[])?;
+    let mut store = Store::open(&arguments.config()?.data_dir)?;
+    let plain: Vec<&str> = arguments.plain.iter().map(String::as_str).collect();
+    let unknown = || "No schedule has that id.".to_owned();
+    match (action.as_str(), plain.as_slice()) {
+        ("list", []) => {
+            for s in store.schedules()? {
+                println!(
+                    "{}  {}  {}  {}  {}  next={}",
+                    s.id,
+                    s.name,
+                    s.kind,
+                    s.cron,
+                    s.timezone,
+                    s.next_local.as_deref().unwrap_or("paused")
+                );
+            }
+        }
+        ("pause", [id]) => match store.set_enabled(id, None, false)? {
+            true => println!("Paused {id}."),
+            false => return Err(unknown()),
+        },
+        ("delete", [id]) => match store.delete_schedule(id)? {
+            true => println!("Deleted {id}."),
+            false => return Err(unknown()),
+        },
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
 fn batch_command(words: &[String]) -> Result<(), String> {
     let (action, rest) = words.split_first().ok_or(USAGE)?;
     let arguments = Arguments::read(rest, &["--config", "--data-dir"], &[])?;
@@ -628,6 +667,7 @@ fn run() -> Result<(), String> {
         "user" => user(rest),
         "job" => job(rest),
         "batch" => batch_command(rest),
+        "schedule" => schedule_command(rest),
         "backup" | "restore" => copy(command, rest),
         // A restart drops everything and reads the settings again, so it needs
         // nothing outside the server to start it.

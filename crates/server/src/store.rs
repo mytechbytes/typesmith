@@ -17,7 +17,7 @@ use crate::render::ENTRY;
 use typesmith_connect::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     "
     create table versions (
         template text not null,
@@ -126,6 +126,34 @@ const MIGRATIONS: [&str; 6] = [
     create index jobs_by_batch on jobs (batch, status);
     drop index jobs_by_status;
     create index jobs_by_status on jobs (status, batch);
+",
+    "
+    create table schedules (
+        id text primary key,
+        key_id text not null,
+        name text not null,
+        cron text not null,
+        zone text not null,
+        kind text not null,
+        request text not null,
+        enabled integer not null default 1,
+        -- Seconds; none if it is paused or will never be due.
+        next_run integer,
+        created_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    -- Each time a schedule was due, and what came of it.
+    create table schedule_runs (
+        id integer primary key,
+        schedule text not null,
+        due integer not null,
+        status text not null default 'pending',
+        made text,
+        message text,
+        attempts integer not null default 0,
+        run_after integer not null default 0
+    );
+    create index runs_by_status on schedule_runs (status, run_after);
+    create index runs_by_schedule on schedule_runs (schedule, id);
 ",
 ];
 

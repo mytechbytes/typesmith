@@ -34,6 +34,8 @@ pub struct Settings {
     pub keep_hours: u64,
     pub max_queued: u64,
     pub max_batch_records: u64,
+    /// The most missed times a schedule makes up.
+    pub catch_up: u64,
 }
 
 pub struct Jobs {
@@ -329,6 +331,10 @@ impl Jobs {
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.wake.notify_one();
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
     }
 
     pub fn wake(&self) {

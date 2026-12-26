@@ -30,6 +30,7 @@ use crate::page;
 use crate::pool::Pool;
 use crate::publish::{strip, unpack};
 use crate::render::{Failure, Job, Kind, Rendered};
+use crate::schedule;
 use crate::source::{self, Params};
 use crate::store::{State as Version, Store, is_label, is_name};
 use crate::users::TOKEN;
@@ -88,6 +89,7 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -
         .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
         .route("/api/v1/jobs/{id}/retry", post(retry_job))
         .merge(batch::routes(large))
+        .merge(schedule::routes())
         .route(version, post(publish).layer(large))
         .route(
             "/api/v1/admin/templates/{name}/preview",
@@ -557,12 +559,11 @@ pub(crate) fn internal(error: String) -> Failure {
     Failure::new(Kind::Internal, error)
 }
 
-/// Accepts a job. What can be seen to be wrong is refused now rather than later.
-fn accept_job(
+/// A job's request, with what can be seen to be wrong refused.
+pub(crate) fn checked_job(
     server: &Server,
-    key: &str,
     body: Result<Bytes, BytesRejection>,
-) -> Result<serde_json::Value, Failure> {
+) -> Result<Wanted, Failure> {
     let found = job(server, body)?;
     if found.data.is_some() && found.params.is_some() {
         let message = "Send data or params, not both.";
@@ -593,12 +594,21 @@ fn accept_job(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| internal(e.to_string()))?;
-    let wanted = Wanted {
+    Ok(Wanted {
         template: found.template,
         version: found.version,
         data: found.data,
         params,
-    };
+    })
+}
+
+/// Accepts a job. What can be seen to be wrong is refused now rather than later.
+pub(crate) fn accept_job(
+    server: &Server,
+    key: &str,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<serde_json::Value, Failure> {
+    let wanted = checked_job(server, body)?;
     let mut store = store(server)?;
     if store.waiting_jobs().map_err(internal)? >= server.jobs.settings.max_queued {
         let message = "The queue is full. Try again later.";

@@ -599,7 +599,7 @@ fn given(
     Ok(records)
 }
 
-async fn accept(
+pub(crate) async fn accept(
     server: &Server,
     key: &str,
     body: Result<Bytes, BytesRejection>,
@@ -635,6 +635,18 @@ async fn accept(
     println!("batch id={id} template={template} version={version} key={key} records={total}");
     Ok(json!({ "id": id, "status": "running", "total": total,
         "template": template, "version": version }))
+}
+
+/// What can be seen to be wrong with a batch that is to be sent later.
+pub(crate) fn check(server: &Server, body: &[u8]) -> Result<(), Failure> {
+    let request: Request = parsed(body)?;
+    let (_, folder) = found(server, &request.template, request.version.as_deref())?;
+    let report = Report::load(&folder).map_err(|e| Failure::new(Kind::TemplateError, e))?;
+    if request.records.is_none() && !report.is_some_and(|r| r.has_batch()) {
+        let message = "Send records: this template has no [batch] query to list them.";
+        return Err(Failure::new(Kind::BadRequest, message));
+    }
+    Ok(())
 }
 
 async fn submit(
