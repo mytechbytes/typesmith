@@ -411,9 +411,37 @@ database in it. Jobs that were waiting when the backup was taken run again.
 
 ### Running as a service
 
-`deploy/typesmith-server.service` is a `systemd` unit, with the commands to
-install it at its head, and `deploy/config.toml` the settings to start from. Run
-the other commands as the service's user:
+The server installs itself to run in the background:
+
+```sh
+sudo typesmith-server service install --admin asha    # the whole computer
+typesmith-server service install --user --admin asha  # while you are signed in
+typesmith-server service status|start|stop|restart|uninstall [--user]
+```
+
+On Windows run these from a terminal opened as administrator, or add `--user`.
+Install asks for the admin's password; `--listen` sets the address (default
+`127.0.0.1:8080`). The service runs its own copy of the program, so the one it
+was installed from can be moved or removed. Run install again from a newer
+program to update it. Uninstall keeps the settings and data. Settings that are
+already there are never written over.
+
+| | Whole computer | Signed-in user |
+| --- | --- | --- |
+| Linux | `systemd`, as the account `typesmith`; `/etc/typesmith`, `/var/lib/typesmith` | a user unit; `~/.local/share/typesmith-server` |
+| macOS | `launchd` daemon, as `_typesmith`; `/Library/Application Support/TypeSmith Server` | a launch agent; the same folder under `~/Library` |
+| Windows | a service, as `LocalService`; `%ProgramData%\TypeSmith Server` | a task at sign-in; `%LOCALAPPDATA%\TypeSmith Server` |
+
+On Linux, `journalctl -u typesmith-server` shows what it prints (add `--user`
+for a user's). On macOS it is in `Library/Logs/TypeSmith Server`, on Windows in
+`log` in the service's folder; those two files are not trimmed. A Linux user's
+service stops at sign-out unless `loginctl enable-linger` is on. On Windows,
+stopping does not wait for renders in hand; jobs are queued again at the next
+start.
+
+`deploy/typesmith-server.service` is the unit for the whole computer, with the
+steps to install it by hand at its head. Run the other commands as the service's
+account:
 
 ```sh
 sudo -u typesmith typesmith-server key create --publish --config /etc/typesmith/config.toml
@@ -560,14 +588,23 @@ another server, sign out. It warns when an address away from this computer is
 not `https`. A PDF is saved where you choose.
 
 The app sends requests itself, only to paths under `/api/v1/`, and follows no
-redirects. It does not start or stop a server.
+redirects.
+
+The server comes inside the app. Above the sign-in form, **This computer**
+installs it as a service, for the computer or the signed-in user, then starts,
+stops, restarts, updates or removes it, using the commands under *Running as a
+service*. For the whole computer the system asks for an administrator's
+password. Closing the app leaves the server running.
 
 ```sh
 cargo run -p typesmith-manager                          # to try it
-cd manager/src-tauri && ../../app/node_modules/.bin/tauri build   # installers
+TYPESMITH_SERVER=$PWD/target/debug/typesmith-server cargo run -p typesmith-manager   # with service controls
+# installers: put a release build of the server at
+# manager/src-tauri/binaries/typesmith-server-<target triple>, then
+cd manager/src-tauri && ../../app/node_modules/.bin/tauri build --config tauri.bundle.conf.json
 ```
 
-The release workflow does not build or publish it yet.
+The release workflow builds it with the server inside.
 
 ### Checked
 
@@ -576,6 +613,18 @@ the built app on macOS, clicked through: opening a template, rolling back,
 retrying and cancelling a job, saving a PDF through the save dialog, and signing
 out. The test key was filled into the sign-in form by a temporary hook, not
 typed. The app has not been run on Linux or Windows.
+
+## Background service: checked
+
+On macOS, for the signed-in user: install, status, stop, start, restart, a
+killed server being started again, installing over it, and uninstall.
+
+On Debian 12 with `systemd` 252, in a container, for the whole computer and for
+a signed-in user: the same steps, and the server running again after a reboot.
+The user's test had lingering on. Without `systemd`, install changes nothing.
+
+**Not tried:** the whole-computer service on macOS, and anything on Windows,
+including that it compiles.
 
 ## Checked on Linux, 26 December 2026
 

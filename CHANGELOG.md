@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The server installs itself to run in the background, for the whole computer or
+  the signed-in user: `typesmith-server service install`.
+- Server Manager carries the server, and installs, starts, stops and removes it.
+
 ## 1.0.0 (2026-12-26)
 
 Adds TypeSmith Server and TypeSmith Server Manager, and data connections.

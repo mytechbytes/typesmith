@@ -6,3 +6,4 @@ dist/
 app/src-tauri/gen/
 manager/src-tauri/gen/
 *.log
+manager/src-tauri/binaries/

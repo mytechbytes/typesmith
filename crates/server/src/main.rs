@@ -21,6 +21,7 @@ mod protect;
 mod publish;
 mod render;
 mod schedule;
+mod service;
 mod setup;
 mod sign;
 mod source;
@@ -79,9 +80,15 @@ Usage:
   typesmith-server schedule delete <id>
   typesmith-server delivery list
   typesmith-server delivery retry <id>
+  typesmith-server service install [--user] [--listen <address>] [--admin <name>]
+  typesmith-server service start|stop|restart|uninstall [--user]
+  typesmith-server service status [--user] [--json]
   typesmith-server backup <file.zip> [--with-key]
   typesmith-server restore <file.zip>
   typesmith-server render <template folder or report file> [--data <file.json> | --params <file.json>] -o <file.pdf> [--data-dir <folder>]
+
+service runs the server in the background: for the whole computer, which needs
+an administrator, or with --user for the signed-in user.
 
 Settings come from config.toml here, or the file --config names. An option
 takes the place of the same setting in the file.
@@ -627,6 +634,65 @@ fn job(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn service_command(words: &[String]) -> Result<(), String> {
+    let (action, rest) = words.split_first().ok_or(USAGE)?;
+    // What Windows starts, and nobody types.
+    #[cfg(windows)]
+    if action == "run" {
+        let arguments = Arguments::read(rest, &["--config", "--log"], &[])?;
+        let path = |name| arguments.text(name).map(PathBuf::from).ok_or(USAGE);
+        return service::run_as_service(path("--config")?, path("--log")?);
+    }
+    let arguments = Arguments::read(
+        rest,
+        &["--listen", "--admin", "--password-file", "--report"],
+        &["--user", "--json"],
+    )?;
+    if !arguments.plain.is_empty() {
+        return Err(USAGE.into());
+    }
+    let flag = |name| arguments.flags.iter().any(|f| f == name);
+    let installing = ["--listen", "--admin", "--password-file"]
+        .iter()
+        .any(|name| arguments.text(name).is_some());
+    if installing && action != "install" {
+        return Err("--listen and --admin belong to service install.".into());
+    }
+    if flag("--json") && action != "status" {
+        return Err("--json belongs to service status.".into());
+    }
+    let scope = match flag("--user") {
+        true => service::Scope::User,
+        false => service::Scope::System,
+    };
+    let done = match action.as_str() {
+        "install" => service::install(
+            scope,
+            &service::Install {
+                listen: arguments
+                    .text("--listen")
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(|_| "--listen needs an address such as 127.0.0.1:8080.")?,
+                admin: arguments.text("--admin").map(str::to_owned),
+                password_file: arguments.text("--password-file").map(PathBuf::from),
+            },
+        ),
+        "start" => service::start(scope),
+        "stop" => service::stop(scope),
+        "restart" => service::restart(scope),
+        "uninstall" => service::uninstall(scope),
+        "status" => service::status(scope, flag("--json")),
+        _ => Err(USAGE.into()),
+    };
+    // An app that ran this with more rights than its own cannot read what it
+    // prints, so the reason it failed is left in a file.
+    if let (Err(why), Some(file)) = (&done, arguments.text("--report")) {
+        let _ = std::fs::write(file, why);
+    }
+    done
+}
+
 fn copy(action: &str, words: &[String]) -> Result<(), String> {
     let flags: &[&str] = match action {
         "backup" => &["--with-key"],
@@ -741,6 +807,7 @@ fn run() -> Result<(), String> {
         "batch" => batch_command(rest),
         "schedule" => schedule_command(rest),
         "delivery" => delivery_command(rest),
+        "service" => service_command(rest),
         "backup" | "restore" => copy(command, rest),
         // A restart drops everything and reads the settings again, so it needs
         // nothing outside the server to start it.

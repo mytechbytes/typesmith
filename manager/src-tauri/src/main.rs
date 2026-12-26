@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod service;
+
 use std::io::Read;
 use std::time::Duration;
 
@@ -137,7 +139,13 @@ fn upload(request: tauri::ipc::Request) -> Result<Answer, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![request, save_pdf, upload])
+        .invoke_handler(tauri::generate_handler![
+            request,
+            save_pdf,
+            upload,
+            service::this_computer,
+            service::change_service
+        ])
         .run(tauri::generate_context!())
         .expect("TypeSmith Server Manager could not start");
 }

@@ -71,6 +71,8 @@
         <div id="sign-in-page">
           <div class="mx-auto mt-6 w-full max-w-md sm:mt-12">
             <h1 class="mb-6 text-center text-2xl/9 font-bold tracking-tight">TypeSmith Server</h1>
+            <!-- Only in the manager app, for a server on its own computer. -->
+            <div id="this-computer" class="mb-6" hidden></div>
             <form id="sign-in" class="space-y-5 px-6 py-8 sm:px-10 rounded-lg bg-white shadow-sm dark:bg-gray-800/50 dark:shadow-none dark:outline dark:-outline-offset-1 dark:outline-white/10">
               <!-- Only in the manager app: a server's own page knows where it is. -->
               <div class="app-only" hidden>

@@ -57,7 +57,13 @@ jobs:
         run: |
           # Bundling an AppImage empties its folder, so Studio's is moved aside first.
           if [ -d ../target/release/bundle/appimage ]; then mv ../target/release/bundle/appimage ../target/studio-appimage; fi
-          ../app/node_modules/.bin/tauri build --bundles ${{ matrix.bundles }}
+          # The server ships inside the manager, which installs it as a service.
+          cargo build --locked --release -p typesmith-server
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          ext=$([ "$RUNNER_OS" = Windows ] && echo .exe || true)
+          mkdir -p src-tauri/binaries
+          cp "../target/release/typesmith-server$ext" "src-tauri/binaries/typesmith-server-$host$ext"
+          ../app/node_modules/.bin/tauri build --config src-tauri/tauri.bundle.conf.json --bundles ${{ matrix.bundles }}
       - name: Attach the installers
         shell: bash
         run: |

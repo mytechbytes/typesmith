@@ -31,3 +31,6 @@ typesmith-connect = { path = "../connect" }
 typesmith-engine = { path = "../engine" }
 x509-cert = "0.2"
 zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[target."cfg(windows)".dependencies]
+windows-service = "0.8.1"

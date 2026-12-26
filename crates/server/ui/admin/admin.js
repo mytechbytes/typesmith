@@ -89,6 +89,7 @@ function signOut() {
   me = { id: "", user: null, permissions: [] };
   side.hidden = true;
   signInPage.hidden = false;
+  if (app) thisComputer().catch(() => {});
 }
 
 async function request(method, path, body) {
@@ -2003,12 +2004,130 @@ for (const id of ["sign-out", "sign-out-wide"]) {
 }
 window.onhashchange = () => act(show);
 
+/** What the app says of a server on this computer, above signing in. */
+async function thisComputer() {
+  const holder = document.getElementById("this-computer");
+  const here = await app.invoke("this_computer");
+  holder.hidden = !here;
+  if (!here) return;
+  const installed = [here.system, here.user].filter((s) => s.installed);
+  holder.replaceChildren(
+    element(
+      "div",
+      { className: `space-y-4 px-6 py-5 sm:px-10 ${CARD}` },
+      element("h2", { className: "text-base font-semibold", textContent: "This computer" }),
+      ...(installed.length ? installed.map((service) => installedHere(service, here.version)) : installHere()),
+    ),
+  );
+}
+
+/** Installs, starts or stops the server here, then shows how it stands. */
+async function changeService(more, done) {
+  const buttons = document.querySelectorAll("#this-computer button");
+  for (const one of buttons) one.disabled = true;
+  await act(async () => {
+    say("Working…");
+    try {
+      await app.invoke("change_service", more);
+      await done?.();
+    } finally {
+      await thisComputer();
+    }
+  });
+}
+
+function installedHere(service, version) {
+  const { scope, running, address } = service;
+  const whose = scope === "system" ? "for the whole computer" : "while you are signed in";
+  const to = (action, label) => button(label, () => changeService({ action, scope }));
+  return element(
+    "div",
+    { className: "space-y-3" },
+    element(
+      "p",
+      { className: "flex flex-wrap items-center gap-2 text-sm/6" },
+      badge(running ? "done" : "stopped", running ? "Running" : "Stopped"),
+      element("span", { textContent: `Version ${service.version ?? "unknown"}, ${whose}` }),
+    ),
+    address ? element("p", { className: "text-sm/6 wrap-anywhere text-gray-500 dark:text-gray-400", textContent: address }) : null,
+    element(
+      "div",
+      { className: "flex flex-wrap gap-2" },
+      running && address
+        ? button("Use this server", () => {
+            document.getElementById("server").value = address;
+            warn();
+            document.getElementById("user").focus();
+          }, PRIMARY)
+        : to("start", "Start"),
+      running ? to("restart", "Restart") : null,
+      running ? to("stop", "Stop") : null,
+      service.version && service.version !== version
+        ? button(`Install version ${version}`, () => changeService({ action: "install", scope }))
+        : null,
+      button("Uninstall", async () => {
+        if (await ask("Uninstall the server from this computer? Its templates, users and settings are kept."))
+          await changeService({ action: "uninstall", scope });
+      }),
+    ),
+  );
+}
+
+function installHere() {
+  const choice = (value, text, checked = false) =>
+    element(
+      "label",
+      { className: "flex items-center gap-3 text-sm/6" },
+      element("input", { type: "radio", name: "runs", value, checked, className: "size-4 accent-indigo-600" }),
+      element("span", { textContent: text }),
+    );
+  const runs = element(
+    "fieldset",
+    { className: "space-y-2" },
+    element("legend", { className: "mb-2 text-sm/6 font-medium", textContent: "Runs" }),
+    choice("system", "For the whole computer, from start-up", true),
+    choice("user", "Only while I am signed in"),
+  );
+  const port = field("number", "Port", { value: "8080", min: 1, max: 65535, className: FIELD });
+  const name = field("text", "Admin username", { autocomplete: "off", autocapitalize: "none", spellcheck: false, className: FIELD });
+  const password = field("password", "Admin password", { autocomplete: "new-password", minLength: 8, className: FIELD });
+  const form = element(
+    "form",
+    { className: "space-y-3" },
+    runs,
+    port,
+    name,
+    password,
+    element("button", { className: `w-full ${PRIMARY}`, textContent: "Install" }),
+  );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const scope = runs.querySelector("input:checked").value;
+    const listen = `127.0.0.1:${port.value}`;
+    const [admin, secret] = [name.value.trim(), password.value];
+    password.value = "";
+    changeService({ action: "install", scope, listen, admin, password: secret }, async () => {
+      // Signed in to what was just installed. An install over kept data may
+      // have left the address or the user's password as they were.
+      const { system, user } = await app.invoke("this_computer");
+      server = (scope === "system" ? system : user).address;
+      key = "";
+      key = (await send("POST", "/api/v1/session", { user: admin, password: secret })).token;
+      withKey = false;
+      await enter();
+    });
+  };
+  const open = button("Install a server here", () => open.replaceWith(form), `w-full ${SECONDARY}`);
+  return [element("p", { className: "text-sm/6 text-gray-500 dark:text-gray-400", textContent: "No server is installed here." }), open];
+}
+
 if (app) {
   for (const part of document.querySelectorAll(".app-only")) part.hidden = false;
   const address = document.getElementById("server");
   address.required = true;
   address.oninput = warn;
   offerServers();
+  act(thisComputer);
 }
 if (key) act(enter);
 else signOut();
