@@ -524,8 +524,10 @@ impl Store {
         let mut query = self
             .db
             .prepare(
-                "select d.status, count(*) from deliveries d join jobs j on j.id = d.source
-                 where j.batch = ?1 group by d.status",
+                "select case when d.status = 'waiting' and j.status in ('failed', 'cancelled')
+                     then 'held' else d.status end as state, count(*)
+                 from deliveries d join jobs j on j.id = d.source
+                 where j.batch = ?1 group by state",
             )
             .map_err(database)?;
         let rows = query

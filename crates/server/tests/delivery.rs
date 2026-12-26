@@ -434,4 +434,23 @@ fn what_is_made_is_mailed_and_webhooks_are_told() {
             .any(|d| d["kind"] == "email" && d["status"] == "held")
     );
     assert!(mails.try_recv().is_err());
+
+    // The same for a record of a batch, which is not said to be waiting.
+    let (status, batch) = ask(
+        "POST",
+        "/api/v1/batches",
+        json!({ "template": "note",
+            "records": [{ "data": { "unread": 1 }, "email": ["b@example.com"] }] }),
+    );
+    assert_eq!(status, 202, "{batch}");
+    let path = format!("/api/v1/batches/{}", batch["id"].as_str().unwrap());
+    let mut found = Value::Null;
+    for _ in 0..200 {
+        found = ask("GET", &path, Value::Null).1;
+        if found["status"] != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(found["record_mail"], json!({ "held": 1 }), "{found}");
 }

@@ -901,6 +901,15 @@ function tick(textContent) {
   return [box, element("label", { className: "flex items-center gap-2 text-sm" }, box, textContent)];
 }
 
+/** Says what this form would also offer, were it set up. */
+function missing({ email, webhooks, signing }) {
+  const named = [!email && "email", !webhooks && "webhooks", !signing && "signing"].filter(Boolean);
+  if (!named.length) return null;
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
+  const many = named.length > 1 || named[0] === "webhooks";
+  return hint(`${list[0].toUpperCase()}${list.slice(1)} ${many ? "appear" : "appears"} here once ${many ? "they are" : "it is"} set up in config.toml.`);
+}
+
 /**
  * Who is sent what is made, and how it is protected and signed. Only what the
  * server is set up for is offered, and what is already asked for, so that
@@ -919,7 +928,7 @@ function choices() {
       element("div", { className: "grid gap-3 sm:grid-cols-2" }, emails, hooks),
       eachLabel,
       element("div", { className: "flex flex-wrap gap-3" }, password, noPrintLabel, noCopyLabel, signLabel),
-      Object.values(me.features).every(Boolean) ? null : hint("Email, webhooks and signing appear here once they are set up in config.toml."),
+      missing(me.features),
     ].filter(Boolean),
     /** `listed` is whether there are records with addresses of their own. */
     offer(listed) {
