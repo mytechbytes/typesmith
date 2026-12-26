@@ -257,6 +257,12 @@ fn what_is_asked_to_be_signed_is() {
     let session: Value = serde_json::from_slice(&session).unwrap();
     assert_eq!(session["features"]["signing"], true);
 
+    // What the Run page asks for.
+    let inputs = ask("GET", "/api/v1/templates/note/inputs", &Value::Null).1;
+    let inputs: Value = serde_json::from_slice(&inputs).unwrap();
+    assert_eq!(inputs["query"], false);
+    assert_eq!(inputs["example"], Value::Null);
+
     let (status, pdf) = ask("POST", "/api/v1/render", &signed);
     assert_eq!(status, 200);
     check(&pdf, &public);

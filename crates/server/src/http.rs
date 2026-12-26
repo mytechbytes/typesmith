@@ -23,7 +23,7 @@ use crate::admin;
 use crate::batch;
 use crate::database::Database;
 use crate::delivery::{self, Deliver, Delivery, Target};
-use crate::example::example;
+use crate::example::{asked, example};
 use crate::jobs::{Jobs, STATUSES, State as JobState, Wanted};
 use crate::keys::Permissions;
 use crate::metrics::Metrics;
@@ -122,6 +122,7 @@ pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -
             "/api/v1/admin/templates/{name}/preview",
             post(preview).layer(small),
         )
+        .route("/api/v1/templates/{name}/inputs", get(inputs))
         .route(&format!("{version}/example"), get(show_example))
         .route(&format!("{version}/data"), post(report_data).layer(small))
         .merge(admin::routes())
@@ -513,6 +514,19 @@ async fn publish(
             println!("publish template={name} version={version} state={state} key={key}");
         }
         done
+    });
+    answered(result)
+}
+
+async fn inputs(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    // Whoever may render it may ask what it takes.
+    let result = reader(&server, &headers).and_then(|_| {
+        let (_, folder) = found(&server, &name, None)?;
+        asked(&folder).map_err(|e| Failure::new(Kind::TemplateError, e))
     });
     answered(result)
 }

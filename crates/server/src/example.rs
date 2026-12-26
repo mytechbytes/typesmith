@@ -115,6 +115,22 @@ fn data(folder: &Path) -> Value {
     Value::Object(data)
 }
 
+/// What has to be asked of whoever runs the template in `folder`.
+pub fn asked(folder: &Path) -> Result<Value, String> {
+    Ok(match Report::load(folder)? {
+        Some(report) => json!({
+            "query": true,
+            "params": report.parameters(),
+            "list": report.listing().map(|email| json!({ "email": email })),
+        }),
+        None => {
+            let text = std::fs::read_to_string(folder.join(ENTRY)).unwrap_or_default();
+            let example = data_setup(&text).map(|_| data(folder));
+            json!({ "query": false, "params": [], "list": null, "example": example })
+        }
+    })
+}
+
 /// The body to send to render `template`, and its parameters if it has queries.
 pub fn example(folder: &Path, template: &str) -> Result<(Value, Vec<Parameter>), String> {
     match Report::load(folder)? {

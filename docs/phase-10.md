@@ -406,3 +406,18 @@ batch, with and without a password, each checked byte for byte. By hand,
 Poppler's `pdfsig` and OpenSSL accepted signatures from RSA, P-256 and P-384
 keys, and OpenSSL refused one with a changed byte. **Not tried: Adobe Reader, or
 a certificate from a certificate authority.**
+
+## Running a report from the admin page
+
+**Run** takes a report's parameters as fields, or a template's data as JSON, and
+makes one PDF or a batch, with the email, password and signing choices a schedule
+has. It is shown to whoever may write; listing templates also needs read or
+approve.
+
+A batch can be listed by the report's `[batch]` query or by a CSV file, one row
+a PDF. The columns `name`, `email` and `password` are each PDF's own. Every other
+column is a parameter of the report, or else a field of the data. A data field is
+read as a number or yes/no only where the template says it is one, in its schema
+or parameters; otherwise it is text. Nested data fields cannot be given in CSV.
+A `password` column must be filled in on every row.
+

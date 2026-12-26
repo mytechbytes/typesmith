@@ -123,6 +123,9 @@ pub struct Parameter {
     pub required: bool,
     /// Its default, or a made-up value of its type, as JSON.
     pub sample: String,
+    /// What is used when none is given, as JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 #[derive(Debug)]
@@ -620,9 +623,15 @@ impl Report {
                     kind,
                     required: p.required,
                     sample: value.to_owned(),
+                    default: p.default.as_ref().map(|d| d.json.clone()),
                 }
             })
             .collect()
+    }
+
+    /// Whether `[batch]` lists records, and whether it gives their addresses.
+    pub fn listing(&self) -> Option<bool> {
+        self.batch.as_ref().map(|batch| !batch.email.is_empty())
     }
 
     /// The value of each parameter that has one. An error lists every problem.

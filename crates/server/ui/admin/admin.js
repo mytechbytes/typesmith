@@ -842,6 +842,307 @@ function ending({ status, outcome, undelivered }) {
   );
 }
 
+const several = (text) => text.split(/[\s,;]+/).filter(Boolean);
+
+function tick(textContent) {
+  const box = element("input", { type: "checkbox", className: "size-4 accent-indigo-600" });
+  return [box, element("label", { className: "flex items-center gap-2 text-sm" }, box, textContent)];
+}
+
+/**
+ * Who is sent what is made, and how it is protected and signed. Only what the
+ * server is set up for is offered, and what is already asked for, so that
+ * saving does not quietly drop it.
+ */
+function choices() {
+  const emails = element("input", { placeholder: "Email to, parted by commas", ariaLabel: "Email to", className: FIELD });
+  const hooks = element("input", { placeholder: "Webhook URL", ariaLabel: "Webhook URL", className: FIELD });
+  const [each, eachLabel] = tick("Email each record its own PDF, to the address [batch] gives");
+  const password = element("input", { type: "password", autocomplete: "new-password", placeholder: "Password to open the PDF", ariaLabel: "PDF password", className: `w-64! ${FIELD}` });
+  const [noPrint, noPrintLabel] = tick("No printing");
+  const [noCopy, noCopyLabel] = tick("No copying");
+  const [sign, signLabel] = tick("Sign it");
+  return {
+    nodes: [
+      element("div", { className: "grid gap-3 sm:grid-cols-2" }, emails, hooks),
+      eachLabel,
+      element("div", { className: "flex flex-wrap gap-3" }, password, noPrintLabel, noCopyLabel, signLabel),
+      Object.values(me.features).every(Boolean) ? null : hint("Email, webhooks and signing appear here once they are set up in config.toml."),
+    ].filter(Boolean),
+    /** `listed` is whether there are records with addresses of their own. */
+    offer(listed) {
+      const { email, webhooks, signing } = me.features;
+      emails.hidden = !email && !emails.value;
+      hooks.hidden = !webhooks && !hooks.value;
+      signLabel.hidden = !signing && !sign.checked;
+      eachLabel.hidden = !listed || (!email && !each.checked);
+    },
+    /** `extra` with what was chosen, keeping what there is no field for. */
+    request(extra, batch) {
+      const { deliver: kept, protect: held, sign: _, ...rest } = extra;
+      const deliver = { ...kept, email: several(emails.value), webhooks: several(hooks.value), each: batch && each.checked };
+      const protect = { ...held, password: password.value || undefined, print: !noPrint.checked, copy: !noCopy.checked };
+      return {
+        ...rest,
+        ...(deliver.email.length || deliver.webhooks.length || deliver.each ? { deliver } : {}),
+        ...(password.value || protect.owner_password || noPrint.checked || noCopy.checked ? { protect } : {}),
+        ...(sign.checked ? { sign: true } : {}),
+      };
+    },
+    /** Fills the fields from a request, and gives back what has none. */
+    load({ deliver = {}, protect = {}, sign: signed = false, ...extra }) {
+      sign.checked = signed;
+      // Shown as dots; sent back as it is, the server keeps the one it has.
+      password.value = protect.password ?? "";
+      noPrint.checked = protect.print === false;
+      noCopy.checked = protect.copy === false;
+      emails.value = (deliver.email ?? []).join(", ");
+      hooks.value = (deliver.webhooks ?? []).join(", ");
+      each.checked = Boolean(deliver.each);
+      if (protect.owner_password) extra.protect = { owner_password: protect.owner_password };
+      if (deliver.subject) extra.deliver = { subject: deliver.subject };
+      return extra;
+    },
+  };
+}
+
+/** The rows of a CSV file, whose parts are divided by commas, semicolons or tabs. */
+function csv(text) {
+  const source = text.replace(/^\uFEFF/, "");
+  const header = source.split(/\r?\n/, 1)[0];
+  const divider = header.includes(",") ? "," : header.includes(";") ? ";" : header.includes("\t") ? "\t" : ",";
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  const end = () => {
+    row.push(cell);
+    cell = "";
+  };
+  for (let i = 0; i < source.length; i++) {
+    const at = source[i];
+    if (quoted) {
+      if (at !== '"') cell += at;
+      else if (source[i + 1] === '"') cell += source[++i];
+      else quoted = false;
+    } else if (at === '"' && !cell) quoted = true;
+    else if (at === divider) end();
+    else if (at === "\n" || at === "\r") {
+      if (at === "\r" && source[i + 1] === "\n") i++;
+      end();
+      rows.push(row);
+      row = [];
+    } else cell += at;
+  }
+  if (quoted) throw new Error("The CSV file has a quote that is never closed.");
+  if (cell || row.length) {
+    end();
+    rows.push(row);
+  }
+  return rows.filter((cells) => cells.some((one) => one.trim()));
+}
+
+/** `text` as a value of `type`, or a complaint naming `what`. */
+function typed(type, text, what) {
+  if (type === "number") {
+    const number = Number(text.trim());
+    if (!text.trim() || !Number.isFinite(number)) throw new Error(`${what} is not a number: ${text}`);
+    return number;
+  }
+  if (type === "boolean") {
+    const word = text.trim().toLowerCase();
+    if (["true", "yes", "1"].includes(word)) return true;
+    if (["false", "no", "0"].includes(word)) return false;
+    throw new Error(`${what} is not yes or no: ${text}`);
+  }
+  return text;
+}
+
+/**
+ * The records a CSV file gives. `name`, `email` and `password` are each
+ * record's own; every other column is a parameter of the report, or else a
+ * field of its data.
+ */
+function records(rows, asked, common) {
+  const [header, ...body] = rows;
+  if (!body?.length) throw new Error("The CSV file needs a row of column names and at least one more.");
+  const columns = header.map((column) => column.trim());
+  const twice = columns.find((column, i) => !column || columns.indexOf(column) !== i);
+  if (twice !== undefined) throw new Error(twice ? `The column ${twice} is there twice.` : "A column has no name.");
+  const own = ["name", "email", "password"];
+  const types = Object.fromEntries(asked.params.map((p) => [p.name, p.type]));
+  const unknown = asked.query ? columns.filter((column) => !own.includes(column) && !(column in types)) : [];
+  if (unknown.length) throw new Error(`The report has no parameter of this name: ${unknown.join(", ")}.`);
+  return body.map((cells, i) => {
+    const line = `Row ${i + 2}`;
+    if (cells.length > columns.length) throw new Error(`${line} has more parts than there are columns.`);
+    const record = {};
+    const values = {};
+    columns.forEach((column, j) => {
+      const text = cells[j] ?? "";
+      if (column === "password" && !text) throw new Error(`${line} has no password; it would not be protected.`);
+      if (!text) return;
+      if (column === "name" || column === "password") record[column] = text;
+      else if (column === "email") record.email = several(text);
+      else {
+        const sample = asked.example?.[column];
+        const type = types[column] ?? (typeof sample === "number" ? "number" : typeof sample === "boolean" ? "boolean" : "text");
+        values[column] = typed(type, text, `${line}, ${column}`);
+      }
+    });
+    if (asked.query) record.params = values;
+    else if (Object.keys(values).length || common) record.data = { ...common, ...values };
+    return record;
+  });
+}
+
+/** The field for one parameter, and how it is read. */
+function parameter({ name, type, required, default: fallback }) {
+  const usual = fallback === undefined ? "" : String(JSON.parse(fallback));
+  let input;
+  if (type === "boolean") {
+    const unset = usual ? `As usual (${usual === "true" ? "yes" : "no"})` : "Not given";
+    input = element("select", { ariaLabel: name, className: FIELD }, ...[["", unset], ["true", "Yes"], ["false", "No"]].map(([value, textContent]) => element("option", { value, textContent })));
+  } else {
+    input = element("input", { type: type === "number" || type === "date" ? type : "text", ariaLabel: name, className: FIELD, placeholder: usual });
+    if (type === "number") input.step = "any";
+  }
+  const note = [required && !usual ? "required" : "", usual && type === "date" ? `usually ${usual}` : ""].filter(Boolean).join(", ");
+  return {
+    name,
+    input,
+    needed: required && !usual,
+    node: element("label", { className: "block text-sm font-medium" }, name, note ? element("span", { className: "font-normal text-gray-500", textContent: ` (${note})` }) : null, input),
+    value: () => (input.value === "" ? undefined : typed(type, input.value, name)),
+  };
+}
+
+/** A report run once: one PDF, or many. */
+async function run() {
+  const { templates } = await get(admin("templates"));
+  const ready = templates.filter((t) => t.active);
+  if (!ready.length) return [heading("Run a report"), table([], [], "No template has a version in use.")];
+  const select = (label, options) => element("select", { ariaLabel: label, className: FIELD }, ...options.map(([value, textContent]) => element("option", { value, textContent })));
+  const template = select("Template", ready.map((t) => [t.name, t.name]));
+  const mode = select("What to make", []);
+  const output = select("Given as", [["zip", "A ZIP of PDFs"], ["merged", "One merged PDF"]]);
+  const choose = choices();
+  const fields = element("div", { className: "grid gap-3 sm:grid-cols-3" });
+  const data = element("textarea", { rows: 6, ariaLabel: "Data", className: `font-mono ${FIELD}`, placeholder: "The report's data, as JSON" });
+  const file = element("input", { type: "file", accept: ".csv,text/csv", ariaLabel: "CSV file", className: "text-sm" });
+  const columns = element("p", { className: HINT });
+  const table_of = element("div", { className: "flex flex-col gap-1" }, file, columns);
+  const example = textButton("Fill in an example", () => (data.value = JSON.stringify(asked.example, null, 2)), `self-start ${LINK}`);
+  const submit = element("button", { className: PRIMARY, textContent: "Run" });
+  const result = element("div");
+  let asked = null;
+  let params = [];
+
+  const offer = () => {
+    const one = mode.value === "one";
+    output.hidden = one;
+    table_of.hidden = mode.value !== "csv";
+    data.hidden = !asked || asked.query || !asked.example;
+    example.hidden = data.hidden || !Object.keys(asked.example).length;
+    // In a batch, each record may give what is left empty here.
+    for (const p of params) p.input.required = p.needed && mode.value === "one";
+    choose.offer(mode.value === "list" && Boolean(asked?.list?.email));
+    const own = asked?.query ? params.map((p) => p.name) : Object.keys(asked?.example ?? {});
+    columns.textContent = `One PDF for each row. name, email and password are each PDF's own${own.length ? `; the other columns: ${own.join(", ")}` : ""}.`;
+  };
+  const load = async () => {
+    const chosen = template.value;
+    const found = await get(`/api/v1/templates/${encodeURIComponent(chosen)}/inputs`);
+    // Another may have been chosen meanwhile.
+    if (template.value !== chosen) return;
+    asked = found;
+    params = asked.params.map(parameter);
+    fields.replaceChildren(...params.map((p) => p.node));
+    data.value = "";
+    file.value = "";
+    result.replaceChildren();
+    const was = mode.value;
+    mode.replaceChildren(
+      ...[["one", "One PDF"], ["csv", "Many, from a CSV file"], ...(asked.list ? [["list", "Many, as the report lists them"]] : [])].map(([value, textContent]) => element("option", { value, textContent })),
+    );
+    if ([...mode.options].some((o) => o.value === was)) mode.value = was;
+    offer();
+  };
+  template.onchange = () => {
+    asked = null;
+    act(load);
+  };
+  mode.onchange = offer;
+
+  const follow = async (batch, id) => {
+    const draw = async () => {
+      const made = await get(`/api/v1/${batch ? "batches" : "jobs"}/${id}`);
+      const busy = made.status === "queued" || made.status === "running";
+      const why = batch
+        ? [made.failure, made.errors?.[0] && `First: record ${made.errors[0].record}. ${made.errors[0].failure.message ?? ""}`].filter(Boolean).join(" ")
+        : made.failure ? [made.failure.message, ...(made.failure.problems ?? [])].join(" ") : "";
+      const zip = batch && made.output === "zip";
+      return {
+        busy,
+        nodes: [
+          element(
+            "div",
+            { className: `flex flex-wrap items-center gap-4 px-4 py-4 sm:px-6 ${CARD}` },
+            batch && made.status === "done" && made.failed ? badge("pending", "some failed") : badge(made.status),
+            batch ? progress(made) : null,
+            why ? element("p", { className: "text-sm", textContent: why }) : null,
+            made.status === "done"
+              ? button(zip ? "Download ZIP" : "Download PDF", () =>
+                  act(() => savePdf(`/api/v1/${batch ? "batches" : "jobs"}/${id}/${batch ? "output" : "pdf"}`, `${id}.${zip ? "zip" : "pdf"}`)),
+                )
+              : null,
+            element("a", { href: "#jobs", className: LINK, textContent: "See it under Jobs" }),
+          ),
+        ],
+      };
+    };
+    result.replaceChildren(await live(draw));
+    result.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  const form = element(
+    "form",
+    { className: `mb-6 flex flex-col gap-3 px-4 py-5 sm:p-6 ${CARD}` },
+    element("div", { className: "grid gap-3 sm:grid-cols-3" }, template, mode, output),
+    fields,
+    data,
+    example,
+    table_of,
+    ...choose.nodes,
+    element("div", {}, submit),
+  );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    // Pressed twice, it would run twice.
+    if (!asked || submit.disabled) return;
+    submit.disabled = true;
+    act(async () => {
+      const batch = mode.value !== "one";
+      const given = Object.fromEntries(params.map((p) => [p.name, p.value()]).filter(([, value]) => value !== undefined));
+      const common = data.value.trim() && !data.hidden ? JSON.parse(data.value) : null;
+      const request = choose.request({}, batch && mode.value === "list");
+      request.template = template.value;
+      if (asked.query) request.params = given;
+      if (batch) request.output = output.value;
+      if (mode.value === "csv") {
+        if (!file.files[0]) throw new Error("Choose a CSV file.");
+        request.records = records(csv(await file.files[0].text()), asked, common);
+        const mailed = request.records.some((r) => r.email);
+        if (mailed) request.deliver = { email: [], webhooks: [], ...request.deliver, each: true };
+      } else if (common) request.data = common;
+      const answer = await send("POST", `/api/v1/${batch ? "batches" : "jobs"}`, request);
+      await follow(batch, answer.id);
+    }, "Sent.").finally(() => (submit.disabled = false));
+  };
+  await load();
+  return [heading("Run a report"), form, result];
+}
+
 /** The times that can be chosen without writing a cron line, and the line each gives. */
 function timing() {
   const choice = (label, options) =>
@@ -919,33 +1220,13 @@ async function schedules() {
   );
   zone.value = here;
   const values = element("textarea", { rows: 3, ariaLabel: "Parameters or data", className: `font-mono ${FIELD}`, placeholder: '{ "params": { "month": "$last_month" } }' });
-  const emails = element("input", { placeholder: "Email to, parted by commas", ariaLabel: "Email to", className: FIELD });
-  const hooks = element("input", { placeholder: "Webhook URL", ariaLabel: "Webhook URL", className: FIELD });
-  const each = element("input", { type: "checkbox", className: "size-4 accent-indigo-600" });
-  const eachLabel = element("label", { className: "flex items-center gap-2 text-sm" }, each, "Email each record its own PDF, to the address [batch] gives");
-  const several = (text) => text.split(/[\s,;]+/).filter(Boolean);
-  const password = element("input", { type: "password", autocomplete: "new-password", placeholder: "Password to open the PDF", ariaLabel: "PDF password", className: `w-64! ${FIELD}` });
-  const tick = (textContent) => {
-    const box = element("input", { type: "checkbox", className: "size-4 accent-indigo-600" });
-    return [box, element("label", { className: "flex items-center gap-2 text-sm" }, box, textContent)];
-  };
-  const [noPrint, noPrintLabel] = tick("No printing");
-  const [noCopy, noCopyLabel] = tick("No copying");
-  const [sign, signLabel] = tick("Sign it");
+  const choose = choices();
   const submit = element("button", { className: PRIMARY, textContent: "Add schedule" });
   // The one being changed, if any, with what the form has no field for.
   let changing = null;
   const cancel = button("Cancel", () => act(show));
   cancel.hidden = true;
-  // Only what the server is set up for is offered, and what a schedule
-  // already asks for, so that saving it does not quietly drop that.
-  const offer = () => {
-    const { email, webhooks, signing } = me.features;
-    emails.hidden = !email && !emails.value;
-    hooks.hidden = !webhooks && !hooks.value;
-    signLabel.hidden = !signing && !sign.checked;
-    eachLabel.hidden = kind.value === "job" || (!email && !each.checked);
-  };
+  const offer = () => choose.offer(kind.value !== "job");
   const row = (...children) => element("div", { className: "flex flex-wrap gap-3" }, ...children);
   const form = element(
     "form",
@@ -953,11 +1234,8 @@ async function schedules() {
     element("div", { className: "grid gap-3 sm:grid-cols-3" }, name, template, kind),
     row(...times.inputs, zone),
     values,
-    element("div", { className: "grid gap-3 sm:grid-cols-2" }, emails, hooks),
-    eachLabel,
-    row(password, noPrintLabel, noCopyLabel, signLabel),
+    ...choose.nodes,
     element("div", { className: "flex gap-3" }, submit, cancel),
-    Object.values(me.features).every(Boolean) ? null : hint("Email, webhooks and signing appear here once they are set up in config.toml."),
   );
   kind.onchange = offer;
   offer();
@@ -966,20 +1244,7 @@ async function schedules() {
     act(async () => {
       const extra = values.value.trim() ? JSON.parse(values.value) : {};
       const batch = kind.value !== "job";
-      // Kept as written, with what the form has no field for.
-      const deliver = { ...extra.deliver, email: several(emails.value), webhooks: several(hooks.value), each: batch && each.checked };
-      const delivering = deliver.email.length || deliver.webhooks.length || deliver.each;
-      delete extra.deliver;
-      const protect = {
-        ...extra.protect,
-        password: password.value || undefined,
-        print: !noPrint.checked,
-        copy: !noCopy.checked,
-      };
-      const protecting = password.value || protect.owner_password || noPrint.checked || noCopy.checked;
-      delete extra.protect;
-      delete extra.sign;
-      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}), ...(delivering ? { deliver } : {}), ...(protecting ? { protect } : {}), ...(sign.checked ? { sign: true } : {}) };
+      const request = { ...choose.request(extra, batch), template: template.value, ...(batch ? { output: kind.value } : {}) };
       const body = { name: name.value, cron: times.cron(), timezone: zone.value, [batch ? "batch" : "job"]: request };
       await send(changing ? "PUT" : "POST", `/api/v1/schedules${changing ? `/${changing}` : ""}`, body);
       await show();
@@ -987,17 +1252,8 @@ async function schedules() {
   };
   const edit = (id) => act(async () => {
     const one = await get(`/api/v1/schedules/${id}`);
-    const { template: chosen, output, deliver = {}, protect = {}, sign: signed = false, ...extra } = one.request;
-    sign.checked = signed;
-    // Shown as dots; sent back as it is, the server keeps the one it has.
-    password.value = protect.password ?? "";
-    noPrint.checked = protect.print === false;
-    noCopy.checked = protect.copy === false;
-    if (protect.owner_password) extra.protect = { owner_password: protect.owner_password };
-    emails.value = (deliver.email ?? []).join(", ");
-    hooks.value = (deliver.webhooks ?? []).join(", ");
-    each.checked = Boolean(deliver.each);
-    if (deliver.subject) extra.deliver = { subject: deliver.subject };
+    const { template: chosen, output, ...rest } = one.request;
+    const extra = choose.load(rest);
     changing = id;
     name.value = one.name;
     template.value = chosen;
@@ -1398,7 +1654,7 @@ async function restart() {
   throw new Error("The server has not come back. Look at its log.");
 }
 
-const pages = { overview, templates, approvals, connections, keys, users, jobs, schedules, settings, account };
+const pages = { overview, templates, approvals, connections, keys, users, run, jobs, schedules, settings, account };
 let showing = 0;
 
 /** Shows the links to what may be done, and gives the pages they lead to. */
