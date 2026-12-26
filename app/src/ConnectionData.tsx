@@ -102,6 +102,12 @@ export function ConnectionData({ document, version, filled, manage }: Props) {
       filled();
     });
 
+  const batched = (patch: Partial<EntryDefinition>) => setDraft({ ...draft, batch: { ...draft.batch!, ...patch } });
+  const batching = (on: boolean) => {
+    const { batch: _, ...without } = draft;
+    // What was there is kept, should it be ticked again before saving.
+    setDraft(on ? { ...without, batch: info?.definition?.batch ?? entry() } : without);
+  };
   const add = () =>
     ask(async () => {
       await invoke("report_add_connection", { id: document, name: info!.carried!.name, secret: secret || null });
@@ -231,6 +237,48 @@ export function ConnectionData({ document, version, filled, manage }: Props) {
           <button type="button" onClick={() => setDraft({ ...draft, entries: [...draft.entries, entry()] })}>
             Add data
           </button>
+          <strong>Batch</strong>
+          <label className="check">
+            <input type="checkbox" checked={draft.batch !== undefined} onChange={(e) => batching(e.target.checked)} />
+            One PDF for each row of a query
+          </label>
+          {draft.batch && (
+            <div className="entry">
+              {(database || (!chosen && draft.batch.sql)) && (
+                <textarea
+                  {...exact}
+                  aria-label="Query of the batch"
+                  rows={3}
+                  placeholder={
+                    pipeline
+                      ? '{"collection": "invoices", "pipeline": [{"$match": {"month": :month}}]}'
+                      : "select no as invoice_no, mail from invoices where month = :month"
+                  }
+                  value={draft.batch.sql}
+                  onChange={(e) => batched({ sql: e.target.value })}
+                />
+              )}
+              {chosen?.type === "rest" && (
+                <input {...exact} aria-label="Address of the batch" placeholder="added to the address, such as invoices" value={draft.batch.path} onChange={(e) => batched({ path: e.target.value })} />
+              )}
+              {chosen && !database && (
+                <input {...exact} aria-label="Where the batch's rows are" placeholder="where the rows are, such as data.items" value={draft.batch.records} onChange={(e) => batched({ records: e.target.value })} />
+              )}
+              <p className="empty">Each column of a row fills the parameter of the same name. These three are optional:</p>
+              <label>
+                Column that names each PDF
+                <input {...exact} placeholder="such as invoice_no" value={draft.batch.name} onChange={(e) => batched({ name: e.target.value })} />
+              </label>
+              <label>
+                Column of email addresses
+                <input {...exact} placeholder="such as mail" value={draft.batch.email ?? ""} onChange={(e) => batched({ email: e.target.value })} />
+              </label>
+              <label>
+                Column of PDF passwords
+                <input {...exact} placeholder="such as tax_id" value={draft.batch.password ?? ""} onChange={(e) => batched({ password: e.target.value })} />
+              </label>
+            </div>
+          )}
           <button type="button" disabled={!ready} onClick={() => void run(false)}>
             Preview
           </button>

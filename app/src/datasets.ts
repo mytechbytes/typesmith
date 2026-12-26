@@ -31,7 +31,7 @@ export interface Definition {
   connection: string;
   params: ParamDefinition[];
   entries: EntryDefinition[];
-  /** A batch's query, written by hand in report.toml and kept as it is. */
+  /** The query whose rows each make one PDF. Its `name` is the column that names it. */
   batch?: EntryDefinition;
 }
 
@@ -56,7 +56,8 @@ export const entry = (): EntryDefinition => ({ name: "", rows: "many", sql: "", 
 export function unnamed(definition: Definition): string[] {
   const known = new Set(definition.params.map((p) => p.name));
   const found = new Set<string>();
-  for (const { sql, path } of definition.entries) {
+  const queries = definition.batch ? [...definition.entries, definition.batch] : definition.entries;
+  for (const { sql, path } of queries) {
     // A MongoDB pipeline is JSON, where a value's `:` follows a key's, `[` or `,`.
     const pipeline = sql.trimStart().startsWith("{");
     // Text and comments are not queries, and `::` is a cast.
@@ -74,13 +75,15 @@ export function unnamed(definition: Definition): string[] {
 export function fitted(definition: Definition, kind: Kind | undefined): Definition {
   if (!kind) return definition;
   const database = isDatabase(kind);
+  const fit = (e: EntryDefinition): EntryDefinition => ({
+    ...e,
+    sql: database ? e.sql : "",
+    records: database ? "" : e.records,
+    path: kind === "rest" ? e.path : "",
+  });
   return {
     ...definition,
-    entries: definition.entries.map((e) => ({
-      ...e,
-      sql: database ? e.sql : "",
-      records: database ? "" : e.records,
-      path: kind === "rest" ? e.path : "",
-    })),
+    entries: definition.entries.map(fit),
+    ...(definition.batch ? { batch: fit(definition.batch) } : {}),
   };
 }

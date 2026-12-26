@@ -201,15 +201,24 @@ fn sound(code: &str) -> bool {
     code.starts_with('#') && parse(code).errors_and_warnings().0.is_empty()
 }
 
-/// Where a declaration goes: on a line before the block holding `at`.
+/// Where a declaration goes: on a line before the block holding `at`, and
+/// never on one that begins inside a call or other code of several lines.
 fn line_before(text: &str, at: usize) -> usize {
     let source = Source::detached(text);
     let root = LinkedNode::new(source.root());
-    let inside = root
-        .children()
-        .find(|c| c.range().start < at && at < c.range().end && c.kind() != SyntaxKind::Text);
-    let at = inside.map_or(at, |c| c.offset());
-    text[..at].rfind('\n').map_or(0, |i| i + 1)
+    let around = |at: usize, but: &[SyntaxKind]| {
+        root.children()
+            .find(|c| c.range().start < at && at < c.range().end && !but.contains(&c.kind()))
+            .map(|c| c.offset())
+    };
+    let line_of = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let mut line = line_of(around(at, &[SyntaxKind::Text]).unwrap_or(at));
+    // The space between blocks may run over a line's start; that is no matter.
+    let loose = [SyntaxKind::Text, SyntaxKind::Space, SyntaxKind::Parbreak];
+    while let Some(start) = around(line, &loose) {
+        line = line_of(start);
+    }
+    line
 }
 
 impl Document {

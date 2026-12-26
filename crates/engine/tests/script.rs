@@ -118,3 +118,39 @@ fn the_data_functions_are_not_listed() {
         code_items(document.text())
     );
 }
+
+#[test]
+fn a_rule_goes_in_after_a_call_of_several_lines() {
+    let call = "#block(\n  [Inside],\n)";
+    for (text, expected) in [
+        // At the end of the call, and in words that share its last line.
+        (
+            format!("{call}\n"),
+            format!("#set text(size: 9pt)\n{call}\n"),
+        ),
+        (
+            format!("Head\n\n{call} after words\n"),
+            format!("Head\n\n#set text(size: 9pt)\n{call} after words\n"),
+        ),
+        // Two calls that share a line, each over several.
+        (
+            format!("{call} {call}\n"),
+            format!("#set text(size: 9pt)\n{call} {call}\n"),
+        ),
+        // On the next line it stays there.
+        (
+            format!("{call}\nMore words\n"),
+            format!("{call}\n#set text(size: 9pt)\nMore words\n"),
+        ),
+    ] {
+        let at = text
+            .find("words")
+            .unwrap_or_else(|| text.rfind(')').unwrap() + 1);
+        let mut document = Document::new(text.clone());
+        document
+            .insert_code(at, "#set text(size: 9pt)")
+            .unwrap_or_else(|e| panic!("{e:?} in {text:?}"));
+        assert_eq!(document.text(), expected);
+        renders(document.text());
+    }
+}

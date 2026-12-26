@@ -71,8 +71,8 @@ select invoice_no from invoices where month = :month
 Each row is one record. Its columns that are parameters of the report become that
 record's parameters. Only the parameters the batch query reads have to be sent.
 The query runs when the batch is sent; each record's own queries run when it is
-rendered. Studio keeps `[batch]` when it saves a report, but has no screen for
-it: write it by hand, and publish.
+rendered. In Studio, set it up under the document's connection: tick **One PDF
+for each row of a query** and name the columns. Then publish.
 
 ### How it runs
 
