@@ -430,7 +430,11 @@
     @apply line m-0 max-h-56 overflow-auto rounded-md border p-1.5 text-[11px]/4 select-text;
   }
   .data .connection-data .parameter {
-    @apply line grid-cols-[minmax(0,1fr)_auto] border-b border-dashed pb-1.5;
+    @apply line grid-cols-2 border-b border-dashed pb-1.5;
+  }
+  /* Halves of a narrow panel: nothing keeps the width it would like. */
+  .data .connection-data .parameter > * {
+    @apply w-full min-w-0;
   }
   .data .connection-data .parameter input:last-of-type {
     @apply col-auto;

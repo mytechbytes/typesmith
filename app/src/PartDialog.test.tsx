@@ -32,6 +32,13 @@ describe("chart and subreport dialog", () => {
     act(() => submit.click());
     expect(insert.mock.calls[0][0]).toContain('label: "id", value: "name")');
   });
+  it("offers a column of numbers as the chart's values", () => {
+    const insert = vi.fn();
+    const sales = [{ path: "sales", keys: ["day", "customer", "amount"], numbers: ["amount"] }];
+    const submit = show(<PartDialog part="chart" lists={sales} insert={insert} close={() => {}} />);
+    act(() => submit.click());
+    expect(insert.mock.calls[0][0]).toContain('label: "day", value: "amount")');
+  });
   it("matches lines to parents and leaves the matching column out", () => {
     const insert = vi.fn();
     const submit = show(<PartDialog part="subreport" lists={lists} insert={insert} close={() => {}} />);

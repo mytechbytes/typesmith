@@ -56,7 +56,12 @@ export function missingValues(data: unknown, uses: string[], parameters: { name:
 export interface DataList {
   path: string;
   keys: string[];
+  /** Those of the names that hold numbers, as far as the data shows. */
+  numbers?: string[];
 }
+
+const isNumber = (value: unknown) =>
+  typeof value === "number" || (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)));
 
 export function lists(data: unknown, prefix = ""): DataList[] {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return [];
@@ -65,7 +70,12 @@ export function lists(data: unknown, prefix = ""): DataList[] {
     const path = prefix ? `${prefix}.${name}` : name;
     if (!Array.isArray(value)) return lists(value, path);
     const keys = value.flatMap((item) => (item !== null && typeof item === "object" ? Object.keys(item) : []));
-    return [{ path, keys: [...new Set(keys)].filter(usable) }];
+    const names = [...new Set(keys)].filter(usable);
+    const numbers = names.filter((key) => {
+      const held = value.map((item) => (item as Record<string, unknown> | null)?.[key]).filter((v) => v !== undefined && v !== null && v !== "");
+      return held.length > 0 && held.every(isNumber);
+    });
+    return [{ path, keys: names, ...(numbers.length ? { numbers } : {}) }];
   });
 }
 

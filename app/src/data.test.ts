@@ -32,7 +32,7 @@ it("counts a parameter with a default as supplied", () => {
 
 it("finds the lists to repeat over and names an item of one within its row", () => {
   expect(lists({ order: { lines: [{ qty: 1 }, { note: "x" }] }, tags: ["a"] })).toEqual([
-    { path: "order.lines", keys: ["qty", "note"] },
+    { path: "order.lines", keys: ["qty", "note"], numbers: ["qty"] },
     { path: "tags", keys: [] },
   ]);
   expect(inRow("order.lines.0.qty", "order.lines")).toBe("item.qty");

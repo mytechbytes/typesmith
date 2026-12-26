@@ -234,6 +234,8 @@ function table(headings, rows, empty) {
   }
   const th = "px-3 py-3.5 text-left text-sm font-semibold first:pl-4 sm:first:pl-6";
   const td = "px-3 py-4 text-sm text-gray-500 first:pl-4 first:font-medium first:text-gray-900 sm:first:pl-6 dark:text-gray-400 dark:first:text-white";
+  // A column of buttons stays in reach when the table is wider than the window.
+  const pinned = (cell, ground) => (headings.at(-1) === "" ? `${cell} sm:last:sticky sm:last:right-0 ${ground}` : cell);
   return element(
     "div",
     { className: `overflow-hidden ${CARD}` },
@@ -246,13 +248,13 @@ function table(headings, rows, empty) {
         element(
           "thead",
           { className: "bg-gray-50 dark:bg-gray-800/75" },
-          element("tr", {}, ...headings.map((h) => element("th", { className: th, textContent: h }))),
+          element("tr", {}, ...headings.map((h) => element("th", { className: pinned(th, "last:bg-gray-50 dark:last:bg-gray-800"), textContent: h }))),
         ),
         element(
           "tbody",
           { className: "divide-y divide-gray-200 dark:divide-white/10" },
           ...rows.map((cells) =>
-            element("tr", {}, ...cells.map((cell) => element("td", { className: td }, cell instanceof Node ? cell : String(cell ?? "")))),
+            element("tr", {}, ...cells.map((cell) => element("td", { className: pinned(td, "last:bg-white dark:last:bg-gray-900") }, cell instanceof Node ? cell : String(cell ?? "")))),
           ),
         ),
       ),
@@ -696,7 +698,7 @@ async function batches(which) {
       `${b.template} ${b.version}`,
       badges(b.status === "done" && b.failed ? badge("pending", "some failed") : badge(b.status), deliveryBadge(b.delivery)),
       element("div", {}, progress(b), b.failed || b.failure ? await why(b) : null),
-      element("span", { className: "whitespace-nowrap", textContent: when(b.created_at) }),
+      when(b.created_at),
       actions(
         b.status === "done"
           ? button(b.output === "zip" ? "ZIP" : "PDF", () =>
@@ -782,7 +784,7 @@ async function jobs() {
         badges(badge(j.status), deliveryBadge(j.delivery)),
         j.attempts > 1 ? element("p", { className: "mt-1 text-xs whitespace-nowrap", textContent: `${j.attempts} attempts` }) : null,
       ),
-      element("span", { className: "whitespace-nowrap", textContent: when(j.created_at) }),
+      when(j.created_at),
       j.failure ? [j.failure.message, ...(j.failure.problems ?? [])].join(" ") : "",
       actions(
         j.status === "done" ? button("PDF", () => act(() => savePdf(`/api/v1/jobs/${j.id}/pdf`, `${j.id}.pdf`))) : null,

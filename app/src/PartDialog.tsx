@@ -28,7 +28,10 @@ export function PartDialog({ part, lists, insert, close }: Props) {
   const pick = (name: string) => (value: string) => setPicked({ ...picked, [name]: value });
 
   const label = chosen("label", parentKeys);
-  const value = chosen("value", parentKeys, 1);
+  // A chart draws numbers, so the first column of them is offered.
+  const numbers = lists.find((l) => l.path === list)?.numbers ?? [];
+  const counted = parentKeys.findIndex((k) => k !== label && numbers.includes(k));
+  const value = chosen("value", parentKeys, counted < 0 ? 1 : counted);
   const key = chosen("key", parentKeys);
   const match = chosen("match", childKeys);
   const heading = chosen("heading", parentKeys, 1);
