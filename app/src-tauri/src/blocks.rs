@@ -167,7 +167,7 @@ pub async fn block_insert(
     let to = tab
         .document
         .insert_include(at, &format!("{FOLDER}/{file}"))
-        .map_err(|_| "A block cannot be put there.")?;
+        .map_err(|_| "A block cannot go here. Click in the body of the page, outside its header and footer.")?;
     Ok(crate::snapshot(&workspace, Some(to)))
 }
 

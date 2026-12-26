@@ -171,8 +171,8 @@ schedule_catch_up = 100   # missed times made up, for each schedule
   rendered is shown under **Jobs**. It is `failed` if it could not be accepted.
 - Jobs and batches made by a schedule belong to whoever made the schedule, so
   other keys without the right to see all jobs do not see them.
-- **A schedule keeps running after its maker's key is revoked or account
-  disabled.** Pause or delete it.
+- **A schedule is paused when its maker's key is revoked or account disabled.**
+  The list says why. Resuming it makes it the schedule of whoever resumed it.
 - Results are removed after `job_hours`. Have them emailed (part 3), or fetch
   them before then.
 - Stopping the server at the instant a run is being accepted can send it twice.
@@ -224,6 +224,16 @@ secret_env = "WEBHOOK_SECRET"  # or secret_file; 16 characters or more
 An `http` webhook is allowed only for a host that is listed by name. Redirects
 are not followed. With `"*"`, anyone who may render can have the server call any
 `https` address it can reach, including ones inside your network.
+
+### Setting up in the admin page
+
+Email, webhooks and signing can also be set up under Settings, by an admin. What
+is set up there takes the place of the same section of `config.toml` after a
+restart, and Remove goes back to the file. Passwords, the webhook secret and the
+signing key are sealed with `secret.key` in `delivery.json` in the data folder,
+and are never shown again. A kept mail password is asked for again if the server,
+port, security or username changes. Use HTTPS when typing them from another
+machine.
 
 ### Asking
 

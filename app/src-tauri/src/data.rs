@@ -347,10 +347,9 @@ pub async fn part(handle: AppHandle, id: u32, at: usize, code: String) -> Result
     if let Some(folder) = tab.path().and_then(Path::parent) {
         keep_parts(folder)?;
     }
-    let to = tab
-        .document
-        .insert_part(at, &code, &file)
-        .map_err(|_| "That cannot be put there.")?;
+    let to = tab.document.insert_part(at, &code, &file).map_err(
+        |_| "That cannot go here. Click in the body of the page, outside its header and footer.",
+    )?;
     Ok(snapshot(&workspace, Some(to)))
 }
 

@@ -49,6 +49,9 @@ pub struct Email {
     password_env: Option<String>,
     /// Or the file that does.
     password_file: Option<PathBuf>,
+    /// Or the password itself, when an admin gave it in the page.
+    #[serde(skip)]
+    pub password: Option<String>,
     from: String,
     /// The domains mail may be sent to; `"*"` for any.
     #[serde(default)]
@@ -81,6 +84,8 @@ pub struct Webhooks {
     hosts: Vec<String>,
     secret_env: Option<String>,
     secret_file: Option<PathBuf>,
+    #[serde(skip)]
+    pub secret: Option<String>,
 }
 
 /// What a request says about delivery.
@@ -165,12 +170,15 @@ fn mail(settings: &Email) -> Result<Mail, String> {
     if let Some(port) = settings.port {
         builder = builder.port(port);
     }
-    let password = secret(
-        "email",
-        "password",
-        settings.password_env.as_deref(),
-        settings.password_file.as_ref(),
-    )?;
+    let password = match &settings.password {
+        Some(password) => Some(password.clone()),
+        None => secret(
+            "email",
+            "password",
+            settings.password_env.as_deref(),
+            settings.password_file.as_ref(),
+        )?,
+    };
     match (&settings.username, password) {
         (Some(username), Some(password)) => {
             let local = ["localhost", "127.0.0.1", "::1"].contains(&settings.host.as_str());
@@ -207,12 +215,15 @@ fn mail(settings: &Email) -> Result<Mail, String> {
 }
 
 fn hooks(settings: &Webhooks) -> Result<Hooks, String> {
-    let secret = secret(
-        "webhooks",
-        "secret",
-        settings.secret_env.as_deref(),
-        settings.secret_file.as_ref(),
-    )?;
+    let secret = match &settings.secret {
+        Some(secret) => Some(secret.clone()),
+        None => secret(
+            "webhooks",
+            "secret",
+            settings.secret_env.as_deref(),
+            settings.secret_file.as_ref(),
+        )?,
+    };
     let Some(secret) = secret.filter(|s| s.len() >= 16) else {
         return Err("[webhooks]: give a secret of 16 characters or more.".into());
     };
@@ -301,7 +312,7 @@ impl Delivery {
 
     fn address(&self, text: &str) -> Result<String, String> {
         let Some(mail) = &self.mail else {
-            return Err("Email is not set up: add [email] to config.toml.".into());
+            return Err("Email is not set up on this server.".into());
         };
         let address: Address = text
             .trim()
@@ -310,20 +321,20 @@ impl Delivery {
         let domain = address.domain();
         let listed = |d: &String| d == "*" || d.eq_ignore_ascii_case(domain);
         if !mail.domains.iter().any(listed) {
-            return Err(format!("Mail to {domain} is not allowed by config.toml."));
+            return Err(format!("Mail to {domain} is not an allowed domain."));
         }
         Ok(address.to_string())
     }
 
     fn url(&self, text: &str) -> Result<String, String> {
         let Some(hooks) = &self.hooks else {
-            return Err("Webhooks are not set up: add [webhooks] to config.toml.".into());
+            return Err("Webhooks are not set up on this server.".into());
         };
         let url = Url::parse(text).map_err(|_| format!("{text} is not a URL."))?;
         let host = url.host_str().unwrap_or_default();
         let named = hooks.hosts.iter().any(|h| h.eq_ignore_ascii_case(host));
         if !named && !hooks.hosts.iter().any(|h| h == "*") {
-            return Err(format!("The host {host} is not allowed by config.toml."));
+            return Err(format!("The host {host} is not an allowed host."));
         }
         if !url.username().is_empty() || url.password().is_some() {
             return Err("A webhook URL cannot hold a username or password.".into());
@@ -346,9 +357,7 @@ impl Delivery {
             return Err(refused("each is for batches.".into()));
         }
         if wanted.each && self.mail.is_none() {
-            return Err(refused(
-                "Email is not set up: add [email] to config.toml.".into(),
-            ));
+            return Err(refused("Email is not set up on this server.".into()));
         }
         if wanted.email.len() + wanted.webhooks.len() > MOST_TARGETS {
             return Err(refused(format!("Send to {MOST_TARGETS} places at most.")));
@@ -940,6 +949,7 @@ mod tests {
             hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
             secret_env: None,
             secret_file: Some(file),
+            secret: None,
         };
         Delivery::new(Some("https://x.test/"), Some(&email), Some(&webhooks)).unwrap()
     }

@@ -145,6 +145,32 @@ fn a_schedule_sends_its_job_and_can_be_paused() {
     let (_, resumed) = as_writer("POST", &format!("{path}/resume"), "");
     assert!(resumed["next_run"].is_string());
 
+    // A schedule stops when its key is revoked, until another takes it over.
+    let second = key(&data, &["--read", "--write"]);
+    let id = writer.split('_').nth(1).unwrap();
+    run(&data, &["key", "revoke", id]);
+    let as_second =
+        |method: &str, path: &str, body: &str| ask(&address, &second, method, path, body);
+    let started = Instant::now();
+    loop {
+        let (_, schedule) = as_second("GET", &path, "");
+        if schedule["enabled"] == false {
+            assert!(schedule["paused"].as_str().unwrap().contains("revoked"));
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{schedule}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (status, refused) = as_second("POST", &format!("{path}/run"), "");
+    assert_eq!(status, 409, "{refused}");
+    let (_, resumed) = as_second("POST", &format!("{path}/resume"), "");
+    assert_eq!(resumed["enabled"], true);
+    assert_eq!(resumed["paused"], Value::Null);
+    std::thread::sleep(Duration::from_secs(2));
+    let (_, schedule) = as_second("GET", &path, "");
+    assert_eq!(schedule["enabled"], true, "{schedule}");
+    let as_writer = as_second;
+
     let (status, _) = as_writer("DELETE", &path, "");
     assert_eq!(status, 200);
     let (status, _) = as_writer("GET", &path, "");

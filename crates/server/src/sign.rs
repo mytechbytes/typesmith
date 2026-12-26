@@ -172,18 +172,24 @@ impl Signer {
             std::fs::read(path)
                 .map_err(|e| format!("[signing]: cannot read {}: {e}", path.display()))
         };
-        let certificates = Certificate::load_pem_chain(&read(&settings.certificate)?)
+        let (certificate, key) = (read(&settings.certificate)?, read(&settings.key)?);
+        Self::from_pem(&certificate, &key, settings.reason.clone())
+    }
+
+    /// The certificate, then any that vouch for it, and its key.
+    pub fn from_pem(chain: &[u8], key: &[u8], reason: Option<String>) -> Result<Self, String> {
+        let certificates = Certificate::load_pem_chain(chain)
             .ok()
             .filter(|c| !c.is_empty())
             .ok_or("[signing]: certificate holds no certificate in PEM.")?;
-        let key = Key::read(&read(&settings.key)?).map_err(|e| format!("[signing]: {e}"))?;
+        let key = Key::read(key).map_err(|e| format!("[signing]: {e}"))?;
         if !key.matches(&certificates[0])? {
             return Err("[signing]: the key does not belong to the first certificate.".into());
         }
         Ok(Self {
             certificates,
             key,
-            reason: settings.reason.clone(),
+            reason,
         })
     }
 

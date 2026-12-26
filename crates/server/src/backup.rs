@@ -1,5 +1,6 @@
 //! Backup and restore: one ZIP of the database and the published templates.
-//! PDFs of finished jobs are not kept in it, nor the settings file.
+//! PDFs of finished jobs are not kept in it, nor the settings file, nor, unless
+//! asked for, the key that opens stored passwords.
 
 use std::fs::File;
 use std::io::{Seek, Write};
@@ -18,6 +19,7 @@ const SETTINGS: &str = "settings.toml";
 const CONNECTIONS: &str = "connections.json";
 const FILES: &str = crate::database::FILES;
 use crate::protect::KEY_FILE;
+use crate::setup;
 
 fn add<W: Write + Seek>(zip: &mut ZipWriter<W>, path: &Path, name: &str) -> Result<(), String> {
     let failed = |e: std::io::Error| {
@@ -42,7 +44,7 @@ fn add<W: Write + Seek>(zip: &mut ZipWriter<W>, path: &Path, name: &str) -> Resu
 }
 
 /// Writes a backup of the data folder, which a running server may be using.
-pub fn backup(data: &Path, to: &Path) -> Result<(), String> {
+pub fn backup(data: &Path, to: &Path, with_key: bool) -> Result<(), String> {
     if to.exists() {
         return Err(format!("{} is there already.", to.display()));
     }
@@ -85,11 +87,11 @@ pub fn backup(data: &Path, to: &Path) -> Result<(), String> {
         let mut zip = ZipWriter::new(File::create(&part).map_err(failed)?);
         add(&mut zip, &copy, DATABASE)?;
         for name in [SETTINGS, KEY_FILE] {
-            if data.join(name).is_file() {
+            if (name != KEY_FILE || with_key) && data.join(name).is_file() {
                 add(&mut zip, &data.join(name), name)?;
             }
         }
-        for name in [CONNECTIONS, FILES] {
+        for name in [CONNECTIONS, FILES, setup::FILE] {
             if data.join(name).exists() {
                 add(&mut zip, &data.join(name), name)?;
             }
@@ -132,6 +134,7 @@ pub fn restore(data: &Path, from: &Path) -> Result<(), String> {
                     || name == Path::new(SETTINGS)
                     || name == Path::new(KEY_FILE)
                     || name == Path::new(CONNECTIONS)
+                    || name == Path::new(setup::FILE)
                     || name.starts_with(FILES)
                     || name.starts_with("files")
             })
@@ -179,8 +182,8 @@ mod tests {
 
         let file = folder.path().join("backup.zip");
         // The store is still open, as a server's would be.
-        backup(&data, &file).unwrap();
-        assert!(backup(&data, &file).is_err());
+        backup(&data, &file, true).unwrap();
+        assert!(backup(&data, &file, true).is_err());
 
         let again = folder.path().join("again");
         restore(&again, &file).unwrap();

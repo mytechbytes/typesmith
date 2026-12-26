@@ -17,7 +17,7 @@ use crate::render::ENTRY;
 use typesmith_connect::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     "
     create table versions (
         template text not null,
@@ -187,6 +187,10 @@ const MIGRATIONS: [&str; 11] = [
     -- How the job or batch a run made ended, kept after it is removed.
     alter table schedule_runs add column outcome text;
     alter table schedule_runs add column undelivered integer not null default 0;
+",
+    "
+    -- Why the server paused it; none if a person did, or it is not paused.
+    alter table schedules add column paused text;
 ",
 ];
 

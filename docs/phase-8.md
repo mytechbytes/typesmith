@@ -395,7 +395,7 @@ versions are kept for good.
 ### Backup and restore
 
 ```sh
-typesmith-server backup typesmith-2026-12-25.zip
+typesmith-server backup typesmith-2026-12-25.zip [--with-key]
 typesmith-server restore typesmith-2026-12-25.zip
 ```
 
@@ -403,7 +403,10 @@ A backup can be taken while the server runs. It holds the database, with its
 templates, versions, keys (as hashes) and unfinished jobs, and the published
 templates, and limits changed over the admin API. It leaves out finished jobs
 that made a PDF, and `config.toml`, so
-copy the settings and passwords yourself. Restoring needs a data folder with no
+copy the settings and passwords yourself. It also leaves out `secret.key`, which
+opens the stored passwords: keep a copy of that file apart from the backups, or
+add `--with-key` and guard the backup. Without it a restored server cannot read
+the passwords it kept, so enter them again. Restoring needs a data folder with no
 database in it. Jobs that were waiting when the backup was taken run again.
 
 ### Running as a service

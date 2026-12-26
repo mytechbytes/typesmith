@@ -33,6 +33,7 @@ use crate::protect::{Protect, Vault};
 use crate::publish::{strip, unpack};
 use crate::render::{Failure, Job, Kind, Rendered};
 use crate::schedule;
+use crate::setup;
 use crate::sign::{Signer, finished};
 use crate::source::{self, Params};
 use crate::store::{State as Version, Store, is_label, is_name};
@@ -51,6 +52,10 @@ pub struct Server {
     /// What PDFs are signed with, if the settings give a certificate.
     pub signer: Option<Arc<Signer>>,
     pub vault: Vault,
+    /// What an admin had set up in the page when the server started.
+    pub setup: setup::Stored,
+    /// Why some of that is not in use.
+    pub setup_problems: BTreeMap<&'static str, String>,
     pub metrics: Metrics,
     pub started: Instant,
     /// The options the server was started with.
@@ -96,7 +101,7 @@ impl Server {
             (true, Some(signer)) => Ok(Some(signer.clone())),
             (true, None) => Err(Failure::new(
                 Kind::BadRequest,
-                "Signing is not set up: add [signing] to config.toml.",
+                "Signing is not set up on this server.",
             )),
         }
     }

@@ -454,3 +454,72 @@ fn what_is_made_is_mailed_and_webhooks_are_told() {
     }
     assert_eq!(found["record_mail"], json!({ "held": 1 }), "{found}");
 }
+
+#[test]
+fn what_an_admin_sets_up_is_used_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    let made = run(&data, &["key", "create", "--admin"]);
+    let key = made
+        .split_whitespace()
+        .find(|word| word.starts_with("ts_"))
+        .unwrap()
+        .to_owned();
+    let (mail_listener, mail_address) = free();
+    let (mail_sent, mails) = channel();
+    mail_server(mail_listener, mail_sent);
+    let port: u16 = mail_address.rsplit(':').next().unwrap().parse().unwrap();
+    let address = free().1;
+    let child = Command::new(PROGRAM)
+        .args(["serve", "--listen", &address, "--data-dir"])
+        .arg(&data)
+        .current_dir(folder.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _running = Running(child);
+    let wait = || {
+        let started = Instant::now();
+        while TcpStream::connect(&address).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait();
+    let ask = |method: &str, path: &str, body: &str| {
+        let (status, answer) = request(&address, Some(&key), method, path, body);
+        let answer: Value = serde_json::from_slice(&answer).unwrap_or_default();
+        (status, answer)
+    };
+    let email = json!({
+        "host": "127.0.0.1", "port": port, "security": "none",
+        "from": "reports@example.com", "domains": ["example.com"],
+    })
+    .to_string();
+    let (status, kept) = ask("PUT", "/api/v1/admin/delivery/email", &email);
+    assert_eq!(status, 200, "{kept}");
+    assert_eq!(kept["setup"]["email"]["source"], "page");
+    assert_eq!(kept["email"], Value::Null);
+    assert_eq!(kept["restart_needed"], true);
+
+    let (status, _) = ask("POST", "/api/v1/admin/restart", "");
+    assert_eq!(status, 202);
+    let started = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        wait();
+        // The old listener may still answer for a moment.
+        let answered = std::panic::catch_unwind(|| ask("GET", "/api/v1/admin/delivery", ""));
+        if let Ok((200, about)) = answered
+            && about["restart_needed"] == false
+        {
+            assert_eq!(about["email"]["from"], "reports@example.com");
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+    let test = json!({ "email": "a@example.com" }).to_string();
+    let (status, said) = ask("POST", "/api/v1/admin/delivery/test", &test);
+    assert_eq!(status, 200, "{said}");
+    assert!(next(&mails).contains("a@example.com"));
+}

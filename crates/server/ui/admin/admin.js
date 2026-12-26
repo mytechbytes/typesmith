@@ -1387,7 +1387,12 @@ async function schedules() {
           ),
           s.enabled
             ? element("span", { className: "whitespace-nowrap", textContent: s.next_run ? when(s.next_run, s.timezone) : "" })
-            : badge("cancelled", "paused"),
+            : element(
+                "div",
+                {},
+                badge("cancelled", "paused"),
+                s.paused ? element("p", { className: "mt-1 max-w-48 text-xs", textContent: s.paused }) : null,
+              ),
           s.last ? element("div", {}, ending({ status: s.last, outcome: s.outcome, undelivered: s.undelivered }), why) : "",
           element(
             "div",
@@ -1446,18 +1451,128 @@ async function sending() {
     };
     return form;
   };
-  const { email, webhooks, signing } = about;
+  const { email, webhooks, signing, setup, problems } = about;
   const until = signing && new Date(signing.until).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  // What was set up here, and the button that changes it.
+  const set = (name, fields) => {
+    const { source, settings = {}, has_secret } = setup[name];
+    const holder = element("div", { className: "flex flex-col gap-3" });
+    const open = () => {
+      const { inputs, body } = fields(settings, has_secret);
+      const form = element(
+        "form",
+        { className: "grid max-w-xl gap-3" },
+        ...inputs,
+        element(
+          "div",
+          { className: "flex gap-2" },
+          element("button", { className: PRIMARY, textContent: "Save" }),
+          button("Cancel", () => holder.replaceChildren(buttons)),
+        ),
+      );
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        act(async () => {
+          await send("PUT", admin(`delivery/${name}`), await body());
+          await show();
+        }, "Saved. Restart to use it.");
+      };
+      holder.replaceChildren(form);
+    };
+    const buttons = element(
+      "div",
+      { className: "flex flex-wrap items-center gap-3" },
+      button(source === "page" ? "Change" : "Set up here", open),
+      source === "page"
+        ? textButton("Remove", async () => {
+            if (!(await ask(`Remove what was set up here for ${name}? config.toml applies again after a restart.`))) return;
+            act(async () => {
+              await send("DELETE", admin(`delivery/${name}`));
+              await show();
+            }, "Removed. Restart to apply.");
+          }, "text-sm font-semibold text-red-600 hover:text-red-500 dark:text-red-400")
+        : null,
+      element("span", {
+        className: "text-sm text-gray-500 dark:text-gray-400",
+        textContent: source === "page" ? "Set up here." : source === "file" ? "Set in config.toml. What is set up here takes its place." : "",
+      }),
+    );
+    holder.append(buttons);
+    return holder;
+  };
+  const list = (input) => input.value.split(/[\s,;]+/).filter(Boolean);
+  const secret = (kept) => element("input", { type: "password", className: FIELD, autocomplete: "new-password", placeholder: kept ? "Kept. Type to replace it." : "" });
+  const emailFields = (now, kept) => {
+    const host = written(now.host, { required: true });
+    const port = written(now.port, { type: "number", min: 1, max: 65535, placeholder: "Usual port" });
+    const security = choice("Security", { starttls: "STARTTLS", tls: "TLS", none: "Not encrypted" }, now.security ?? "starttls");
+    const username = written(now.username, { autocomplete: "off" });
+    const password = secret(kept);
+    const from = written(now.from, { required: true, placeholder: "Reports <reports@example.com>" });
+    const domains = written((now.domains ?? []).join(", "), { placeholder: "example.com, or * for any" });
+    return {
+      inputs: [
+        labelled("Mail server", host),
+        labelled("Port", port),
+        labelled("Security", security),
+        labelled("Username", username),
+        labelled("Password", password),
+        labelled("From", from),
+        labelled("Domains mail may go to", domains),
+      ],
+      body: () => ({
+        host: host.value.trim(),
+        port: port.value ? Number(port.value) : null,
+        security: security.value,
+        username: username.value.trim(),
+        password: password.value,
+        from: from.value.trim(),
+        domains: list(domains),
+        attach_bytes: now.attach_bytes ?? null,
+      }),
+    };
+  };
+  const webhookFields = (now, kept) => {
+    const hosts = written((now.hosts ?? []).join(", "), { placeholder: "hooks.example.com, or * for any over https" });
+    const shared = secret(kept);
+    shared.required = !kept;
+    return {
+      inputs: [labelled("Hosts that may be told", hosts), labelled("Signing secret, 16 characters or more", shared)],
+      body: () => ({ hosts: list(hosts), secret: shared.value }),
+    };
+  };
+  const signingFields = (now, kept) => {
+    const pem = (required) => element("input", { type: "file", accept: ".pem,.crt,.cer,.key", required, className: "block w-full text-sm" });
+    const certificate = pem(!now.certificate);
+    const key = pem(!kept);
+    const reason = written(now.reason, { placeholder: "Shown beside the signature" });
+    const read = async (input, before) => (input.files[0] ? input.files[0].text() : before);
+    return {
+      inputs: [
+        labelled(now.certificate ? "Certificate (PEM). Kept unless replaced." : "Certificate (PEM), then any that vouch for it", certificate),
+        labelled(kept ? "Private key (PEM). Kept unless replaced." : "Private key (PEM, not encrypted)", key),
+        labelled("Reason", reason),
+      ],
+      body: async () => ({
+        certificate: await read(certificate, now.certificate),
+        key: await read(key, ""),
+        reason: reason.value.trim(),
+      }),
+    };
+  };
+  const why = (name) => (problems[name] ? element("p", { className: "text-sm font-medium text-red-600 dark:text-red-400", textContent: `Not in use: ${problems[name]}` }) : null);
+  const more = (name, fields, ...extra) => element("div", { className: "flex flex-col gap-3" }, why(name), ...extra, set(name, fields));
   return [
     element("h2", { className: "mt-10 mb-4 text-base font-semibold", textContent: "Sending and signing" }),
+    about.restart_needed ? element("p", { className: ALERT.warning, textContent: "Restart the server to use what was changed." }) : null,
     element(
       "div",
       { className: `divide-y divide-gray-200 px-4 sm:px-6 dark:divide-white/10 ${CARD}` },
-      line("Email", email, email ? `${email.from} through ${email.through}. To: ${email.domains.join(", ") || "no domain is allowed"}.` : "Add [email] to config.toml.", email && trial("email", "email", "Address to send a test to")),
-      line("Webhooks", webhooks, webhooks ? `To: ${webhooks.hosts.join(", ") || "no host is allowed"}.` : "Add [webhooks] to config.toml.", webhooks && trial("webhook", "url", "URL to send a test to")),
-      line("Signing", signing && !signing.unusable, signing ? `${signing.name}, until ${until}. ${signing.unusable ?? ""}` : "Add [signing] to config.toml."),
+      line("Email", email, email ? `${email.from} through ${email.through}. To: ${email.domains.join(", ") || "no domain is allowed"}.` : "", more("email", emailFields, email && trial("email", "email", "Address to send a test to"))),
+      line("Webhooks", webhooks, webhooks ? `To: ${webhooks.hosts.join(", ") || "no host is allowed"}.` : "", more("webhooks", webhookFields, webhooks && trial("webhook", "url", "URL to send a test to"))),
+      line("Signing", signing && !signing.unusable, signing ? `${signing.name}, until ${until}. ${signing.unusable ?? ""}` : "", more("signing", signingFields)),
     ),
-    hint("These are read from config.toml when the server starts."),
+    hint("Passwords and keys are stored encrypted and are not shown again. Use HTTPS when entering them from another machine."),
   ];
 }
 

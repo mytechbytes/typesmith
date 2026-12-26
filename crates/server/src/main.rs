@@ -21,6 +21,7 @@ mod protect;
 mod publish;
 mod render;
 mod schedule;
+mod setup;
 mod sign;
 mod source;
 mod store;
@@ -38,7 +39,6 @@ use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::database::Database;
-use crate::delivery::Delivery;
 use crate::jobs::Jobs;
 use crate::keys::Permissions;
 use crate::metrics::Metrics;
@@ -79,7 +79,7 @@ Usage:
   typesmith-server schedule delete <id>
   typesmith-server delivery list
   typesmith-server delivery retry <id>
-  typesmith-server backup <file.zip>
+  typesmith-server backup <file.zip> [--with-key]
   typesmith-server restore <file.zip>
   typesmith-server render <template folder or report file> [--data <file.json> | --params <file.json>] -o <file.pdf> [--data-dir <folder>]
 
@@ -186,12 +186,16 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         Some(s3) => Outputs::bucket(s3).await?,
         None => Outputs::folder(config.data_dir.join("jobs"))?,
     };
-    let delivery = Delivery::new(
-        config.public_url.as_deref(),
-        config.email.as_ref(),
-        config.webhooks.as_ref(),
-    )?;
-    let signer = config.signing.as_ref().map(Signer::open).transpose()?;
+    let vault = Vault::open(&config.data_dir)?;
+    let setup::Applied {
+        delivery,
+        signer,
+        problems,
+        stored,
+    } = setup::applied(&config, &vault)?;
+    for why in problems.values() {
+        println!("warning: {why}");
+    }
     if let Some(why) = signer.as_ref().and_then(Signer::unusable) {
         println!("warning: {why}");
     }
@@ -208,7 +212,9 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         jobs,
         delivery,
         signer,
-        vault: Vault::open(&config.data_dir)?,
+        vault,
+        setup: stored,
+        setup_problems: problems,
         metrics: Metrics::default(),
         started: Instant::now(),
         options: arguments.named.clone(),
@@ -622,14 +628,27 @@ fn job(words: &[String]) -> Result<(), String> {
 }
 
 fn copy(action: &str, words: &[String]) -> Result<(), String> {
-    let arguments = Arguments::read(words, &["--config", "--data-dir"], &[])?;
+    let flags: &[&str] = match action {
+        "backup" => &["--with-key"],
+        _ => &[],
+    };
+    let arguments = Arguments::read(words, &["--config", "--data-dir"], flags)?;
     let [file] = arguments.plain.as_slice() else {
         return Err("Give one backup file.".into());
     };
     let (data, file) = (arguments.config()?.data_dir, Path::new(file));
     if action == "backup" {
-        backup::backup(&data, file)?;
+        let with_key = arguments.flags.iter().any(|f| f == "--with-key");
+        backup::backup(&data, file, with_key)?;
         println!("Backed up {} to {}.", data.display(), file.display());
+        if with_key {
+            println!("It holds secret.key, which opens the stored passwords: keep it private.");
+        } else if data.join(protect::KEY_FILE).is_file() {
+            println!(
+                "secret.key is not in it, so stored passwords cannot be read from a restore. \
+                 Keep a copy of that file elsewhere, or use --with-key."
+            );
+        }
     } else {
         backup::restore(&data, file)?;
         println!("Restored {} into {}.", file.display(), data.display());

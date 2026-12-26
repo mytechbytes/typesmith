@@ -69,6 +69,9 @@ pub struct Schedule {
     pub timezone: String,
     pub kind: String,
     pub enabled: bool,
+    /// Why the server paused it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     pub created_at: String,
     /// When it is next due, as universal time and as the zone's clocks show it.
     pub next_run: Option<String>,
@@ -141,6 +144,12 @@ const NOTE: &str = "coalesce(r.message,
     (select json_extract(failure, '$.message') from jobs where id = r.made),
     (select failure from batches where id = r.made))";
 
+/// Whether the key or user that owns schedule `s` may still act.
+const IN_FORCE: &str = "(s.key_id in (select id from keys where revoked_at is null)
+    or s.key_id in (select 'user:' || name from users where not disabled))";
+
+const ORPHANED: &str = "Its key was revoked, or its user disabled. Resume it to take it over.";
+
 /// The columns a [`Schedule`] is read from, `s` being its table.
 fn columns() -> String {
     let last = |what: &str| {
@@ -151,7 +160,7 @@ fn columns() -> String {
     };
     format!(
         "s.id, s.name, s.cron, s.zone, s.kind, s.enabled, s.created_at, s.next_run,
-         s.request, s.key_id, {}, {}, {}",
+         s.request, s.key_id, {}, {}, {}, s.paused",
         last("r.status"),
         last(OUTCOME),
         last(UNDELIVERED)
@@ -182,6 +191,7 @@ fn schedule(row: &Row) -> rusqlite::Result<Schedule> {
         last: row.get(10)?,
         outcome: row.get(11)?,
         undelivered: row.get::<_, Option<bool>>(12)?.unwrap_or_default(),
+        paused: row.get(13)?,
     })
 }
 
@@ -297,7 +307,7 @@ impl Store {
         let change = self.db.transaction().map_err(database)?;
         let changed = change
             .execute(
-                "update schedules set enabled = ?2, next_run = ?3 where id = ?1",
+                "update schedules set enabled = ?2, next_run = ?3, paused = null where id = ?1",
                 params![id, on, next.filter(|_| on)],
             )
             .map_err(database)?;
@@ -312,6 +322,59 @@ impl Store {
         }
         change.commit().map_err(database)?;
         Ok(changed == 1)
+    }
+
+    /// Pauses every schedule whose owner may no longer act, and drops what it
+    /// had waiting. Gives the ids of those paused now.
+    pub fn pause_orphans(&mut self) -> Result<Vec<String>, String> {
+        let orphans: Vec<(String, bool)> = self
+            .db
+            .prepare(&format!(
+                "select s.id, s.enabled from schedules s where not {IN_FORCE}
+                 and (s.enabled or exists (select 1 from schedule_runs r
+                     where r.schedule = s.id and r.status = 'pending'))"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .map_err(database)?;
+        let mut paused = Vec::new();
+        for (id, enabled) in orphans {
+            self.set_enabled(&id, None, false)?;
+            if enabled {
+                self.db
+                    .execute(
+                        "update schedules set paused = ?2 where id = ?1",
+                        params![id, ORPHANED],
+                    )
+                    .map_err(database)?;
+                paused.push(id);
+            }
+        }
+        Ok(paused)
+    }
+
+    /// Whether the key or user a schedule belongs to may still act.
+    pub fn schedule_owned(&self, id: &str) -> Result<bool, String> {
+        self.db
+            .query_row(
+                &format!("select {IN_FORCE} from schedules s where s.id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(database)
+    }
+
+    fn take_over(&mut self, id: &str, key: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "update schedules set key_id = ?2 where id = ?1",
+                params![id, key],
+            )
+            .map(drop)
+            .map_err(database)
     }
 
     pub fn delete_schedule(&mut self, id: &str) -> Result<bool, String> {
@@ -402,9 +465,9 @@ impl Store {
                 |row| {
                     Ok(Pending {
                         schedule: schedule(row)?,
-                        run: row.get(13)?,
-                        due: row.get(14)?,
-                        attempts: row.get(15)?,
+                        run: row.get(14)?,
+                        due: row.get(15)?,
+                        attempts: row.get(16)?,
                     })
                 },
             )
@@ -517,6 +580,9 @@ fn locked(server: &Server) -> Result<MutexGuard<'_, Store>, String> {
 
 /// Writes down what is due.
 fn fall_due(server: &Server, at: i64) -> Result<(), String> {
+    for id in locked(server)?.pause_orphans()? {
+        println!("schedule id={id} paused: its owner may no longer act");
+    }
     let due = locked(server)?.due_schedules(at)?;
     for schedule in due {
         let (Some(first), Ok(cron), Ok(zone)) = (
@@ -941,6 +1007,7 @@ async fn act(
 ) -> Response {
     let result = scheduler(&server, &headers).and_then(|key| {
         let schedule = known(&server, &id)?;
+        let owned = store(&server)?.schedule_owned(&id).map_err(internal)?;
         match action.as_str() {
             "pause" => {
                 store(&server)?
@@ -951,11 +1018,18 @@ async fn act(
             "resume" if !schedule.enabled => {
                 let cron = Cron::parse(&schedule.cron).map_err(internal)?;
                 let zone = zone_of(&schedule.timezone).map_err(internal)?;
+                // Whoever resumes what has no owner owns it from now on.
+                if !owned {
+                    store(&server)?.take_over(&id, &key).map_err(internal)?;
+                }
                 store(&server)?
                     .set_enabled(&id, cron.next(now(), &zone), true)
                     .map_err(internal)?;
             }
             "resume" => {}
+            "run" if !owned => {
+                return Err(Failure::new(Kind::Conflict, ORPHANED));
+            }
             "run" => store(&server)?.run_now(&id, now()).map_err(internal)?,
             _ => {
                 let message = "A schedule can be paused, resumed or run.";

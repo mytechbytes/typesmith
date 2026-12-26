@@ -19,6 +19,7 @@ use crate::config::{self, Config, EDITABLE};
 use crate::http::{Server, answered, parsed, permitted, rejected, store};
 use crate::keys::Permissions;
 use crate::render::{Failure, Kind};
+use crate::setup;
 use crate::store::is_name;
 
 /// Enough for any request here, whatever the other limits are set to.
@@ -49,6 +50,10 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/api/v1/admin/restart", post(restart))
         .route("/api/v1/admin/delivery", get(delivery))
         .route("/api/v1/admin/delivery/test", post(test_delivery))
+        .route(
+            "/api/v1/admin/delivery/{section}",
+            put(save_delivery).delete(remove_delivery),
+        )
         .route("/api/v1/admin/connections", get(connections))
         .route(
             "/api/v1/admin/connections/{name}",
@@ -190,20 +195,70 @@ async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respon
             "workers": workers,
             "workers_busy": busy,
             "jobs": jobs,
-            "restart_needed": next(&server)?.limits() != server.limits,
+            "restart_needed": restart_needed(&server, &next(&server)?)?,
         }))
     }))
 }
 
-/// What is set up for sending and signing, as the running server has it.
+/// Whether a restart would give other limits, or other ways of sending.
+fn restart_needed(server: &Server, next: &Config) -> Result<bool, Failure> {
+    let stored = setup::read(&next.data_dir).map_err(internal)?;
+    Ok(next.limits() != server.limits || stored != server.setup)
+}
+
+/// What is set up for sending and signing, as the running server has it, and
+/// what an admin has set up in the page.
+fn delivery_shown(server: &Server) -> Result<Value, Failure> {
+    let mut about = server.delivery.about();
+    about["signing"] = server.signer.as_ref().map_or(Value::Null, |signer| {
+        let (name, until, unusable) = signer.about();
+        json!({ "name": name, "until": until, "unusable": unusable })
+    });
+    let next = next(server)?;
+    about["setup"] = setup::shown(&next).map_err(internal)?;
+    about["problems"] = told(&server.setup_problems)?;
+    about["restart_needed"] = restart_needed(server, &next)?.into();
+    Ok(about)
+}
+
 async fn delivery(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    answered(admin(&server, &headers).map(|_| {
-        let mut about = server.delivery.about();
-        about["signing"] = server.signer.as_ref().map_or(Value::Null, |signer| {
-            let (name, until, unusable) = signer.about();
-            json!({ "name": name, "until": until, "unusable": unusable })
-        });
-        about
+    answered(admin(&server, &headers).and_then(|_| delivery_shown(&server)))
+}
+
+/// Keeps one way of sending, or the signing certificate, for the next start.
+async fn save_delivery(
+    State(server): State<Arc<Server>>,
+    Parts(section): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let given: Map<String, Value> = body_of(body)?;
+        let _one_at_a_time = server
+            .changing
+            .lock()
+            .map_err(|_| internal("The settings are not usable.".into()))?;
+        let data_dir = next(&server)?.data_dir;
+        setup::save(&data_dir, &server.vault, &section, given).map_err(refused)?;
+        println!("admin key={key} set up {section}");
+        delivery_shown(&server)
+    }))
+}
+
+async fn remove_delivery(
+    State(server): State<Arc<Server>>,
+    Parts(section): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let _one_at_a_time = server
+            .changing
+            .lock()
+            .map_err(|_| internal("The settings are not usable.".into()))?;
+        let data_dir = next(&server)?.data_dir;
+        setup::remove(&data_dir, &section).map_err(refused)?;
+        println!("admin key={key} remove {section}");
+        delivery_shown(&server)
     }))
 }
 
@@ -520,7 +575,7 @@ fn shown(server: &Server) -> Result<Value, Failure> {
         .collect();
     Ok(json!({
         "limits": limits,
-        "restart_needed": after != server.limits,
+        "restart_needed": restart_needed(server, &next)?,
         "listen": next.listen.to_string(),
         "data_dir": next.data_dir.display().to_string(),
         "connections": next.connections.keys().collect::<Vec<_>>(),

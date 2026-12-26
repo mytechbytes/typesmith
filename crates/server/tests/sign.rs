@@ -299,4 +299,28 @@ fn what_is_asked_to_be_signed_is() {
     let merged = ask("GET", &format!("{path}/output"), &Value::Null).1;
     check(&merged, &public);
     assert_eq!(Document::load_mem(&merged).unwrap().get_pages().len(), 2);
+
+    // The same certificate given in the admin page, with no [signing] filed.
+    let made = run(&data, &["key", "create", "--admin", "--read"]);
+    let admin = made
+        .split_whitespace()
+        .find(|word| word.starts_with("ts_"))
+        .unwrap()
+        .to_owned();
+    let read = |name: &str| std::fs::read_to_string(folder.path().join(name)).unwrap();
+    let given = json!({ "certificate": read("signing.pem"), "key": read("signing.key") });
+    let at = "/api/v1/admin/delivery/signing";
+    {
+        let (_running, address) = serve(&data, &empty);
+        let (status, kept) = request(&address, &admin, "PUT", at, &given);
+        let kept = String::from_utf8(kept).unwrap();
+        assert_eq!(status, 200, "{kept}");
+        assert!(!kept.contains("PRIVATE KEY"), "{kept}");
+    }
+    let file = std::fs::read_to_string(data.join("delivery.json")).unwrap();
+    assert!(!file.contains("PRIVATE KEY"), "{file}");
+    let (_running, address) = serve(&data, &empty);
+    let (status, pdf) = request(&address, &admin, "POST", "/api/v1/render", &signed);
+    assert_eq!(status, 200);
+    check(&pdf, &public);
 }
