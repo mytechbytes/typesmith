@@ -10260,7 +10260,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "typesmith-connect"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "csv",
@@ -10285,7 +10285,7 @@ dependencies = [
 
 [[package]]
 name = "typesmith-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "comemo",
  "harper-core",
@@ -10311,7 +10311,7 @@ dependencies = [
 
 [[package]]
 name = "typesmith-manager"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "tauri",
@@ -10322,7 +10322,7 @@ dependencies = [
 
 [[package]]
 name = "typesmith-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -10353,7 +10353,7 @@ dependencies = [
 
 [[package]]
 name = "typesmith-studio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "indexmap 2.15.0",
  "keyring",
@@ -10373,7 +10373,7 @@ dependencies = [
 
 [[package]]
 name = "typesmith-workspace"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",

@@ -18,7 +18,7 @@ jobs:
       SITE: mytechbytes/typesmith-website
     steps:
       - uses: actions/checkout@v4
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$SITE" --draft --title "TypeSmith Studio $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$SITE" --draft --title "TypeSmith $GITHUB_REF_NAME" --notes-file CHANGELOG.md
 
   installers:
     needs: draft
@@ -50,6 +50,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm desktop build --bundles ${{ matrix.bundles }}
+      # The manager has no package of its own, so it borrows Studio's Tauri CLI.
+      - name: Build Server Manager
+        shell: bash
+        working-directory: manager
+        run: ../app/node_modules/.bin/tauri build --bundles ${{ matrix.bundles }}
       - name: Attach the installers
         shell: bash
         run: |
@@ -60,3 +65,46 @@ jobs:
             target/release/bundle/deb/*.deb \
             target/release/bundle/rpm/*.rpm \
             target/release/bundle/appimage/*.AppImage
+
+  server:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Linux runner, so the program runs on older systems too.
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+          - os: macos-latest
+            platform: macos-aarch64
+          - os: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      SITE: mytechbytes/typesmith-website
+      # The smaller runners run out of memory with full link-time optimisation.
+      CARGO_PROFILE_RELEASE_LTO: thin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --release -p typesmith-server
+      - name: Package and attach
+        shell: bash
+        run: |
+          name="typesmith-server-${GITHUB_REF_NAME#v}-${{ matrix.platform }}"
+          mkdir -p "$name/licences"
+          cp LICENSE deploy/config.toml "$name/"
+          cp crates/engine/fonts/LICENSE "$name/licences/Noto-fonts.txt"
+          cp crates/engine/fonts/NotoColorEmoji-LICENSE "$name/licences/Noto-Color-Emoji.txt"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/release/typesmith-server.exe "$name/"
+            file="$name.zip"
+            7z a "$file" "$name"
+          else
+            cp target/release/typesmith-server "$name/"
+            [[ "$RUNNER_OS" == Linux ]] && cp deploy/typesmith-server.service "$name/"
+            file="$name.tar.gz"
+            tar czf "$file" "$name"
+          fi
+          gh release upload "$GITHUB_REF_NAME" --repo "$SITE" "$file"

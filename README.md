@@ -5,9 +5,11 @@ See the [delivery plan](docs/phase-plan.md); each phase has its record in `docs/
 
 ## Install
 
-Version 0.1 is TypeSmith Studio, the desktop app. The macOS build (Apple
-Silicon) is the one that has been used. Windows and Linux builds are previews
-that have not been tried.
+A release has TypeSmith Studio (the desktop designer), TypeSmith Server and
+TypeSmith Server Manager, from the
+[releases page](https://github.com/mytechbytes/typesmith-website/releases).
+The macOS builds (Apple Silicon) are the ones that have been used most. Linux
+builds have been tried briefly and Windows builds not at all.
 
 The builds are not signed by a registered developer, so the system warns the
 first time:
@@ -40,7 +42,7 @@ To open a file at start, pass its full path to the built application.
 | --- | --- |
 | `crates/engine` | Typst compilation, page and PDF output, source editing |
 | `crates/workspace` | Open documents, saving and recovery |
-| `crates/server` | The report server, [in progress](docs/phase-8.md) |
+| `crates/server` | The report server, [described here](docs/phase-8.md) |
 | `manager` | TypeSmith Server Manager, a desktop app for running servers |
 | `app/src` | Studio interface |
 | `app/src-tauri` | Desktop shell |
