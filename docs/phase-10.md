@@ -1,6 +1,6 @@
 # Phase 10: scheduling and batch
 
-Status: started 26 December 2026. Parts 1 to 3 are built.
+Status: started 26 December 2026. Parts 1 to 4 are built.
 
 ## Parts
 
@@ -290,3 +290,65 @@ refusals, an attachment, the signature, a link, a mail for each record from a
 list and from a query, a failed job, and the allow-lists. **Not tried with a
 real mail server**, so not over TLS or with a password, nor a real `https`
 webhook.
+
+## Part 4: PDF passwords
+
+Add `protect` to a render, job, batch or schedule. PDFs are encrypted with
+AES-256.
+
+```json
+{ "template": "payslip", "params": { "month": "2026-05" },
+  "protect": { "password": "open-me", "print": false, "copy": false } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `password` | Needed to open the PDF |
+| `owner_password` | Lifts the restrictions. A random one nobody knows if left out |
+| `print`, `copy` | `false` asks readers not to allow it. Both default to `true` |
+
+A password is one line of 1 to 127 bytes. Restrictions can be set without a
+password, and **are only a request**: some readers and tools ignore them.
+
+### A password for each record
+
+With `records`, give each a `password`. With `[batch]`, name the column:
+
+```toml
+[batch]
+file = "queries/batch.sql"
+name = "employee_no"
+password = "date_of_birth"
+```
+
+The column is always used. A record's own password comes before
+`protect.password`. **A record with neither fails; it is never rendered without
+one.** Each PDF in a ZIP has its own password; the ZIP itself has none. A merged
+PDF has one, so it needs `protect.password`, and cannot be used together with
+mailing each record its own PDF.
+
+Guessable passwords, such as a date of birth, keep out only casual readers.
+
+### How passwords are kept
+
+Passwords waiting to be used are encrypted with `secret.key`, made in the data
+folder on first start.
+
+- A job's is erased once it has rendered. A failed one keeps it for retry, until
+  the job is removed.
+- A batch's is erased once every record has rendered.
+- A schedule keeps its password. It is shown as `********`; send that back to
+  keep it. A schedule cannot hold a password for each record: use a column.
+- **Anyone with the whole data folder, or a backup, can read them**, as the key
+  is there too. Guard backups. Without `secret.key` the kept passwords cannot be
+  read.
+
+The password does not travel with an email or webhook: tell readers another way.
+A download link to a protected file gives the protected file.
+
+### Checked
+
+Automated tests over HTTP: a render, a job, a password for each record in a ZIP,
+a merged PDF, and a schedule. A protected PDF was opened with its password, and
+refused without it, by Poppler and macOS PDFKit. Not tried: Adobe Reader, or
+phones.

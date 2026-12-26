@@ -782,6 +782,13 @@ async function schedules() {
   kind.onchange = showEach;
   showEach();
   const several = (text) => text.split(/[\s,;]+/).filter(Boolean);
+  const password = element("input", { type: "password", autocomplete: "new-password", placeholder: "Password to open the PDF", ariaLabel: "PDF password", className: `w-64! ${FIELD}` });
+  const tick = (textContent) => {
+    const box = element("input", { type: "checkbox", className: "size-4 accent-indigo-600" });
+    return [box, element("label", { className: "flex items-center gap-2 text-sm" }, box, textContent)];
+  };
+  const [noPrint, noPrintLabel] = tick("No printing");
+  const [noCopy, noCopyLabel] = tick("No copying");
   const submit = element("button", { className: PRIMARY, textContent: "Add schedule" });
   // The one being changed, if any, with what the form has no field for.
   let changing = null;
@@ -794,6 +801,7 @@ async function schedules() {
     values,
     element("div", { className: "grid gap-3 sm:grid-cols-2" }, emails, hooks),
     eachLabel,
+    row(password, noPrintLabel, noCopyLabel),
     element("div", {}, submit),
   );
   form.onsubmit = (event) => {
@@ -805,7 +813,15 @@ async function schedules() {
       const deliver = { ...extra.deliver, email: several(emails.value), webhooks: several(hooks.value), each: batch && each.checked };
       const delivering = deliver.email.length || deliver.webhooks.length || deliver.each;
       delete extra.deliver;
-      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}), ...(delivering ? { deliver } : {}) };
+      const protect = {
+        ...extra.protect,
+        password: password.value || undefined,
+        print: !noPrint.checked,
+        copy: !noCopy.checked,
+      };
+      const protecting = password.value || protect.owner_password || noPrint.checked || noCopy.checked;
+      delete extra.protect;
+      const request = { ...extra, template: template.value, ...(batch ? { output: kind.value } : {}), ...(delivering ? { deliver } : {}), ...(protecting ? { protect } : {}) };
       const body = { name: name.value, cron: times.cron(), timezone: zone.value.trim(), [batch ? "batch" : "job"]: request };
       await send(changing ? "PUT" : "POST", `/api/v1/schedules${changing ? `/${changing}` : ""}`, body);
       await show();
@@ -813,7 +829,12 @@ async function schedules() {
   };
   const edit = (id) => act(async () => {
     const one = await get(`/api/v1/schedules/${id}`);
-    const { template: chosen, output, deliver = {}, ...extra } = one.request;
+    const { template: chosen, output, deliver = {}, protect = {}, ...extra } = one.request;
+    // Shown as dots; sent back as it is, the server keeps the one it has.
+    password.value = protect.password ?? "";
+    noPrint.checked = protect.print === false;
+    noCopy.checked = protect.copy === false;
+    if (protect.owner_password) extra.protect = { owner_password: protect.owner_password };
     emails.value = (deliver.email ?? []).join(", ");
     hooks.value = (deliver.webhooks ?? []).join(", ");
     each.checked = Boolean(deliver.each);

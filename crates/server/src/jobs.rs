@@ -17,6 +17,7 @@ use crate::delivery;
 use crate::http::renderable;
 use crate::http::{Server, store};
 use crate::outputs::Outputs;
+use crate::protect::{MISSING, applied};
 use crate::render::{Failure, Job, Kind, Rendered};
 use crate::source::{self, Params};
 use crate::store::{Store, database};
@@ -75,6 +76,8 @@ pub struct Wanted {
     pub version: String,
     pub data: Option<String>,
     pub params: Option<String>,
+    /// A sealed [`Protect`](crate::protect::Protect).
+    pub protect: Option<String>,
 }
 
 pub struct Claimed {
@@ -114,15 +117,16 @@ impl Store {
         let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
         self.db
             .execute(
-                "insert into jobs (id, key_id, template, version, data, params)
-                 values (?1, ?2, ?3, ?4, ?5, ?6)",
+                "insert into jobs (id, key_id, template, version, data, params, protect)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     id,
                     key,
                     wanted.template,
                     wanted.version,
                     wanted.data,
-                    wanted.params
+                    wanted.params,
+                    wanted.protect
                 ],
             )
             .map_err(database)?;
@@ -255,7 +259,7 @@ impl Store {
                     "update jobs set status = 'running', attempts = attempts + 1
                  where rowid = (select rowid from jobs
                      where status = 'queued' and run_after <= ?1 {which} order by rowid limit 1)
-                 returning id, attempts, template, version, data, params"
+                 returning id, attempts, template, version, data, params, protect"
                 ),
                 [now()],
                 |row| {
@@ -267,6 +271,7 @@ impl Store {
                             version: row.get(3)?,
                             data: row.get(4)?,
                             params: row.get(5)?,
+                            protect: row.get(6)?,
                         },
                     })
                 },
@@ -280,7 +285,9 @@ impl Store {
         let status = if failure.is_some() { "failed" } else { "done" };
         self.db
             .execute(
-                "update jobs set status = ?2, failure = ?3, finished = ?4
+                // Once rendered, its password is not needed again.
+                "update jobs set status = ?2, failure = ?3, finished = ?4,
+                     protect = case when ?2 = 'done' then null else protect end
                  where id = ?1 and status = 'running'",
                 params![id, status, failure, now()],
             )
@@ -385,9 +392,26 @@ async fn render(server: &Server, wanted: Wanted) -> Result<Rendered, Failure> {
         .map(|text| serde_json::from_str::<Params>(&text))
         .transpose()
         .map_err(|e| Failure::new(Kind::Internal, e.to_string()))?;
+    let protect = match wanted.protect.as_deref() {
+        None => None,
+        Some(MISSING) => {
+            let message = "This record has no password that can be used.";
+            return Err(Failure::new(Kind::BadData, message));
+        }
+        Some(sealed) => Some(
+            server
+                .vault
+                .kept(sealed)
+                .map_err(|e| Failure::new(Kind::Internal, e))?,
+        ),
+    };
     let folder = found.folder;
     let data = source::data(&server.database, &folder, wanted.data, params).await?;
-    server.pool.render(&Job { folder, data }).await
+    let mut rendered = server.pool.render(&Job { folder, data }).await?;
+    if let Some(protect) = protect {
+        rendered.pdf = applied(protect, rendered.pdf).await?;
+    }
+    Ok(rendered)
 }
 
 /// Records what came of an attempt.
@@ -561,6 +585,7 @@ mod tests {
             version: "1".into(),
             data: None,
             params: None,
+            protect: None,
         }
     }
 

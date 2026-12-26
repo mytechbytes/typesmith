@@ -27,6 +27,7 @@ use crate::http::{
 };
 use crate::jobs::now;
 use crate::keys::Permissions;
+use crate::protect::Protect;
 use crate::render::{Failure, Kind};
 use crate::store::{Store, database};
 
@@ -478,7 +479,8 @@ async fn send(server: &Server) -> Result<bool, String> {
         schedule,
     } = pending;
     let zone = zone_of(&schedule.timezone)?;
-    let sent = match filled(&schedule.request, due, &zone) {
+    let request = opened(server, &schedule.request);
+    let sent = match request.and_then(|request| filled(&request, due, &zone)) {
         Ok(body) => {
             let body = Ok(Bytes::from(body));
             match schedule.kind.as_str() {
@@ -556,7 +558,11 @@ fn scheduler(server: &Server, headers: &HeaderMap) -> Result<String, Failure> {
 
 /// Reads and checks a schedule. What would be refused at its time is refused
 /// now, as far as can be seen.
-fn planned(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Plan, Failure> {
+fn planned(
+    server: &Server,
+    body: Result<Bytes, BytesRejection>,
+    before: Option<&str>,
+) -> Result<Plan, Failure> {
     let wanted: Wanted = parsed(&body.map_err(rejected)?)?;
     let bad = |message: String| Failure::new(Kind::BadRequest, message);
     let name = wanted.name.trim().to_owned();
@@ -574,12 +580,17 @@ fn planned(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Plan,
         (None, Some(batch)) => ("batch", batch),
         _ => return Err(bad("Give either job or batch.".into())),
     };
-    let request = request.get().to_owned();
+    let request = restored(request.get(), before).map_err(bad)?;
     let sample = filled(&request, due, &zone).map_err(bad)?;
     match kind {
         "batch" => batch::check(server, sample.as_bytes())?,
         _ => drop(checked_job(server, Ok(Bytes::from(sample)))?),
     }
+    // A password is not kept where it can be read.
+    let request = match secret(&request).map_err(bad)? {
+        true => server.vault.seal(&request).map_err(internal)?,
+        false => request,
+    };
     Ok(Plan {
         name,
         cron: wanted.cron.trim().to_owned(),
@@ -588,6 +599,94 @@ fn planned(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Plan,
         request,
         next_run,
     })
+}
+
+/// What a password is shown as.
+const HIDDEN: &str = "********";
+
+type Object = BTreeMap<String, Box<RawValue>>;
+
+fn object(text: &str) -> Result<Object, String> {
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+
+fn protect_of(request: &Object) -> Result<Option<Protect>, String> {
+    let given = request.get("protect");
+    let read = given.map(|p| serde_json::from_str::<Option<Protect>>(p.get()));
+    Ok(read
+        .transpose()
+        .map_err(|e| format!("protect: {e}"))?
+        .flatten())
+}
+
+/// Whether the request holds a password, and may be kept at all.
+fn secret(request: &str) -> Result<bool, String> {
+    #[derive(Deserialize)]
+    struct Records {
+        records: Option<Vec<Value>>,
+    }
+    let records: Records = serde_json::from_str(request).map_err(|e| e.to_string())?;
+    let mut records = records.records.into_iter().flatten();
+    if records.any(|r| !r["password"].is_null()) {
+        return Err(
+            "A schedule cannot hold a password for each record: name a password column \
+             in [batch]."
+                .into(),
+        );
+    }
+    let protect = protect_of(&object(request)?)?;
+    Ok(protect.is_some_and(|p| p.password.is_some() || p.owner_password.is_some()))
+}
+
+fn with_protect(mut request: Object, protect: &Protect) -> Result<String, String> {
+    let protect = serde_json::value::to_raw_value(protect).map_err(|e| e.to_string())?;
+    request.insert("protect".into(), protect);
+    serde_json::to_string(&request).map_err(|e| e.to_string())
+}
+
+/// The request as it may be shown.
+fn hidden(request: &str) -> Result<String, String> {
+    let read = object(request)?;
+    let Some(mut protect) = protect_of(&read)? else {
+        return Ok(request.to_owned());
+    };
+    for password in [&mut protect.password, &mut protect.owner_password]
+        .into_iter()
+        .flatten()
+    {
+        *password = HIDDEN.into();
+    }
+    with_protect(read, &protect)
+}
+
+/// A request sent back as it was shown, with its passwords put back.
+fn restored(request: &str, before: Option<&str>) -> Result<String, String> {
+    let read = object(request)?;
+    let Some(mut protect) = protect_of(&read)? else {
+        return Ok(request.to_owned());
+    };
+    let hidden = Some(HIDDEN);
+    if protect.password.as_deref() != hidden && protect.owner_password.as_deref() != hidden {
+        return Ok(request.to_owned());
+    }
+    let old = before.map(object).transpose()?;
+    let old = old.map(|o| protect_of(&o)).transpose()?.flatten();
+    let old = old.ok_or("Give the password itself: there is none to keep.")?;
+    if protect.password.as_deref() == hidden {
+        protect.password = old.password;
+    }
+    if protect.owner_password.as_deref() == hidden {
+        protect.owner_password = old.owner_password;
+    }
+    with_protect(read, &protect)
+}
+
+/// A kept request as it was sent.
+fn opened(server: &Server, kept: &str) -> Result<String, String> {
+    match kept.starts_with("enc:") {
+        true => server.vault.open_sealed(kept),
+        false => Ok(kept.to_owned()),
+    }
 }
 
 fn known(server: &Server, id: &str) -> Result<Schedule, Failure> {
@@ -599,8 +698,11 @@ fn known(server: &Server, id: &str) -> Result<Schedule, Failure> {
 fn whole(server: &Server, id: &str) -> Result<Value, Failure> {
     let schedule = known(server, id)?;
     let mut value = told(&schedule)?;
+    let request = opened(server, &schedule.request)
+        .and_then(|request| hidden(&request))
+        .map_err(internal)?;
     let request: Box<RawValue> =
-        serde_json::from_str(&schedule.request).map_err(|e| internal(e.to_string()))?;
+        serde_json::from_str(&request).map_err(|e| internal(e.to_string()))?;
     value["request"] = told(&request)?;
     value["runs"] = told(&store(server)?.runs(id).map_err(internal)?)?;
     Ok(value)
@@ -628,7 +730,7 @@ async fn create(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let result = scheduler(&server, &headers).and_then(|key| {
-        let plan = planned(&server, body)?;
+        let plan = planned(&server, body, None)?;
         let id = store(&server)?
             .add_schedule(&key, &plan)
             .map_err(internal)?;
@@ -651,8 +753,9 @@ async fn replace(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let result = scheduler(&server, &headers).and_then(|key| {
-        known(&server, &id)?;
-        let plan = planned(&server, body)?;
+        let old = known(&server, &id)?;
+        let old = opened(&server, &old.request).map_err(internal)?;
+        let plan = planned(&server, body, Some(&old))?;
         store(&server)?
             .change_schedule(&id, &plan)
             .map_err(internal)?;

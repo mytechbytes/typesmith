@@ -17,7 +17,7 @@ use crate::render::ENTRY;
 use typesmith_connect::Report;
 
 /// Each step takes the database one version further.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     "
     create table versions (
         template text not null,
@@ -172,6 +172,11 @@ const MIGRATIONS: [&str; 8] = [
     );
     create index deliveries_by_status on deliveries (status, run_after);
     create index deliveries_by_source on deliveries (source);
+",
+    "
+    -- How the PDF is to be protected, sealed with the data folder's key.
+    alter table jobs add column protect text;
+    alter table batches add column protect text;
 ",
 ];
 

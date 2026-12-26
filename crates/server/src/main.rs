@@ -17,6 +17,7 @@ mod metrics;
 mod outputs;
 mod page;
 mod pool;
+mod protect;
 mod publish;
 mod render;
 mod schedule;
@@ -42,6 +43,7 @@ use crate::keys::Permissions;
 use crate::metrics::Metrics;
 use crate::outputs::Outputs;
 use crate::pool::{Limits, Pool};
+use crate::protect::Vault;
 use crate::render::{Failure, Job};
 use crate::store::{LOCAL, State, Store};
 use crate::users::Role;
@@ -198,6 +200,7 @@ async fn serve(words: &[String]) -> Result<bool, String> {
         pool,
         jobs,
         delivery,
+        vault: Vault::open(&config.data_dir)?,
         metrics: Metrics::default(),
         started: Instant::now(),
         options: arguments.named.clone(),

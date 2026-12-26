@@ -285,6 +285,7 @@ mod tests {
             path: String::new(),
             file: String::new(),
             email: String::new(),
+            password: String::new(),
         };
         let mut definition = Definition {
             connection: "c".into(),

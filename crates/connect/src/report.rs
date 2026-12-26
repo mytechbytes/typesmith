@@ -35,6 +35,8 @@ struct BatchEntry {
     name: Option<String>,
     /// The column with the addresses each record's PDF may be sent to.
     email: Option<String>,
+    /// The column with the password that opens each record's PDF.
+    password: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -139,6 +141,8 @@ pub struct Batch {
     pub name: String,
     /// The column of email addresses, empty for none.
     email: String,
+    /// The column of passwords, empty for none.
+    password: String,
 }
 
 /// The name the batch's rows go by when it is run.
@@ -403,6 +407,7 @@ fn batch(
         },
         name: entry.name.unwrap_or_default(),
         email: entry.email.unwrap_or_default(),
+        password: entry.password.unwrap_or_default(),
     })
 }
 
@@ -566,6 +571,12 @@ impl Report {
         Some(batch.email.as_str()).filter(|column| !column.is_empty())
     }
 
+    /// The column of the batch's rows that holds each record's password.
+    pub fn batch_password(&self) -> Option<&str> {
+        let batch = self.batch.as_ref()?;
+        Some(batch.password.as_str()).filter(|column| !column.is_empty())
+    }
+
     /// The report that lists a batch's records, under [`BATCH`], and the column
     /// that names them. Only what its query reads has to be given.
     pub fn batch(&self) -> Option<(Report, &str)> {
@@ -695,6 +706,9 @@ pub struct EntryDefinition {
     /// The batch's column of email addresses; kept as it is.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub email: String,
+    /// The batch's column of passwords; kept as it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
 }
 
 impl Definition {
@@ -744,6 +758,7 @@ impl Definition {
                     path: entry.path.unwrap_or_default(),
                     file: entry.file.unwrap_or_default(),
                     email: String::new(),
+                    password: String::new(),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -764,6 +779,7 @@ impl Definition {
                     path: entry.path.unwrap_or_default(),
                     file: entry.file.unwrap_or_default(),
                     email: entry.email.unwrap_or_default(),
+                    password: entry.password.unwrap_or_default(),
                 })
             })
             .transpose()?;
@@ -861,6 +877,9 @@ impl Definition {
                     entry.insert(key.into(), text(value.trim()));
                 }
             }
+            if !wanted.password.trim().is_empty() {
+                entry.insert("password".into(), text(wanted.password.trim()));
+            }
             if !wanted.email.trim().is_empty() {
                 entry.insert("email".into(), text(wanted.email.trim()));
             }
@@ -899,6 +918,7 @@ rows = \"one\"
 file = \"batch.sql\"
 name = \"no\"
 email = \"mail\"
+password = \"dob\"
 ";
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("report.toml"), manifest).unwrap();
@@ -908,6 +928,7 @@ email = \"mail\"
         let (batch, name) = report.batch().unwrap();
         assert_eq!(name, "no");
         assert_eq!(report.batch_email(), Some("mail"));
+        assert_eq!(report.batch_password(), Some("dob"));
         let given = |json: &str| serde_json::from_str::<BTreeMap<_, _>>(json).unwrap();
         assert!(batch.values(&given(r#"{"month":"May"}"#)).is_ok());
         assert!(batch.values(&given("{}")).is_err());
@@ -1046,6 +1067,7 @@ email = \"mail\"
                     path: String::new(),
                     file: "queries/invoice.sql".into(),
                     email: String::new(),
+                    password: String::new(),
                 },
                 EntryDefinition {
                     name: "items".into(),
@@ -1055,6 +1077,7 @@ email = \"mail\"
                     path: "invoices/{no}".into(),
                     file: String::new(),
                     email: String::new(),
+                    password: String::new(),
                 },
             ],
         };

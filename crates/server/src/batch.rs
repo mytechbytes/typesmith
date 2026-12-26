@@ -23,6 +23,7 @@ use crate::http::{
 };
 use crate::jobs::now;
 use crate::merge::merge;
+use crate::protect::{MISSING, Protect, applied, usable};
 use crate::render::{Failure, Kind};
 use crate::source::Params;
 use crate::store::{Store, database};
@@ -70,6 +71,7 @@ struct Request {
     records: Option<Vec<Sent>>,
     /// Who is sent the output, or each record's PDF.
     deliver: Option<Deliver>,
+    protect: Option<Protect>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +83,8 @@ struct Sent {
     /// Who is sent this record's own PDF.
     #[serde(default)]
     email: Vec<String>,
+    /// Opens this record's own PDF.
+    password: Option<String>,
 }
 
 /// A record ready to be queued.
@@ -89,15 +93,21 @@ pub struct Record {
     pub data: Option<String>,
     pub params: Option<String>,
     pub email: Vec<String>,
+    /// As sent or as the query gave it.
+    pub password: Option<String>,
+    /// How its PDF is to be protected, sealed.
+    pub protect: Option<String>,
 }
 
-/// What is to be sent for a batch.
+/// What goes with a batch and its records.
 #[derive(Default)]
-pub struct Mailing {
+pub struct Extras {
     /// Of the output.
     pub whole: Vec<Target>,
     /// Of each record's own PDF, in the records' order.
     pub records: Vec<Vec<Target>>,
+    /// How a merged PDF is to be protected, sealed.
+    pub protect: Option<String>,
 }
 
 /// A batch as it is told to whoever asks.
@@ -174,7 +184,7 @@ impl Store {
         version: &str,
         output: Output,
         records: &[Record],
-        mailing: &Mailing,
+        extras: &Extras,
     ) -> Result<String, String> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|e| format!("No random numbers: {e}"))?;
@@ -183,17 +193,18 @@ impl Store {
         let change = self.db.transaction().map_err(database)?;
         change
             .execute(
-                "insert into batches (id, key_id, template, version, output)
-                 values (?1, ?2, ?3, ?4, ?5)",
-                params![id, key, template, version, output.name()],
+                "insert into batches (id, key_id, template, version, output, protect)
+                 values (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, key, template, version, output.name(), extras.protect],
             )
             .map_err(database)?;
         {
             let mut add = change
                 .prepare(
                     "insert into jobs
-                         (id, key_id, template, version, data, params, batch, record, name)
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                         (id, key_id, template, version, data, params, batch, record, name,
+                          protect)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 )
                 .map_err(database)?;
             for (at, record) in records.iter().enumerate() {
@@ -207,15 +218,16 @@ impl Store {
                     record.params,
                     id,
                     number as i64,
-                    record.name
+                    record.name,
+                    record.protect
                 ])
                 .map_err(database)?;
-                if let Some(mails) = mailing.records.get(at) {
+                if let Some(mails) = extras.records.get(at) {
                     delivery::add(&change, &format!("{id}-{number}"), mails)?;
                 }
             }
         }
-        delivery::add(&change, &id, &mailing.whole)?;
+        delivery::add(&change, &id, &extras.whole)?;
         change.commit().map_err(database)?;
         Ok(id)
     }
@@ -324,11 +336,23 @@ impl Store {
         let status = if failure.is_some() { "failed" } else { "done" };
         self.db
             .execute(
-                "update batches set status = ?2, failure = ?3, finished = ?4
+                // Kept only while something may have to be rendered again.
+                "update batches set status = ?2, failure = ?3, finished = ?4,
+                     protect = case when ?2 = 'done' and not exists
+                         (select 1 from jobs where batch = ?1 and status <> 'done')
+                         then null else protect end
                  where id = ?1 and status = 'running'",
                 params![id, status, failure, now()],
             )
             .map(|changed| changed == 1)
+            .map_err(database)
+    }
+
+    fn batch_protect(&self, id: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row("select protect from batches where id = ?1", [id], |row| {
+                row.get(0)
+            })
             .map_err(database)
     }
 
@@ -510,7 +534,17 @@ pub async fn assemble(server: &Server, id: &str) -> Result<(), String> {
         return Ok(());
     };
     let file = kept(id, &batch.output);
-    let made = match output_of(server, id, &batch.output).await {
+    let sealed = locked()?.batch_protect(id)?;
+    let protected = async {
+        let bytes = output_of(server, id, &batch.output).await?;
+        match &sealed {
+            Some(sealed) => applied(server.vault.kept(sealed)?, bytes)
+                .await
+                .map_err(|failure| failure.message),
+            None => Ok(bytes),
+        }
+    };
+    let made = match protected.await {
         Ok(bytes) => server.jobs.outputs.put(&file, bytes).await,
         Err(error) => Err(error),
     };
@@ -572,6 +606,68 @@ fn addresses(raw: &RawValue) -> Vec<String> {
         .collect()
 }
 
+/// Whether each record is to have a password of its own.
+fn own_passwords(report: Option<&Report>, sent: Option<&[Sent]>) -> bool {
+    match sent {
+        Some(records) => records.iter().any(|r| r.password.is_some()),
+        None => report.and_then(Report::batch_password).is_some(),
+    }
+}
+
+/// What cannot be done with the protection asked for.
+fn allowed(
+    output: Output,
+    each: bool,
+    protect: Option<&Protect>,
+    own: bool,
+) -> Result<(), Failure> {
+    let refused = |message: String| Err(Failure::new(Kind::BadRequest, message));
+    if let Some(Err(message)) = protect.map(|p| p.check(own)) {
+        return refused(message);
+    }
+    if output == Output::Merged {
+        if own && protect.is_none_or(|p| p.password.is_none()) {
+            let message = "A merged PDF has one password: give protect.password, or ask for a ZIP.";
+            return refused(message.into());
+        }
+        if each && protect.is_some() {
+            let message = "To mail each record its own protected PDF, ask for a ZIP.";
+            return refused(message.into());
+        }
+    }
+    Ok(())
+}
+
+/// Sets how each record's PDF is protected. A merged PDF is protected whole,
+/// once made. A record that should have a password and has none is never
+/// rendered without one.
+fn protected(
+    server: &Server,
+    output: Output,
+    protect: Option<&Protect>,
+    own: bool,
+    records: &mut [Record],
+) -> Result<Option<String>, Failure> {
+    let keep = |p: &Protect| server.vault.keep(p).map_err(internal);
+    let whole = protect.map(keep).transpose()?;
+    if output == Output::Merged {
+        return Ok(whole);
+    }
+    for record in records {
+        record.protect = if own {
+            let mut each = protect.cloned().unwrap_or_default();
+            each.password = record.password.take().or(each.password);
+            match each.password.as_deref().is_some_and(usable) {
+                true => Some(keep(&each)?),
+                false => Some(MISSING.to_owned()),
+            }
+        } else {
+            whole.clone()
+        };
+    }
+    Ok(None)
+}
+
 /// The records the report's own query lists.
 async fn listed(
     server: &Server,
@@ -584,6 +680,7 @@ async fn listed(
         return Err(Failure::new(Kind::BadRequest, message));
     };
     let email = report.batch_email();
+    let password = report.batch_password();
     if each && email.is_none() {
         let message = "[batch] names no email column to send each record to.";
         return Err(Failure::new(Kind::BadRequest, message));
@@ -618,6 +715,10 @@ async fn listed(
                         .unwrap_or_default(),
                     None => Vec::new(),
                 },
+                password: password
+                    .and_then(|column| row.get(column))
+                    .and_then(|raw| named(raw)),
+                protect: None,
             })
         })
         .collect()
@@ -651,6 +752,8 @@ fn given(
             data: record.data.map(|d| d.get().to_owned()),
             params: params.filter(|p| p != "{}"),
             email: record.email,
+            password: record.password,
+            protect: None,
         });
     }
     Ok(records)
@@ -672,7 +775,9 @@ pub(crate) async fn accept(
     let targets = server.delivery.targets(request.deliver.as_ref(), true)?;
     let each = request.deliver.as_ref().is_some_and(|d| d.each);
     let shared = request.params.unwrap_or_default();
-    let records = match request.records {
+    let own = own_passwords(report.as_ref(), request.records.as_deref());
+    allowed(request.output, each, request.protect.as_ref(), own)?;
+    let mut records = match request.records {
         Some(sent) => given(report.as_ref(), &shared, sent)?,
         None => listed(server, report.as_ref(), &shared, each).await?,
     };
@@ -687,6 +792,13 @@ pub(crate) async fn accept(
         return Err(Failure::new(Kind::TooLarge, message));
     }
     let template = request.template;
+    let sealed = protected(
+        server,
+        request.output,
+        request.protect.as_ref(),
+        own,
+        &mut records,
+    )?;
     let mails: Vec<Vec<Target>> = records
         .iter()
         .map(|record| {
@@ -702,9 +814,10 @@ pub(crate) async fn accept(
             &version,
             request.output,
             &records,
-            &Mailing {
+            &Extras {
                 whole: targets,
                 records: mails,
+                protect: sealed,
             },
         )
         .map_err(internal)?;
@@ -720,6 +833,9 @@ pub(crate) fn check(server: &Server, body: &[u8]) -> Result<(), Failure> {
     let (_, folder) = found(server, &request.template, request.version.as_deref())?;
     let report = Report::load(&folder).map_err(|e| Failure::new(Kind::TemplateError, e))?;
     server.delivery.targets(request.deliver.as_ref(), true)?;
+    let each = request.deliver.as_ref().is_some_and(|d| d.each);
+    let own = own_passwords(report.as_ref(), request.records.as_deref());
+    allowed(request.output, each, request.protect.as_ref(), own)?;
     if request.deliver.as_ref().is_some_and(|d| d.each)
         && request.records.is_none()
         && report.as_ref().and_then(Report::batch_email).is_none()
@@ -894,6 +1010,8 @@ mod tests {
             data: Some("{}".into()),
             params: None,
             email: Vec::new(),
+            password: None,
+            protect: None,
         }
     }
 
@@ -908,7 +1026,7 @@ mod tests {
                 "1",
                 Output::Zip,
                 &[record(), record()],
-                &Mailing::default(),
+                &Extras::default(),
             )
             .unwrap();
         assert_eq!(store.waiting_records().unwrap(), 2);

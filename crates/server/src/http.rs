@@ -29,6 +29,7 @@ use crate::keys::Permissions;
 use crate::metrics::Metrics;
 use crate::page;
 use crate::pool::Pool;
+use crate::protect::{Protect, Vault, applied};
 use crate::publish::{strip, unpack};
 use crate::render::{Failure, Job, Kind, Rendered};
 use crate::schedule;
@@ -46,6 +47,7 @@ pub struct Server {
     pub max_template_bytes: usize,
     pub jobs: Jobs,
     pub delivery: Delivery,
+    pub vault: Vault,
     pub metrics: Metrics,
     pub started: Instant,
     /// The options the server was started with.
@@ -78,6 +80,7 @@ struct Request {
     params: Option<Params>,
     /// For a job: who is sent the PDF, and which webhooks are told.
     deliver: Option<Deliver>,
+    protect: Option<Protect>,
 }
 
 pub fn router(server: Arc<Server>, max_request_bytes: usize, admin_page: bool) -> Router {
@@ -249,6 +252,7 @@ struct Found {
     data: Option<String>,
     params: Option<Params>,
     deliver: Option<Deliver>,
+    protect: Option<Protect>,
 }
 
 /// The version to render, and its folder.
@@ -289,6 +293,7 @@ fn job(server: &Server, body: Result<Bytes, BytesRejection>) -> Result<Found, Fa
         data: request.data.map(|data| data.get().to_owned()),
         params: request.params,
         deliver: request.deliver,
+        protect: request.protect,
     })
 }
 
@@ -325,6 +330,7 @@ async fn rendered(
         data,
         params,
         deliver,
+        protect,
     } = match job(server, body) {
         Ok(found) => found,
         Err(failure) => return refused(failure),
@@ -333,8 +339,16 @@ async fn rendered(
         let message = "deliver is for jobs and batches.";
         return refused(Failure::new(Kind::BadRequest, message));
     }
+    if let Some(Err(message)) = protect.as_ref().map(|p| p.check(false)) {
+        return refused(Failure::new(Kind::BadRequest, message));
+    }
     let result = match source::data(&server.database, &folder, data, params).await {
-        Ok(data) => server.pool.render(&Job { folder, data }).await,
+        Ok(data) => match (server.pool.render(&Job { folder, data }).await, protect) {
+            (Ok(Rendered { pdf, warnings }), Some(protect)) => applied(protect, pdf)
+                .await
+                .map(|pdf| Rendered { pdf, warnings }),
+            (result, _) => result,
+        },
         Err(failure) => Err(failure),
     };
     let took = started.elapsed().as_millis();
@@ -607,11 +621,21 @@ pub(crate) fn checked_job(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| internal(e.to_string()))?;
+    let protect = match &found.protect {
+        Some(protect) => {
+            protect
+                .check(false)
+                .map_err(|e| Failure::new(Kind::BadRequest, e))?;
+            Some(server.vault.keep(protect).map_err(internal)?)
+        }
+        None => None,
+    };
     let wanted = Wanted {
         template: found.template,
         version: found.version,
         data: found.data,
         params,
+        protect,
     };
     Ok((wanted, targets))
 }

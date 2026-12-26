@@ -23,6 +23,8 @@ export interface EntryDefinition {
   file: string;
   /** The batch's column of email addresses. */
   email?: string;
+  /** The batch's column of passwords. */
+  password?: string;
 }
 
 export interface Definition {

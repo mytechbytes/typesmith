@@ -17,6 +17,7 @@ const SETTINGS: &str = "settings.toml";
 /// Connections an admin added, with their passwords, and the files they read.
 const CONNECTIONS: &str = "connections.json";
 const FILES: &str = crate::database::FILES;
+use crate::protect::KEY_FILE;
 
 fn add<W: Write + Seek>(zip: &mut ZipWriter<W>, path: &Path, name: &str) -> Result<(), String> {
     let failed = |e: std::io::Error| {
@@ -83,8 +84,10 @@ pub fn backup(data: &Path, to: &Path) -> Result<(), String> {
 
         let mut zip = ZipWriter::new(File::create(&part).map_err(failed)?);
         add(&mut zip, &copy, DATABASE)?;
-        if data.join(SETTINGS).is_file() {
-            add(&mut zip, &data.join(SETTINGS), SETTINGS)?;
+        for name in [SETTINGS, KEY_FILE] {
+            if data.join(name).is_file() {
+                add(&mut zip, &data.join(name), name)?;
+            }
         }
         for name in [CONNECTIONS, FILES] {
             if data.join(name).exists() {
@@ -127,6 +130,7 @@ pub fn restore(data: &Path, from: &Path) -> Result<(), String> {
             .filter(|name| {
                 name == Path::new(DATABASE)
                     || name == Path::new(SETTINGS)
+                    || name == Path::new(KEY_FILE)
                     || name == Path::new(CONNECTIONS)
                     || name.starts_with(FILES)
                     || name.starts_with("files")
@@ -135,12 +139,18 @@ pub fn restore(data: &Path, from: &Path) -> Result<(), String> {
             .ok_or(format!("{} does not belong in a backup.", entry.name()))?;
         let target = match inside == Path::new(DATABASE) {
             true => part.clone(),
-            false => data.join(inside),
+            false => data.join(&inside),
         };
         let failed = |e: std::io::Error| format!("Cannot write {}: {e}", target.display());
         std::fs::create_dir_all(target.parent().unwrap_or(data)).map_err(failed)?;
         let mut file = File::create(&target).map_err(failed)?;
         std::io::copy(&mut entry, &mut file).map_err(failed)?;
+        #[cfg(unix)]
+        if inside == Path::new(KEY_FILE) {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(failed)?;
+        }
         file.sync_all().map_err(failed)?;
     }
     std::fs::rename(&part, data.join(DATABASE))
