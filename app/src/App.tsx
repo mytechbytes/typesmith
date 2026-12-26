@@ -45,6 +45,8 @@ import { Diagnostics, PropertyForm, Structure } from "./PanelContent";
 import { DataPanel } from "./DataPanel";
 import { conditionFields, inRow, lists, parseData } from "./data";
 import { DockColumn, FloatingPanels } from "./Panels";
+import { TopBar } from "./TopBar";
+import { WindowRail } from "./WindowRail";
 import { change, clamp, defaultLayout, parseLayout, type Layout, type PanelId } from "./layout";
 import { Ribbon } from "./Ribbon";
 import { SourceView } from "./SourceView";
@@ -1637,10 +1639,15 @@ export function App() {
 
   return (
     <div className="shell">
+      <TopBar
+        search={<CommandSearch hasDocument={!!document} input={searchBox} run={runFound} />}
+        view={view}
+        hasDocument={!!document}
+        run={command}
+      />
       <Ribbon
         tab={tab}
         setTab={setTab}
-        search={<CommandSearch hasDocument={!!document} input={searchBox} run={runFound} />}
         collapsed={ribbonClosed}
         hasDocument={!!document}
         active={active}
@@ -1691,23 +1698,6 @@ export function App() {
           ),
         }}
       />
-
-      <div className="tabs" role="tablist" aria-label="Documents">
-        {snapshot.tabs.map((tab) => (
-          <div key={tab.id} className={tab.id === id ? "tab current" : "tab"}>
-            <button role="tab" aria-selected={tab.id === id} title={tab.path ?? "Not saved yet"} onClick={() => call("activate", { id: tab.id })}>
-              {tab.name}
-              {tab.dirty ? " *" : ""}
-            </button>
-            <button aria-label={`Close ${tab.name}`} title="Close" onClick={() => call("close", { id: tab.id, which: "one" })}>
-              <X size={13} />
-            </button>
-          </div>
-        ))}
-        <button aria-label="New document" title="New document" onClick={() => command("new")}>
-          <Plus size={14} />
-        </button>
-      </div>
 
       {picker === "link" && document && (
         <LinkDialog
@@ -1770,71 +1760,88 @@ export function App() {
         />
       )}
 
-      {picture && view === "design" && "picture" in picture && (
-        <PictureBar
-          title="Picture"
-          inline={picture.picture.inline}
-          align={picture.picture.align}
-          size={picture.picture.width ?? "Natural size"}
-          reset={
-            picture.picture.width === null && picture.picture.height === null
-              ? null
-              : () => changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, width: null, height: null } })
-          }
-          place={(patch) => changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, ...patch } })}
-          remove={() => changePicture({ op: "remove", at: picture.from })}
-        />
-      )}
-      {picture && view === "design" && "shape" in picture && picture.shape.kind !== "divider" && (
-        <PictureBar
-          title="Shape"
-          inline={picture.shape.inline}
-          align={picture.shape.align}
-          place={(patch) => changeShape(picture.from, { ...picture.shape, ...patch })}
-          remove={() => onDocument("component", { op: { op: "remove", at: picture.from, keep: false } })}
-        />
-      )}
-
-      {table && view === "design" && !picture && <TableBar table={table} change={changeTable} selection={across.current} />}
-
-      {missing.length > 0 && document && (
-        <PackageBar missing={missing} busy={downloading} download={downloadPackages} />
-      )}
-
-      {region && document && (
-        <HeaderBar
-          region={region}
-          regions={headers.regions}
-          section={laid[editing]?.section ?? 0}
-          variants={(first, even) => reshape({ op: "set", first, even })}
-          link={(on, first, even) => reshape(on ? { op: "remove" } : { op: "set", first, even })}
-          insert={number}
-          remove={() => onDocument("header", { op: { op: "remove" }, section: 0, cursor: 0 })}
-          close={() => leave()}
-        />
-      )}
-
-      {finding && document && view === "design" && (
-        <FindBar
-          id={id}
-          text={document.text}
-          selection={lines.current}
-          pages={pages.length}
-          show={(match) => select(match.from, match.to)}
-          replace={replaceText}
-          goToPage={(number) => {
-            const first = pages[number - 1]?.glyphs[0];
-            if (first) place(first.start);
-          }}
-          close={() => setFinding(false)}
-        />
-      )}
-
       <div
         className={["work", sideBySide && "across", grid && "grid"].filter(Boolean).join(" ")}
         style={{ "--grid": `${gridStep * RULER_CM * scale}px` } as CSSProperties}
       >
+        <WindowRail layout={layout} toggle={panel} />
         <DockColumn side="left" {...panels} />
+        <div className="center">
+          <div className="tabs" role="tablist" aria-label="Documents">
+            {snapshot.tabs.map((tab) => (
+              <div key={tab.id} className={tab.id === id ? "tab current" : "tab"}>
+                <button role="tab" aria-selected={tab.id === id} title={tab.path ?? "Not saved yet"} onClick={() => call("activate", { id: tab.id })}>
+                  {tab.name}
+                  {tab.dirty ? " *" : ""}
+                </button>
+                <button aria-label={`Close ${tab.name}`} title="Close" onClick={() => call("close", { id: tab.id, which: "one" })}>
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
+            <button aria-label="New document" title="New document" onClick={() => command("new")}>
+              <Plus size={14} />
+            </button>
+          </div>
+          {picture && view === "design" && "picture" in picture && (
+            <PictureBar
+              title="Picture"
+              inline={picture.picture.inline}
+              align={picture.picture.align}
+              size={picture.picture.width ?? "Natural size"}
+              reset={
+                picture.picture.width === null && picture.picture.height === null
+                  ? null
+                  : () => changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, width: null, height: null } })
+              }
+              place={(patch) => changePicture({ op: "change", at: picture.from, picture: { ...picture.picture, ...patch } })}
+              remove={() => changePicture({ op: "remove", at: picture.from })}
+            />
+          )}
+          {picture && view === "design" && "shape" in picture && picture.shape.kind !== "divider" && (
+            <PictureBar
+              title="Shape"
+              inline={picture.shape.inline}
+              align={picture.shape.align}
+              place={(patch) => changeShape(picture.from, { ...picture.shape, ...patch })}
+              remove={() => onDocument("component", { op: { op: "remove", at: picture.from, keep: false } })}
+            />
+          )}
+
+          {table && view === "design" && !picture && <TableBar table={table} change={changeTable} selection={across.current} />}
+
+          {missing.length > 0 && document && (
+            <PackageBar missing={missing} busy={downloading} download={downloadPackages} />
+          )}
+
+          {region && document && (
+            <HeaderBar
+              region={region}
+              regions={headers.regions}
+              section={laid[editing]?.section ?? 0}
+              variants={(first, even) => reshape({ op: "set", first, even })}
+              link={(on, first, even) => reshape(on ? { op: "remove" } : { op: "set", first, even })}
+              insert={number}
+              remove={() => onDocument("header", { op: { op: "remove" }, section: 0, cursor: 0 })}
+              close={() => leave()}
+            />
+          )}
+
+          {finding && document && view === "design" && (
+            <FindBar
+              id={id}
+              text={document.text}
+              selection={lines.current}
+              pages={pages.length}
+              show={(match) => select(match.from, match.to)}
+              replace={replaceText}
+              goToPage={(number) => {
+                const first = pages[number - 1]?.glyphs[0];
+                if (first) place(first.start);
+              }}
+              close={() => setFinding(false)}
+            />
+          )}
         {!document ? (
           <main className="welcome">
             <h1>No document is open</h1>
@@ -1955,6 +1962,7 @@ export function App() {
             }}
           />
         )}
+        </div>
         <DockColumn side="right" {...panels} />
       </div>
       <FloatingPanels {...panels} />
@@ -1979,12 +1987,6 @@ export function App() {
         {tracked.on && <span>Tracking text changes (formatting and objects are not tracked)</span>}
         <span>{refresh === null ? "" : `Refresh ${refresh} ms`}</span>
         <span className="end">
-          <button aria-pressed={view === "design"} onClick={() => command("design")}>
-            Design
-          </button>
-          <button aria-pressed={view === "source"} onClick={() => command("source")}>
-            Source
-          </button>
           <button onClick={() => command("fitWidth")} disabled={view !== "design"}>
             Fit width
           </button>

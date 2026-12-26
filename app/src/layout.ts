@@ -36,7 +36,7 @@ const floating = { minimized: false, x: 160, y: 180, width: 280, height: 260 };
 
 export const defaultLayout: Layout = {
   left: 240,
-  right: 250,
+  right: 230,
   panels: {
     structure: { ...floating, visible: true, dock: "left" },
     diagnostics: { ...floating, visible: false, dock: "left" },
@@ -51,8 +51,18 @@ export const defaultLayout: Layout = {
   },
 };
 
+/** Applies a change. A side holds one window at a time, so the window it lands on replaces what was there. */
 export function change(layout: Layout, id: PanelId, patch: Partial<Panel>): Layout {
-  return { ...layout, panels: { ...layout.panels, [id]: { ...layout.panels[id], ...patch } } };
+  const next = { ...layout.panels[id], ...patch };
+  const panels = { ...layout.panels, [id]: next };
+  if (next.visible && next.dock !== "float") {
+    for (const other of Object.keys(panels) as PanelId[]) {
+      if (other !== id && panels[other].visible && panels[other].dock === next.dock) {
+        panels[other] = { ...panels[other], visible: false };
+      }
+    }
+  }
+  return { ...layout, panels };
 }
 
 export const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -80,7 +90,7 @@ export function parseLayout(stored: string | null): Layout {
       height: clamp(number(found.height, base.height), 120, 800),
     };
   };
-  return {
+  return onePerSide({
     left: clamp(number(saved?.left, defaultLayout.left), 160, 480),
     right: clamp(number(saved?.right, defaultLayout.right), 160, 480),
     panels: {
@@ -95,5 +105,18 @@ export function parseLayout(stored: string | null): Layout {
       changes: panel("changes"),
       proof: panel("proof"),
     },
-  };
+  });
+}
+
+/** A layout stored by an earlier version may have several windows on a side; the first stays. */
+function onePerSide(layout: Layout): Layout {
+  const taken = new Set<Dock>();
+  const panels = { ...layout.panels };
+  for (const id of Object.keys(panels) as PanelId[]) {
+    const { visible, dock } = panels[id];
+    if (!visible || dock === "float") continue;
+    if (taken.has(dock)) panels[id] = { ...panels[id], visible: false };
+    else taken.add(dock);
+  }
+  return { ...layout, panels };
 }

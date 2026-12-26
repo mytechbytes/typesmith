@@ -13,11 +13,9 @@ interface Props {
   custom: Record<string, ReactNode>;
   tab: string;
   setTab: (tab: string) => void;
-  /** Sits at the end of the tab row. */
-  search: ReactNode;
 }
 
-export function Ribbon({ collapsed, hasDocument, active, run, custom, tab, setTab, search }: Props) {
+export function Ribbon({ collapsed, hasDocument, active, run, custom, tab, setTab }: Props) {
   return (
     <div className="ribbon">
       <nav role="tablist" aria-label="Ribbon">
@@ -34,7 +32,6 @@ export function Ribbon({ collapsed, hasDocument, active, run, custom, tab, setTa
             {name}
           </button>
         ))}
-        {search}
         <button className="collapse" title={collapsed ? "Expand ribbon" : "Collapse ribbon"} aria-label="Collapse or expand ribbon" onClick={() => run("ribbon")}>
           {collapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
         </button>

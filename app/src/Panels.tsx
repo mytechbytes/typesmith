@@ -59,14 +59,14 @@ function Frame({ id, layout, setLayout, content }: Props & { id: PanelId }) {
           aria-label={`${panel.minimized ? "Restore" : "Minimize"} ${titles[id]}`}
           onClick={() => set({ minimized: !panel.minimized })}
         >
-          {panel.minimized ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+          {panel.minimized ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
         </button>
         <strong>{titles[id]}</strong>
-        {button("Dock left", "left", <PanelLeft size={14} />)}
-        {button("Float", "float", <PictureInPicture2 size={14} />)}
-        {button("Dock right", "right", <PanelRight size={14} />)}
+        {button("Dock left", "left", <PanelLeft size={13} />)}
+        {button("Float", "float", <PictureInPicture2 size={13} />)}
+        {button("Dock right", "right", <PanelRight size={13} />)}
         <button title="Hide" aria-label={`Hide ${titles[id]}`} onClick={() => set({ visible: false })}>
-          <X size={14} />
+          <X size={13} />
         </button>
       </header>
       {!panel.minimized && <div className="body">{content[id]}</div>}
