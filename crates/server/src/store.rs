@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use typesmith_engine::data_setup;
 
 use crate::render::ENTRY;
-use crate::report::Report;
+use typesmith_connect::Report;
 
 /// Each step takes the database one version further.
 const MIGRATIONS: [&str; 5] = [

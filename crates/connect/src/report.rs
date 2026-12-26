@@ -1,4 +1,5 @@
-//! `report.toml`: the queries that make a report's data, and its parameters.
+//! `report.toml`: the connection a report reads, what it reads from it, and its
+//! parameters. Studio and the server run it with the same code.
 //!
 //! A query is written with `:name` for a parameter, and `:query.column` for a
 //! value of an earlier query that returns one row. Values are sent to the
@@ -7,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use typesmith_engine::is_date;
 
@@ -22,9 +23,9 @@ struct Manifest {
     queries: toml::Table,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub enum ParamKind {
     Text,
     Number,
     Boolean,
@@ -35,13 +36,13 @@ enum Kind {
 #[serde(deny_unknown_fields)]
 struct ParamEntry {
     #[serde(rename = "type")]
-    kind: Kind,
+    kind: ParamKind,
     #[serde(default)]
     required: bool,
     default: Option<toml::Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Rows {
     /// Exactly one row, given as an object.
@@ -53,8 +54,13 @@ pub enum Rows {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QueryEntry {
-    file: String,
+    /// A file of SQL, for a database.
+    file: Option<String>,
     rows: Rows,
+    /// Where the rows are in what a file or web address gives.
+    records: Option<String>,
+    /// Added to a web connection's address.
+    path: Option<String>,
 }
 
 /// Where a placeholder's value comes from.
@@ -68,15 +74,17 @@ pub enum Source {
 pub struct Query {
     pub name: String,
     pub rows: Rows,
-    /// With `$1`, `$2` … in place of the names.
-    pub sql: String,
+    /// With `$1`, `$2` … in place of the names. None for a file or web address.
+    pub sql: Option<String>,
     pub sources: Vec<Source>,
+    pub records: String,
+    pub path: String,
 }
 
 #[derive(Debug)]
 struct Param {
     name: String,
-    kind: Kind,
+    kind: ParamKind,
     required: bool,
     default: Option<Value>,
 }
@@ -238,49 +246,70 @@ fn placeholders(sql: &str) -> Result<(String, Vec<Source>), String> {
 }
 
 /// A default written in the manifest.
-fn defaulted(kind: Kind, value: &toml::Value) -> Option<Value> {
+fn defaulted(kind: ParamKind, value: &toml::Value) -> Option<Value> {
     let text = match (kind, value) {
-        (Kind::Text, toml::Value::String(s)) => s.clone(),
-        (Kind::Date, toml::Value::String(s)) if is_date(s) => s.clone(),
-        (Kind::Date, toml::Value::Datetime(d)) if is_date(&d.to_string()) => d.to_string(),
-        (Kind::Number, toml::Value::Integer(n)) => n.to_string(),
-        (Kind::Number, toml::Value::Float(n)) if n.is_finite() => n.to_string(),
-        (Kind::Boolean, toml::Value::Boolean(b)) => b.to_string(),
+        (ParamKind::Text, toml::Value::String(s)) => s.clone(),
+        (ParamKind::Date, toml::Value::String(s)) if is_date(s) => s.clone(),
+        (ParamKind::Date, toml::Value::Datetime(d)) if is_date(&d.to_string()) => d.to_string(),
+        (ParamKind::Number, toml::Value::Integer(n)) => n.to_string(),
+        (ParamKind::Number, toml::Value::Float(n)) if n.is_finite() => n.to_string(),
+        (ParamKind::Boolean, toml::Value::Boolean(b)) => b.to_string(),
         _ => return None,
     };
     let json = match kind {
-        Kind::Text | Kind::Date => serde_json::to_string(&text).ok()?,
-        Kind::Number | Kind::Boolean => text.clone(),
+        ParamKind::Text | ParamKind::Date => serde_json::to_string(&text).ok()?,
+        ParamKind::Number | ParamKind::Boolean => text.clone(),
     };
     Some(Value { text, json })
 }
 
 /// A value sent with a request. Numbers keep the digits they were sent with.
-fn sent(kind: Kind, raw: &RawValue) -> Option<Value> {
+fn sent(kind: ParamKind, raw: &RawValue) -> Option<Value> {
     let json = raw.get().to_owned();
     let text = match kind {
-        Kind::Text => serde_json::from_str(&json).ok()?,
-        Kind::Date => serde_json::from_str::<String>(&json)
+        ParamKind::Text => serde_json::from_str(&json).ok()?,
+        ParamKind::Date => serde_json::from_str::<String>(&json)
             .ok()
             .filter(|d| is_date(d))?,
-        Kind::Number => json
+        ParamKind::Number => json
             .starts_with(|c: char| c == '-' || c.is_ascii_digit())
             .then(|| json.clone())?,
-        Kind::Boolean => matches!(json.as_str(), "true" | "false").then(|| json.clone())?,
+        ParamKind::Boolean => matches!(json.as_str(), "true" | "false").then(|| json.clone())?,
     };
     Some(Value { text, json })
 }
 
 impl Report {
-    /// The report of a template folder, `None` if it has no queries.
+    /// The report of a template folder, `None` if it has none.
     pub fn load(folder: &Path) -> Result<Option<Self>, String> {
-        let text = match std::fs::read_to_string(folder.join(MANIFEST)) {
+        Self::load_named(folder, MANIFEST)
+    }
+
+    /// The same, from a manifest of another name.
+    pub fn load_named(folder: &Path, manifest: &str) -> Result<Option<Self>, String> {
+        let text = match std::fs::read_to_string(folder.join(manifest)) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("Cannot read {MANIFEST}: {e}")),
+            Err(e) => return Err(format!("Cannot read {manifest}: {e}")),
         };
-        let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("{MANIFEST}: {e}"))?;
         let inside = folder.canonicalize().map_err(|e| e.to_string())?;
+        Self::parse(&text, |file| {
+            let unreadable = |e| format!("Cannot read {file}: {e}");
+            let path = folder.join(file).canonicalize().map_err(unreadable)?;
+            if !path.starts_with(&inside) {
+                return Err(format!("{file} is outside the template."));
+            }
+            std::fs::read_to_string(path).map_err(unreadable)
+        })
+        .map(Some)
+    }
+
+    /// Reads a manifest, with `read` giving the text of the files it names.
+    pub fn parse(
+        text: &str,
+        read: impl Fn(&str) -> Result<String, String>,
+    ) -> Result<Self, String> {
+        let manifest: Manifest = toml::from_str(text).map_err(|e| format!("{MANIFEST}: {e}"))?;
 
         let mut params = Vec::new();
         for (name, entry) in manifest.params {
@@ -314,16 +343,15 @@ impl Report {
             if params.iter().any(|p| p.name == name) {
                 return Err(format!("{name} is both a parameter and a query."));
             }
-            let unreadable = |e| format!("Cannot read {}: {e}", entry.file);
-            let file = folder
-                .join(&entry.file)
-                .canonicalize()
-                .map_err(unreadable)?;
-            if !file.starts_with(&inside) {
-                return Err(format!("{} is outside the template.", entry.file));
-            }
-            let text = std::fs::read_to_string(file).map_err(unreadable)?;
-            let (sql, sources) = placeholders(&text).map_err(|e| format!("{}: {e}", entry.file))?;
+            let (sql, sources) = match &entry.file {
+                Some(file) => {
+                    let (sql, sources) =
+                        placeholders(&read(file)?).map_err(|e| format!("{file}: {e}"))?;
+                    (Some(sql), sources)
+                }
+                None => (None, Vec::new()),
+            };
+            let file = entry.file.as_deref().unwrap_or_default();
             for source in &sources {
                 let known = match source {
                     Source::Param(p) => params.iter().any(|known| known.name == *p),
@@ -338,7 +366,7 @@ impl Report {
                             format!("{query} is not an earlier query of one row")
                         }
                     };
-                    return Err(format!("{}: {what}.", entry.file));
+                    return Err(format!("{file}: {what}."));
                 }
             }
             queries.push(Query {
@@ -346,16 +374,18 @@ impl Report {
                 rows: entry.rows,
                 sql,
                 sources,
+                records: entry.records.unwrap_or_default(),
+                path: entry.path.unwrap_or_default(),
             });
         }
         if queries.is_empty() {
             return Err(format!("{MANIFEST} has no queries."));
         }
-        Ok(Some(Self {
+        Ok(Self {
             connection: manifest.connection,
             params,
             queries,
-        }))
+        })
     }
 
     /// Each parameter, with a value to show where it goes.
@@ -364,10 +394,10 @@ impl Report {
             .iter()
             .map(|p| {
                 let (kind, sample) = match p.kind {
-                    Kind::Text => ("text", "\"text\""),
-                    Kind::Number => ("number", "0"),
-                    Kind::Boolean => ("boolean", "false"),
-                    Kind::Date => ("date", "\"2026-01-31\""),
+                    ParamKind::Text => ("text", "\"text\""),
+                    ParamKind::Number => ("number", "0"),
+                    ParamKind::Boolean => ("boolean", "false"),
+                    ParamKind::Date => ("date", "\"2026-01-31\""),
                 };
                 let value = p.default.as_ref().map_or(sample, |d| d.json.as_str());
                 Parameter {
@@ -399,10 +429,10 @@ impl Report {
                     None => problems.push(format!(
                         "Parameter {name} must be {}.",
                         match param.kind {
-                            Kind::Text => "text",
-                            Kind::Number => "a number",
-                            Kind::Boolean => "true or false",
-                            Kind::Date => "a date written as 2026-12-23",
+                            ParamKind::Text => "text",
+                            ParamKind::Number => "a number",
+                            ParamKind::Boolean => "true or false",
+                            ParamKind::Date => "a date written as 2026-12-23",
                         }
                     )),
                 },
@@ -417,6 +447,175 @@ impl Report {
             true => Ok(values),
             false => Err(problems),
         }
+    }
+}
+
+/// A report's data as it is edited: the manifest with its SQL in it.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Definition {
+    pub connection: String,
+    #[serde(default)]
+    pub params: Vec<ParamDefinition>,
+    #[serde(default)]
+    pub entries: Vec<EntryDefinition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParamDefinition {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: ParamKind,
+    #[serde(default)]
+    pub required: bool,
+    /// As typed; empty for none.
+    #[serde(default)]
+    pub default: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntryDefinition {
+    pub name: String,
+    pub rows: Rows,
+    #[serde(default)]
+    pub sql: String,
+    #[serde(default)]
+    pub records: String,
+    #[serde(default)]
+    pub path: String,
+    /// The SQL file it was read from, kept when written again.
+    #[serde(default)]
+    pub file: String,
+}
+
+impl Definition {
+    /// Reads a manifest and its SQL files for editing. `None` if there is none.
+    pub fn read(folder: &Path, manifest: &str) -> Result<Option<Self>, String> {
+        // Checked first, so that nothing outside the folder is read.
+        if Report::load_named(folder, manifest)?.is_none() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(folder.join(manifest))
+            .map_err(|e| format!("Cannot read {manifest}: {e}"))?;
+        let read: Manifest = toml::from_str(&text).map_err(|e| format!("{manifest}: {e}"))?;
+        let params = read
+            .params
+            .into_iter()
+            .map(|(name, entry)| {
+                let entry: ParamEntry = entry.try_into().map_err(|e| format!("{name}: {e}"))?;
+                let default = entry
+                    .default
+                    .as_ref()
+                    .and_then(|v| defaulted(entry.kind, v))
+                    .map(|v| v.text)
+                    .unwrap_or_default();
+                Ok(ParamDefinition {
+                    name,
+                    kind: entry.kind,
+                    required: entry.required,
+                    default,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        let entries = read
+            .queries
+            .into_iter()
+            .map(|(name, entry)| {
+                let entry: QueryEntry = entry.try_into().map_err(|e| format!("{name}: {e}"))?;
+                let sql = match &entry.file {
+                    Some(file) => std::fs::read_to_string(folder.join(file))
+                        .map_err(|e| format!("Cannot read {file}: {e}"))?,
+                    None => String::new(),
+                };
+                Ok(EntryDefinition {
+                    name,
+                    rows: entry.rows,
+                    sql,
+                    records: entry.records.unwrap_or_default(),
+                    path: entry.path.unwrap_or_default(),
+                    file: entry.file.unwrap_or_default(),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Some(Self {
+            connection: read.connection,
+            params,
+            entries,
+        }))
+    }
+
+    /// The manifest, and each SQL file it names, checked as a whole. New SQL
+    /// files go in the folder `queries`.
+    pub fn written(&self, queries: &str) -> Result<(String, Vec<(String, String)>), String> {
+        let text = |value: &str| toml::Value::from(value);
+        let mut params = toml::Table::new();
+        for param in &self.params {
+            let mut entry = toml::Table::new();
+            let kind = toml::Value::try_from(param.kind).map_err(|e| e.to_string())?;
+            entry.insert("type".into(), kind);
+            if param.required {
+                entry.insert("required".into(), true.into());
+            }
+            let given = param.default.trim();
+            if !given.is_empty() {
+                let wrong = || format!("The default of {} does not suit its type.", param.name);
+                let value = match param.kind {
+                    ParamKind::Text | ParamKind::Date => text(given),
+                    ParamKind::Number => match given.parse::<i64>() {
+                        Ok(whole) => whole.into(),
+                        Err(_) => given.parse::<f64>().map_err(|_| wrong())?.into(),
+                    },
+                    ParamKind::Boolean => given.parse::<bool>().map_err(|_| wrong())?.into(),
+                };
+                entry.insert("default".into(), value);
+            }
+            if params.insert(param.name.clone(), entry.into()).is_some() {
+                return Err(format!("{} is there twice.", param.name));
+            }
+        }
+        let mut entries = toml::Table::new();
+        let mut files = Vec::new();
+        for wanted in &self.entries {
+            if !is_identifier(&wanted.name) {
+                return Err(format!(
+                    "\"{}\" cannot be a name: use letters, digits and _.",
+                    wanted.name
+                ));
+            }
+            let mut entry = toml::Table::new();
+            if !wanted.sql.trim().is_empty() {
+                let file = match wanted.file.is_empty() {
+                    true => format!("{queries}/{}.sql", wanted.name),
+                    false => wanted.file.clone(),
+                };
+                entry.insert("file".into(), text(&file));
+                files.push((file, format!("{}\n", wanted.sql.trim_end())));
+            }
+            let rows = toml::Value::try_from(wanted.rows).map_err(|e| e.to_string())?;
+            entry.insert("rows".into(), rows);
+            for (key, value) in [("records", &wanted.records), ("path", &wanted.path)] {
+                if !value.trim().is_empty() {
+                    entry.insert(key.into(), text(value.trim()));
+                }
+            }
+            if entries.insert(wanted.name.clone(), entry.into()).is_some() {
+                return Err(format!("{} is there twice.", wanted.name));
+            }
+        }
+        let mut manifest = toml::Table::new();
+        manifest.insert("connection".into(), text(&self.connection));
+        if !params.is_empty() {
+            manifest.insert("params".into(), params.into());
+        }
+        manifest.insert("queries".into(), entries.into());
+        let manifest = toml::to_string(&manifest).map_err(|e| e.to_string())?;
+        Report::parse(&manifest, |name| {
+            files
+                .iter()
+                .find(|(file, _)| file == name)
+                .map(|(_, sql)| sql.clone())
+                .ok_or(format!("Cannot read {name}."))
+        })?;
+        Ok((manifest, files))
     }
 }
 
@@ -494,5 +693,49 @@ mod tests {
         assert_eq!(exact[1].1.json, "45250.50");
         let wrong = report.values(&given(r#"{"rate":"1","on":"today","x":1}"#));
         assert_eq!(wrong.unwrap_err().len(), 4);
+    }
+
+    #[test]
+    fn a_definition_is_written_and_read_back() {
+        let definition = Definition {
+            connection: "billing".into(),
+            params: vec![ParamDefinition {
+                name: "no".into(),
+                kind: ParamKind::Number,
+                required: true,
+                default: "7".into(),
+            }],
+            entries: vec![
+                EntryDefinition {
+                    name: "invoice".into(),
+                    rows: Rows::One,
+                    sql: "select * from invoices where no = :no\n".into(),
+                    records: String::new(),
+                    path: String::new(),
+                    file: "queries/invoice.sql".into(),
+                },
+                EntryDefinition {
+                    name: "items".into(),
+                    rows: Rows::Many,
+                    sql: String::new(),
+                    records: "data.items".into(),
+                    path: "invoices/{no}".into(),
+                    file: String::new(),
+                },
+            ],
+        };
+        let (manifest, files) = definition.written("queries").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("queries")).unwrap();
+        std::fs::write(folder.path().join(MANIFEST), manifest).unwrap();
+        for (file, sql) in files {
+            std::fs::write(folder.path().join(file), sql).unwrap();
+        }
+        let read = Definition::read(folder.path(), MANIFEST).unwrap();
+        assert_eq!(read, Some(definition.clone()));
+
+        let mut wrong = definition;
+        wrong.entries[0].sql = "select :who".into();
+        assert!(wrong.written("queries").unwrap_err().contains(":who"));
     }
 }

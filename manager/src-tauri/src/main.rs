@@ -32,7 +32,7 @@ fn address(server: &str, path: &str) -> Result<String, String> {
     Ok(format!("{server}{path}"))
 }
 
-fn send(url: &str, key: &str, method: &str, body: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+fn send(url: &str, key: &str, method: &str, body: Option<&[u8]>) -> Result<(u16, Vec<u8>), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(60))
         // A redirect would send the key somewhere that was not typed.
@@ -42,7 +42,7 @@ fn send(url: &str, key: &str, method: &str, body: Option<&str>) -> Result<(u16, 
         .request(method, url)
         .set("Authorization", &format!("Bearer {}", key.trim()));
     let answered = match body {
-        Some(body) => request.send_string(body),
+        Some(body) => request.send_bytes(body),
         None => request.call(),
     };
     let response = match answered {
@@ -68,7 +68,7 @@ fn request(
     body: Option<String>,
 ) -> Result<Answer, String> {
     let url = address(&server, &path)?;
-    let (status, bytes) = send(&url, &key, &method, body.as_deref())?;
+    let (status, bytes) = send(&url, &key, &method, body.as_deref().map(str::as_bytes))?;
     Ok(Answer {
         status,
         body: String::from_utf8_lossy(&bytes).into_owned(),
@@ -88,7 +88,7 @@ fn save_pdf(
 ) -> Result<Option<Answer>, String> {
     let url = address(&server, &path)?;
     let method = if body.is_some() { "POST" } else { "GET" };
-    let (status, pdf) = send(&url, &key, method, body.as_deref())?;
+    let (status, pdf) = send(&url, &key, method, body.as_deref().map(str::as_bytes))?;
     if status != 200 {
         return Ok(Some(Answer {
             status,
@@ -110,10 +110,29 @@ fn save_pdf(
         .map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
+/// Sends a chosen file to the server. The file's bytes are the request's body,
+/// and where it goes is in its headers.
+#[tauri::command(async)]
+fn upload(request: tauri::ipc::Request) -> Result<Answer, String> {
+    let tauri::ipc::InvokeBody::Raw(file) = request.body() else {
+        return Err("There is no file.".into());
+    };
+    let header = |name: &str| {
+        let found = request.headers().get(name).and_then(|v| v.to_str().ok());
+        found.ok_or(format!("The {name} is missing."))
+    };
+    let url = address(header("server")?, header("path")?)?;
+    let (status, bytes) = send(&url, header("key")?, "POST", Some(file))?;
+    Ok(Answer {
+        status,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![request, save_pdf])
+        .invoke_handler(tauri::generate_handler![request, save_pdf, upload])
         .run(tauri::generate_context!())
         .expect("TypeSmith Server Manager could not start");
 }

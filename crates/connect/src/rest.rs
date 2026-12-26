@@ -4,6 +4,7 @@ use reqwest::{Client, Method, redirect};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::report::Value as Value_;
 use crate::{Headers, MAX_BYTES};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,7 +46,7 @@ fn get() -> String {
 }
 
 /// The part of an answer named by a dotted path.
-fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+pub fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.')
         .filter(|part| !part.is_empty())
         .try_fold(value, |value, part| match value {
@@ -54,7 +55,64 @@ fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
         })
 }
 
+/// A value as part of a web address, where it cannot change what is asked for.
+fn encoded(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' => (b as char).into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 impl Rest {
+    /// This connection as one entry of a report asks it: `path` added to the
+    /// address, and `{name}` in either, or in the body, given its value. A
+    /// value never changes the server that is asked.
+    pub(crate) fn asking(&self, path: &str, values: &[(String, Value_)]) -> Result<Rest, String> {
+        let mut url = self.url.trim().to_owned();
+        let server = |url: &str| {
+            url.split_once("://")
+                .map_or(url, |(_, rest)| {
+                    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+                })
+                .to_owned()
+        };
+        if server(&url).contains('{') {
+            return Err("A parameter cannot be part of the server's name.".into());
+        }
+        if !path.is_empty() {
+            let (base, query) = url
+                .split_once('?')
+                .map_or((url.as_str(), None), |(b, q)| (b, Some(q)));
+            let mut joined = format!(
+                "{}/{}",
+                base.trim_end_matches('/'),
+                path.trim_start_matches('/')
+            );
+            if let Some(query) = query {
+                let joiner = if joined.contains('?') { '&' } else { '?' };
+                joined = format!("{joined}{joiner}{query}");
+            }
+            url = joined;
+        }
+        let mut body = self.body.clone();
+        for (name, value) in values {
+            let written = format!("{{{name}}}");
+            // Encoded or not, these step out of the address.
+            if url.contains(&written) && matches!(value.text.as_str(), "." | "..") {
+                return Err(format!("{name} cannot be . or .. in an address."));
+            }
+            url = url.replace(&written, &encoded(&value.text));
+            body = body.replace(&written, &value.json);
+        }
+        Ok(Rest {
+            url,
+            body,
+            ..self.clone()
+        })
+    }
+
     pub(crate) async fn fetch(&self, secret: Option<&str>) -> Result<Value, String> {
         let url = self.url.trim();
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -148,6 +206,27 @@ mod tests {
             body: String::new(),
             records: records.into(),
         }
+    }
+
+    #[test]
+    fn a_value_cannot_change_where_it_is_asked() {
+        let values = vec![(
+            "no".to_owned(),
+            Value_ {
+                text: "../x?a=1&b#".into(),
+                json: "\"q\"".into(),
+            },
+        )];
+        let mut asked = rest("https://api.example.com/v1?key=1".into(), Auth::None, "");
+        asked.body = "{\"no\": {no}}".into();
+        let asked = asked.asking("invoices/{no}", &values).unwrap();
+        assert_eq!(
+            asked.url,
+            "https://api.example.com/v1/invoices/%2E%2E%2Fx%3Fa%3D1%26b%23?key=1"
+        );
+        assert_eq!(asked.body, "{\"no\": \"q\"}");
+        let host = rest("https://{no}.example.com/".into(), Auth::None, "");
+        assert!(host.asking("", &values).is_err());
     }
 
     #[tokio::test]

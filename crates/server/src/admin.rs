@@ -10,9 +10,10 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path as Parts, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use typesmith_connect::Source;
 
 use crate::config::{self, Config, EDITABLE};
 use crate::http::{Server, answered, parsed, permitted, rejected, store};
@@ -46,6 +47,15 @@ pub fn routes() -> Router<Arc<Server>> {
             get(settings).patch(change_settings),
         )
         .route("/api/v1/admin/restart", post(restart))
+        .route("/api/v1/admin/connections", get(connections))
+        .route(
+            "/api/v1/admin/connections/{name}",
+            put(save_connection).delete(delete_connection),
+        )
+        .route(
+            "/api/v1/admin/connections/{name}/test",
+            post(test_connection),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
@@ -88,6 +98,79 @@ fn told<T: serde::Serialize>(value: &T) -> Result<Value, Failure> {
 /// The settings as they would be after a restart.
 fn next(server: &Server) -> Result<Config, Failure> {
     Config::load(|name| server.option(name)).map_err(internal)
+}
+
+fn listed(server: &Server) -> Result<Value, Failure> {
+    let list = server.database.list().map_err(internal)?;
+    Ok(json!({ "connections": told(&list)? }))
+}
+
+async fn connections(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    answered(admin(&server, &headers).and_then(|_| listed(&server)))
+}
+
+#[derive(Deserialize)]
+struct SavedConnection {
+    source: Source,
+    /// The one kept is used if not given.
+    secret: Option<String>,
+}
+
+/// Takes effect at once.
+async fn save_connection(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        let SavedConnection { source, secret } = body_of(body)?;
+        server
+            .database
+            .save(&name, source, secret)
+            .map_err(refused)?;
+        println!("admin key={key} save connection={name}");
+        listed(&server)
+    }))
+}
+
+async fn delete_connection(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+) -> Response {
+    answered(admin(&server, &headers).and_then(|key| {
+        server.database.delete(&name).map_err(refused)?;
+        println!("admin key={key} delete connection={name}");
+        listed(&server)
+    }))
+}
+
+#[derive(Deserialize)]
+struct Trial {
+    /// The saved connection if not given.
+    source: Option<Source>,
+    secret: Option<String>,
+}
+
+async fn test_connection(
+    State(server): State<Arc<Server>>,
+    Parts(name): Parts<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let tried = async {
+        let key = admin(&server, &headers)?;
+        let Trial { source, secret } = body_of(body)?;
+        println!("admin key={key} test connection={name}");
+        server
+            .database
+            .try_out(&name, source, secret)
+            .await
+            .map_err(refused)?;
+        Ok(json!({ "works": true }))
+    };
+    answered(tried.await)
 }
 
 async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {

@@ -15,7 +15,6 @@ mod page;
 mod pool;
 mod publish;
 mod render;
-mod report;
 mod source;
 mod store;
 mod users;
@@ -64,7 +63,7 @@ Usage:
   typesmith-server job cancel <id>
   typesmith-server backup <file.zip>
   typesmith-server restore <file.zip>
-  typesmith-server render <template folder> [--data <file.json> | --params <file.json>] -o <file.pdf>
+  typesmith-server render <template folder or report file> [--data <file.json> | --params <file.json>] -o <file.pdf> [--data-dir <folder>]
 
 Settings come from config.toml here, or the file --config names. An option
 takes the place of the same setting in the file.
@@ -118,7 +117,12 @@ impl Arguments {
 
 fn database(config: &Config) -> Result<Database, String> {
     let timeout = Duration::from_secs(config.timeout_seconds as u64);
-    Database::new(&config.connections, timeout, config.max_rows)
+    Database::new(
+        &config.connections,
+        &config.data_dir,
+        timeout,
+        config.max_rows,
+    )
 }
 
 fn pool(config: &Config, workers: usize) -> Result<Pool, String> {
@@ -523,13 +527,14 @@ async fn render_once(words: &[String]) -> Result<(), String> {
             "--params",
             "-o",
             "--config",
+            "--data-dir",
             "--timeout-seconds",
             "--max-pdf-bytes",
         ],
         &[],
     )?;
     let [folder] = arguments.plain.as_slice() else {
-        return Err("Give one template folder.".into());
+        return Err("Give one template folder or report file.".into());
     };
     let output = arguments.text("-o").ok_or("Give -o <file.pdf>.")?;
     let read =
@@ -543,7 +548,17 @@ async fn render_once(words: &[String]) -> Result<(), String> {
         None => None,
     };
     let config = arguments.config()?;
-    let folder = PathBuf::from(folder);
+    let mut folder = PathBuf::from(folder);
+    // A report file is unpacked for this one render.
+    let unpacked;
+    if folder.is_file() {
+        unpacked = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let packed =
+            std::fs::read(&folder).map_err(|e| format!("Cannot read {}: {e}", folder.display()))?;
+        folder = unpacked.path().to_owned();
+        publish::unpack(&packed, &folder, config.max_template_bytes)?;
+        publish::strip(&folder)?;
+    }
     let data = source::data(&database(&config)?, &folder, data, params)
         .await
         .map_err(explained)?;

@@ -15,7 +15,7 @@ import {
   BookMarked, PanelLeft, BookOpen, ClipboardPaste, ClipboardType, Columns2, Copy,
   Eye, FileCode, FileDown, FilePlus, FileText, FolderOpen, HelpCircle, Image, Link,    ListChecks, MessageSquare, MessagesSquare, PencilLine, PanelTop, Printer, Redo2, RotateCcw, Ruler, Save, SaveAll, Scissors, Search,
   Settings2, Sigma, SpellCheck, SquareSplitVertical, Omega, Smile, Tag, SquareCheck, CircleDot, Gauge, Dot, Star, SquareDashed, CreditCard, Circle, CircleDashed, Slash, SunMoon, Table, TableOfContents, Undo2, X,
-  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, LayoutTemplate
+  type LucideIcon, Square, RectangleHorizontal, Columns3, Minus, StretchVertical, QrCode, Barcode, LayoutTemplate, Package,
 } from "lucide-react";
 
 export interface Command {
@@ -57,6 +57,7 @@ export const commands: Record<string, Command> = {
   print: { label: "Print", icon: Printer, keys: "Mod+P", help: "Print the document from your PDF viewer", needsDocument: doc },
   templates: { label: "Templates", icon: BookMarked, help: "Create from a template", later: 6 },
   connections: { label: "Connections", icon: Database, help: "Saved connections to JSON, CSV, web and database data" },
+  exportReport: { label: "Report File", icon: Package, help: "Export the document, its data settings and connection as one .tsreport file", needsDocument: doc },
   publish: { label: "Publish", icon: FileDown, help: "Publish to TypeSmith Server", needsDocument: doc },
   cut: { label: "Cut", icon: Scissors, keys: "Mod+X", help: "Cut the selection", needsDocument: doc },
   copy: { label: "Copy", icon: Copy, keys: "Mod+C", help: "Copy the selection", needsDocument: doc },
@@ -130,7 +131,7 @@ export interface Group {
 export const ribbon: Record<string, Group[]> = {
   File: [
     { name: "Document", items: ["new", "fromTemplate", "open", "save", "saveAs", "saveAll", "close"] },
-    { name: "Output", items: ["exportPdf", "print", "publish", "connections"] },
+    { name: "Output", items: ["exportPdf", "print", "exportReport", "publish", "connections"] },
     { name: "More", items: ["properties", "templates"] },
   ],
   Home: [

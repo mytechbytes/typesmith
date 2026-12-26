@@ -4,8 +4,10 @@ mod changes;
 mod comments;
 mod connections;
 mod data;
+mod datasets;
 mod menu;
 mod output;
+mod package;
 mod packages;
 mod proofing;
 mod publish;
@@ -36,6 +38,9 @@ struct App {
     workspace: Mutex<Workspace>,
     renderer: Mutex<Renderer>,
 }
+
+/// The app's own folder.
+struct Data(Option<PathBuf>);
 
 #[derive(Serialize)]
 struct TabInfo {
@@ -198,6 +203,7 @@ fn save_tab(handle: &AppHandle, id: u32, choose: bool) -> Result<bool, String> {
             if let Some(file) = &chosen {
                 data::carry(&app, id, before, file);
             }
+            package::keep(handle, id)?;
             Ok(true)
         }
         Err(Error::ChangedOnDisk) => {
@@ -211,6 +217,7 @@ fn save_tab(handle: &AppHandle, id: u32, choose: bool) -> Result<bool, String> {
                 .blocking_show();
             if overwrite {
                 save(true).map_err(|e| e.to_string())?;
+                package::keep(handle, id)?;
             }
             Ok(overwrite)
         }
@@ -294,7 +301,8 @@ async fn open(handle: AppHandle, path: Option<String>) -> Result<Snapshot, Strin
     let paths = match path {
         Some(path) => vec![PathBuf::from(path)],
         None => {
-            let mut dialog = files(&handle).add_filter("Typst", &["typ"]);
+            let mut dialog =
+                files(&handle).add_filter("Typst and report files", &["typ", package::EXTENSION]);
             if let Some(folder) = home(&handle) {
                 dialog = dialog.set_directory(folder);
             }
@@ -307,13 +315,38 @@ async fn open(handle: AppHandle, path: Option<String>) -> Result<Snapshot, Strin
     };
     let app = handle.state::<App>();
     for path in paths {
-        app.workspace
-            .lock()
-            .unwrap()
-            .open(&path)
-            .map_err(|e| e.to_string())?;
+        open_file(&handle, &path)?;
     }
     Ok(current(&app, None))
+}
+
+/// Opens a document, or a report file through the folder it is unpacked to.
+fn open_file(handle: &AppHandle, path: &Path) -> Result<(), String> {
+    let app = handle.state::<App>();
+    let report = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(package::EXTENSION));
+    let path = if report {
+        let data = handle
+            .state::<Data>()
+            .0
+            .clone()
+            .ok_or("There is nowhere to open it.")?;
+        let open: Vec<PathBuf> = {
+            let workspace = app.workspace.lock().unwrap();
+            let tabs = workspace.tabs().iter();
+            tabs.filter_map(|t| t.path().map(Path::to_owned)).collect()
+        };
+        package::open(&data, path, &open)?
+    } else {
+        path.to_owned()
+    };
+    app.workspace
+        .lock()
+        .unwrap()
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -861,10 +894,8 @@ fn quit(handle: AppHandle) {
 
 /// Opens files named on the command line.
 fn open_arguments(handle: &AppHandle, arguments: impl Iterator<Item = String>, folder: &Path) {
-    let app = handle.state::<App>();
-    let mut workspace = app.workspace.lock().unwrap();
     for argument in arguments.filter(|a| !a.starts_with('-')) {
-        if let Err(error) = workspace.open(&folder.join(argument)) {
+        if let Err(error) = open_file(handle, &folder.join(argument)) {
             eprintln!("{error}");
         }
     }
@@ -897,6 +928,7 @@ fn main() {
             let data = std::env::var_os("TYPESMITH_DATA_DIR")
                 .map(PathBuf::from)
                 .or_else(|| app.path().app_data_dir().ok());
+            app.manage(Data(data.clone()));
             app.manage(proofing::Proofing::default());
             app.manage(connections::Connections::new(data.clone()));
             app.manage(App {
@@ -951,9 +983,12 @@ fn main() {
             connections::connection_save,
             connections::connection_delete,
             connections::connection_test,
-            connections::connection_preview,
             connections::connection_file,
-            connections::connection_use,
+            datasets::report_info,
+            datasets::report_save,
+            datasets::report_data,
+            package::export_report,
+            package::report_add_connection,
             apply,
             fragment,
             format,

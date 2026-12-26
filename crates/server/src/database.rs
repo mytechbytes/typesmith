@@ -1,86 +1,106 @@
-//! Running a report's queries. The connections are the server's own: a
-//! template names one, and never holds its address or password.
+//! The server's connections. A report names one, and never says how to reach
+//! it: that is only ever what is set here.
 //!
-//! All of a report's queries run in one read-only transaction, so that they
-//! see the database at the same moment.
+//! A connection is written in the settings file (a database), or added by an
+//! admin and kept in `connections.json` in the data folder, with its password.
 
-use std::collections::{BTreeMap, HashMap};
-use std::error::Error;
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::RwLock;
 use std::time::Duration;
 
-use serde_json::value::RawValue;
-use tokio_postgres::types::private::BytesMut;
-use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
-use tokio_postgres::{IsolationLevel, NoTls};
+use serde::{Deserialize, Serialize};
+use typesmith_connect::report::{Report, Value};
+use typesmith_connect::{Error, ErrorKind, Limits, Origin, Source, gather, is_name, test};
 
 use crate::config::Connection;
 use crate::render::{Failure, Kind};
-use crate::report::{Report, Rows, Source, Value};
 
-/// A value sent as text, which PostgreSQL reads as the type the query needs.
-#[derive(Debug)]
-struct Text(Option<String>);
+const FILE: &str = "connections.json";
 
-impl ToSql for Text {
-    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        match &self.0 {
-            Some(text) => {
-                out.extend_from_slice(text.as_bytes());
-                Ok(IsNull::No)
-            }
-            None => Ok(IsNull::Yes),
-        }
-    }
+/// The only folder a JSON or CSV connection reads from, in the data folder, so
+/// that adding one over HTTP cannot read the rest of the server.
+pub const FILES: &str = "connection-files";
 
-    fn accepts(_: &Type) -> bool {
-        true
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stored {
+    #[serde(flatten)]
+    pub source: Source,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
 
-    fn encode_format(&self, _: &Type) -> Format {
-        Format::Text
-    }
-
-    to_sql_checked!();
+/// What is said of a connection. Never its password.
+#[derive(Debug, Serialize)]
+pub struct Listed {
+    pub name: String,
+    /// `settings` for one in the settings file, which is changed there.
+    pub from: &'static str,
+    pub source: Option<Source>,
+    pub has_secret: bool,
 }
 
 pub struct Database {
-    connections: BTreeMap<String, tokio_postgres::Config>,
+    filed: BTreeMap<String, tokio_postgres::Config>,
+    added: RwLock<BTreeMap<String, Stored>>,
+    data_dir: PathBuf,
     pub timeout: Duration,
     pub max_rows: usize,
 }
 
-/// One row as JSON, exactly as the database wrote it.
-type Row = HashMap<String, Box<RawValue>>;
-
-/// A column of an earlier row, as text for the next query.
-fn column(row: Option<&Row>, name: &str) -> Result<Option<String>, String> {
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let raw = row
-        .get(name)
-        .ok_or(format!("there is no column {name}"))?
-        .get();
-    Ok(match raw.as_bytes().first() {
-        Some(b'"') => serde_json::from_str(raw).map_err(|e| e.to_string())?,
-        Some(b'{' | b'[') => return Err(format!("column {name} is not a single value")),
-        _ if raw == "null" => None,
-        _ => Some(raw.to_owned()),
-    })
+fn read(data_dir: &Path) -> Result<BTreeMap<String, Stored>, String> {
+    let path = data_dir.join(FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
+    }
 }
 
-fn key(name: &str) -> String {
-    serde_json::Value::from(name).to_string()
+/// It holds passwords, so only the server's user may read it.
+fn write(data_dir: &Path, list: &BTreeMap<String, Stored>) -> Result<(), String> {
+    use std::io::Write;
+    let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    let path = data_dir.join(FILE);
+    let part = data_dir.join("connections.json.part");
+    let failed = |e| format!("Cannot write {}: {e}", path.display());
+    let _ = std::fs::remove_file(&part);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&part).map_err(failed)?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&part, &path))
+        .map_err(failed)
+}
+
+fn failure(error: Error) -> Failure {
+    let kind = match error.kind {
+        ErrorKind::Template => Kind::TemplateError,
+        ErrorKind::BadData => Kind::BadData,
+        ErrorKind::NoData => Kind::NoData,
+        ErrorKind::Source => Kind::Database,
+        ErrorKind::Timeout => Kind::Timeout,
+        ErrorKind::TooLarge => Kind::TooLarge,
+    };
+    let mut failure = Failure::new(kind, error.message);
+    failure.detail = error.detail;
+    failure.passing = error.passing;
+    failure
 }
 
 impl Database {
     /// Reads the passwords, so that a missing one is known at once.
     pub fn new(
         connections: &BTreeMap<String, Connection>,
+        data_dir: &Path,
         timeout: Duration,
         max_rows: usize,
     ) -> Result<Self, String> {
-        let connections = connections
+        let filed = connections
             .iter()
             .map(|(name, connection)| {
                 let settings = connection
@@ -90,254 +110,254 @@ impl Database {
             })
             .collect::<Result<_, String>>()?;
         Ok(Self {
-            connections,
+            filed,
+            added: RwLock::new(read(data_dir)?),
+            data_dir: data_dir.to_owned(),
             timeout,
             max_rows,
         })
     }
 
     pub fn has(&self, connection: &str) -> bool {
-        self.connections.contains_key(connection)
+        self.filed.contains_key(connection)
+            || self
+                .added
+                .read()
+                .is_ok_and(|added| added.contains_key(connection))
     }
 
-    /// The report's data as JSON: its parameters, then each query by name.
+    fn added(&self) -> Result<BTreeMap<String, Stored>, String> {
+        let added = self.added.read().map_err(|e| e.to_string())?;
+        Ok(added.clone())
+    }
+
+    pub fn list(&self) -> Result<Vec<Listed>, String> {
+        let mut list: Vec<Listed> = self
+            .filed
+            .keys()
+            .map(|name| Listed {
+                name: name.clone(),
+                from: "settings",
+                source: None,
+                has_secret: true,
+            })
+            .collect();
+        for (name, stored) in self.added()? {
+            if !self.filed.contains_key(&name) {
+                list.push(Listed {
+                    name,
+                    from: "admin",
+                    has_secret: stored.secret.is_some(),
+                    source: Some(stored.source),
+                });
+            }
+        }
+        list.sort_by_key(|c| c.name.to_lowercase());
+        Ok(list)
+    }
+
+    /// A file connection's path, inside the files folder.
+    fn placed(&self, source: &Source) -> Result<Source, String> {
+        let inside = |path: &str| -> Result<String, String> {
+            let relative = Path::new(path);
+            if !relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+            {
+                return Err(format!(
+                    "Give a file in the server's {FILES} folder, such as sales.csv."
+                ));
+            }
+            let folder = self.data_dir.join(FILES);
+            let found = folder.join(relative);
+            // A link in the folder must not lead out of it.
+            if let (Ok(found), Ok(folder)) = (found.canonicalize(), folder.canonicalize())
+                && !found.starts_with(folder)
+            {
+                return Err(format!("{path} is outside the {FILES} folder."));
+            }
+            Ok(found.to_string_lossy().into_owned())
+        };
+        let mut source = source.clone();
+        match &mut source {
+            Source::Json { path, .. } if !path.is_empty() => *path = inside(path)?,
+            Source::Csv { path, .. } => *path = inside(path)?,
+            Source::Postgres(postgres) if !postgres.ca_file.is_empty() => {
+                postgres.ca_file = inside(&postgres.ca_file)?;
+            }
+            _ => {}
+        }
+        Ok(source)
+    }
+
+    /// Adds or changes a connection. A password not given is the one kept, if
+    /// it still goes to the same place.
+    pub fn save(&self, name: &str, source: Source, secret: Option<String>) -> Result<(), String> {
+        if !is_name(name) {
+            return Err("A name is letters, digits, - and _, such as billing.".into());
+        }
+        if self.filed.contains_key(name) {
+            return Err(format!(
+                "{name} is in the server's settings file, and is changed there."
+            ));
+        }
+        self.placed(&source)?;
+        let mut added = self.added.write().map_err(|e| e.to_string())?;
+        let kept = added
+            .get(name)
+            .filter(|old| old.source.destination() == source.destination())
+            .and_then(|old| old.secret.clone());
+        let secret = source.takes_secret().then(|| secret.or(kept)).flatten();
+        let mut next = added.clone();
+        next.insert(name.to_owned(), Stored { source, secret });
+        write(&self.data_dir, &next)?;
+        *added = next;
+        Ok(())
+    }
+
+    pub fn delete(&self, name: &str) -> Result<(), String> {
+        let mut added = self.added.write().map_err(|e| e.to_string())?;
+        let mut next = added.clone();
+        if next.remove(name).is_none() {
+            return Err(format!("There is no connection {name} to remove."));
+        }
+        write(&self.data_dir, &next)?;
+        *added = next;
+        Ok(())
+    }
+
+    fn limits(&self) -> Limits {
+        Limits {
+            rows: self.max_rows,
+            timeout: self.timeout,
+        }
+    }
+
+    /// Whether a saved or given connection answers. A password not given is the
+    /// one kept, for the same place only.
+    pub async fn try_out(
+        &self,
+        name: &str,
+        source: Option<Source>,
+        secret: Option<String>,
+    ) -> Result<(), String> {
+        if let Some(settings) = self.filed.get(name).filter(|_| source.is_none()) {
+            let connected =
+                tokio::time::timeout(self.timeout, settings.connect(tokio_postgres::NoTls))
+                    .await
+                    .map_err(|_| "It took too long to answer.".to_owned())?;
+            return connected.map(drop).map_err(|e| e.to_string());
+        }
+        let stored = self.added()?.remove(name);
+        let source = source
+            .or_else(|| stored.as_ref().map(|s| s.source.clone()))
+            .ok_or(format!("There is no connection {name}."))?;
+        let secret = secret.or_else(|| {
+            stored
+                .filter(|s| s.source.destination() == source.destination())
+                .and_then(|s| s.secret)
+        });
+        test(&self.placed(&source)?, secret.as_deref(), self.limits()).await
+    }
+
+    /// The report's data as JSON: its parameters, then each entry by name.
     pub async fn gather(
         &self,
         report: &Report,
         values: &[(String, Value)],
     ) -> Result<String, Failure> {
-        tokio::time::timeout(self.timeout, self.run(report, values))
-            .await
-            .unwrap_or_else(|_| Err(Failure::new(Kind::Timeout, "The queries took too long.")))
-    }
-
-    async fn run(&self, report: &Report, values: &[(String, Value)]) -> Result<String, Failure> {
         let name = &report.connection;
-        let settings = self.connections.get(name).ok_or_else(|| {
-            Failure::new(
+        let limits = self.limits();
+        if let Some(settings) = self.filed.get(name) {
+            return gather(report, values, Origin::Url(settings), limits)
+                .await
+                .map_err(failure);
+        }
+        let Some(stored) = self
+            .added()
+            .map_err(|e| Failure::new(Kind::Internal, e))?
+            .remove(name)
+        else {
+            return Err(Failure::new(
                 Kind::TemplateError,
                 format!("The server has no connection called {name}."),
-            )
-        })?;
-        // The database's words go to the log, not to whoever asked.
-        let failed = |what: String, error: tokio_postgres::Error| {
-            let detail = error
-                .as_db_error()
-                .map_or_else(|| error.to_string(), |e| e.message().to_owned());
-            // Class 22 is a value that the database cannot read as its type.
-            let kind = match error.code() {
-                Some(code) if code.code().starts_with("22") => Kind::BadData,
-                _ => Kind::Database,
-            };
-            // No code is a lost connection. The classes are a broken connection,
-            // a full server, a shutdown, and two transactions in each other's way.
-            let passing = error.code().is_none_or(|code| {
-                ["08", "53", "57", "40"]
-                    .iter()
-                    .any(|class| code.code().starts_with(class))
-            });
-            let mut failure = Failure::new(kind, what);
-            failure.passing = passing && kind == Kind::Database;
-            failure.detail = Some(detail);
-            failure
+            ));
         };
-        let (mut client, connection) = settings
-            .connect(NoTls)
+        let source = self
+            .placed(&stored.source)
+            .map_err(|e| Failure::new(Kind::TemplateError, e))?;
+        let origin = Origin::Saved(&source, stored.secret.as_deref());
+        gather(report, values, origin, limits)
             .await
-            .map_err(|e| failed(format!("Cannot connect to {name}."), e))?;
-        tokio::spawn(connection);
-        let unstarted = |e| failed(format!("Cannot read from {name}."), e);
-        let transaction = client
-            .build_transaction()
-            .isolation_level(IsolationLevel::RepeatableRead)
-            .read_only(true)
-            .start()
-            .await
-            .map_err(unstarted)?;
-        let limit = self.timeout.as_millis();
-        transaction
-            .batch_execute(&format!("set local statement_timeout = {limit}"))
-            .await
-            .map_err(unstarted)?;
-
-        let mut data: Vec<String> = values
-            .iter()
-            .map(|(name, value)| format!("{}:{}", key(name), value.json))
-            .collect();
-        let mut singles: HashMap<&str, Row> = HashMap::new();
-        for query in &report.queries {
-            let what = || format!("The query {} failed.", query.name);
-            let mut bound = Vec::new();
-            for source in &query.sources {
-                let value = match source {
-                    Source::Param(param) => values
-                        .iter()
-                        .find(|(name, _)| name == param)
-                        .map(|(_, value)| value.text.clone()),
-                    Source::Column { query, column: c } => column(singles.get(query.as_str()), c)
-                        .map_err(|e| {
-                        Failure::new(Kind::TemplateError, format!("{} {e}", what()))
-                    })?,
-                };
-                bound.push(Text(value));
-            }
-            let bound: Vec<&(dyn ToSql + Sync)> =
-                bound.iter().map(|b| b as &(dyn ToSql + Sync)).collect();
-            // Wrapping it allows one SELECT only, and lets the database write
-            // the JSON, so that exact numbers keep their digits.
-            let sql = format!(
-                "select row_to_json(report_row)::text from (\n{}\n) as report_row limit {}",
-                query.sql,
-                self.max_rows + 1
-            );
-            let found = transaction
-                .query(&sql, &bound)
-                .await
-                .map_err(|e| failed(what(), e))?;
-            if found.len() > self.max_rows {
-                return Err(Failure::new(
-                    Kind::TooLarge,
-                    format!("The query {} returns too many rows.", query.name),
-                ));
-            }
-            let rows: Vec<String> = found.iter().map(|row| row.get(0)).collect();
-            let json = match query.rows {
-                Rows::Many => format!("[{}]", rows.join(",")),
-                Rows::One => match rows.as_slice() {
-                    [row] => {
-                        let parsed = serde_json::from_str(row)
-                            .map_err(|e| Failure::new(Kind::Internal, format!("{} {e}", what())))?;
-                        singles.insert(&query.name, parsed);
-                        row.clone()
-                    }
-                    [] => {
-                        return Err(Failure::new(
-                            Kind::NoData,
-                            format!("The query {} found nothing.", query.name),
-                        ));
-                    }
-                    _ => {
-                        return Err(Failure::new(
-                            Kind::TemplateError,
-                            format!("The query {} must return one row.", query.name),
-                        ));
-                    }
-                },
-            };
-            data.push(format!("{}:{json}", key(&query.name)));
-        }
-        Ok(format!("{{{}}}", data.join(",")))
+            .map_err(failure)
     }
 }
 
-/// These need a PostgreSQL to run against, named by
-/// `TYPESMITH_TEST_POSTGRES`, and pass without doing anything otherwise.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::report::MANIFEST;
 
-    async fn setup(url: &str, schema: &str) -> Database {
-        let (client, connection) = tokio_postgres::connect(url, NoTls).await.unwrap();
-        tokio::spawn(connection);
-        client
-            .batch_execute(&format!(
-                "drop schema if exists {schema} cascade;
-                 create schema {schema};
-                 create table {schema}.invoice (no text, customer int, total numeric, day date);
-                 create table {schema}.payment (customer int, amount numeric);
-                 insert into {schema}.invoice values ('A-1', 7, 90501.00, '2026-12-24');
-                 insert into {schema}.payment values (7, 0.10), (7, 1234567890123.45);"
-            ))
-            .await
-            .unwrap();
-        let connection: Connection =
-            toml::from_str(&format!("url = {}", toml::Value::from(url))).unwrap();
-        let connections = BTreeMap::from([("billing".to_owned(), connection)]);
-        Database::new(&connections, Duration::from_secs(2), 2).unwrap()
+    fn database(data_dir: &Path) -> Database {
+        Database::new(&BTreeMap::new(), data_dir, Duration::from_secs(5), 10).unwrap()
     }
 
-    fn report(queries: &[(&str, &str, &str)]) -> Report {
-        let folder = tempfile::tempdir().unwrap();
-        let mut manifest = "connection = \"billing\"\n[params]\n\
-            no = { type = \"text\", required = true }\n\
-            since = { type = \"date\" }\n\
-            [queries]\n"
-            .to_owned();
-        for (name, rows, sql) in queries {
-            manifest.push_str(&format!(
-                "{name} = {{ file = \"{name}.sql\", rows = \"{rows}\" }}\n"
-            ));
-            std::fs::write(folder.path().join(format!("{name}.sql")), sql).unwrap();
-        }
-        std::fs::write(folder.path().join(MANIFEST), manifest).unwrap();
-        Report::load(folder.path()).unwrap().unwrap()
-    }
-
-    async fn ask(database: &Database, report: &Report, params: &str) -> Result<String, Failure> {
-        let given = serde_json::from_str(params).unwrap();
-        database
-            .gather(report, &report.values(&given).unwrap())
-            .await
+    fn postgres(host: &str) -> Source {
+        serde_json::from_str(&format!(
+            r#"{{"type":"postgres","host":"{host}","database":"b","user":"r"}}"#
+        ))
+        .unwrap()
     }
 
     #[tokio::test]
-    async fn queries_are_bound_read_only_and_limited() {
-        let Ok(url) = std::env::var("TYPESMITH_TEST_POSTGRES") else {
-            println!("skipped: TYPESMITH_TEST_POSTGRES is not set");
-            return;
-        };
-        let database = setup(&url, "ts_queries").await;
-
-        let both = report(&[
-            (
-                "invoice",
-                "one",
-                "select * from ts_queries.invoice where no = :no\n\
-                 and (:since::date is null or day >= :since); -- the header",
-            ),
-            (
-                "payments",
-                "many",
-                "select amount from ts_queries.payment\n\
-                 where customer = :invoice.customer order by amount",
-            ),
-        ]);
-        let data = ask(&database, &both, r#"{"no":"A-1"}"#).await.unwrap();
-        assert_eq!(
-            data,
-            r#"{"no":"A-1","invoice":{"no":"A-1","customer":7,"total":90501.00,"day":"2026-12-24"},"payments":[{"amount":0.10},{"amount":1234567890123.45}]}"#
-        );
-
-        // A parameter is a value, whatever it says.
-        let attack = r#"{"no":"x' or '1'='1"}"#;
-        let failure = ask(&database, &both, attack).await.unwrap_err();
-        assert_eq!(failure.kind, Kind::NoData);
-
-        let refused = [
-            (
-                "one",
-                "select 1 as a from ts_queries.payment",
-                Kind::TemplateError,
-            ),
-            ("many", "select generate_series(1, 3) as a", Kind::TooLarge),
-            (
-                "many",
-                "delete from ts_queries.payment returning *",
-                Kind::Database,
-            ),
-            ("many", "select nextval('nothing') as a", Kind::Database),
-            ("many", "select pg_sleep(10)::text as a", Kind::Timeout),
-            ("many", "select :no::int as a", Kind::BadData),
-        ];
-        for (rows, sql, expected) in refused {
-            let failure = ask(&database, &report(&[("q", rows, sql)]), r#"{"no":"A-1"}"#)
-                .await
-                .unwrap_err();
-            // The database may give up a moment before the server does.
-            let slow = expected == Kind::Timeout && failure.kind == Kind::Database;
-            assert!(failure.kind == expected || slow, "{sql}: {failure:?}");
+    async fn what_an_admin_adds_is_kept_and_its_password_stays_put() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = database(folder.path());
+        first
+            .save("billing", postgres("db"), Some("made-up".into()))
+            .unwrap();
+        // Saved again for the same place, the password stays.
+        first.save("billing", postgres("db"), None).unwrap();
+        let kept = database(folder.path()).added().unwrap();
+        assert_eq!(kept["billing"].secret.as_deref(), Some("made-up"));
+        let listed = serde_json::to_string(&first.list().unwrap()).unwrap();
+        assert!(!listed.contains("made-up"), "{listed}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder.path().join(FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
         }
-        assert!(ask(&database, &both, r#"{"no":"A-1"}"#).await.is_ok());
+        // For another place it does not.
+        first.save("billing", postgres("elsewhere"), None).unwrap();
+        assert_eq!(first.added().unwrap()["billing"].secret, None);
+        first.delete("billing").unwrap();
+        assert!(!first.has("billing"));
+    }
+
+    #[tokio::test]
+    async fn a_file_connection_reads_only_the_files_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = database(folder.path());
+        let file = |path: &str| Source::Json {
+            path: path.into(),
+            text: String::new(),
+        };
+        for path in ["/etc/hosts", "../connections.json", "a/../../b"] {
+            assert!(database.save("f", file(path), None).is_err(), "{path}");
+        }
+        std::fs::create_dir(folder.path().join(FILES)).unwrap();
+        std::fs::write(folder.path().join(FILES).join("a.json"), "[1]").unwrap();
+        database.save("f", file("a.json"), None).unwrap();
+        database.try_out("f", None, None).await.unwrap();
+        let report = Report::parse(
+            "connection = \"f\"\n[queries]\nn = { rows = \"many\" }",
+            |_| Err("no files".into()),
+        )
+        .unwrap();
+        let data = database.gather(&report, &[]).await.unwrap();
+        assert_eq!(data, r#"{"n":[1]}"#);
     }
 }

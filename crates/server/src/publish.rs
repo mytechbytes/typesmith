@@ -1,43 +1,31 @@
-//! Publishing over HTTP: a template arrives as a ZIP of its folder.
+//! Publishing over HTTP: a template arrives as a ZIP of its folder, such as a
+//! report file that Studio saved.
 
-use std::io::{Cursor, Read};
 use std::path::Path;
 
-/// The most files one template may have.
-const MAX_FILES: usize = 2000;
+pub use typesmith_engine::unpack;
+use typesmith_engine::{CONNECTIONS, data_setup};
 
-/// Writes the files of `packed` into `folder`, and nowhere else.
-pub fn unpack(packed: &[u8], folder: &Path, max_bytes: usize) -> Result<(), String> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(packed)).map_err(|_| "The template is not a ZIP file.")?;
-    if archive.len() > MAX_FILES {
-        return Err("The template has too many files.".into());
-    }
-    let mut left = max_bytes as u64;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
-        if entry.is_dir() {
+use crate::render::ENTRY;
+
+/// What a report file carries for the computer it is designed on. A server
+/// takes neither: its connections are its own, and data comes with each request.
+pub fn strip(folder: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(folder.join(ENTRY)).unwrap_or_default();
+    let sample = data_setup(&text).map(|setup| setup.file);
+    for name in [Some(CONNECTIONS.to_owned()), sample].into_iter().flatten() {
+        // Only a plain file of the template: the document could name anything.
+        let plain = Path::new(&name)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !plain {
             continue;
         }
-        let name = entry.name().to_owned();
-        let inside = entry
-            .enclosed_name()
-            .filter(|_| !entry.is_symlink() && !name.contains('\\') && !name.starts_with('/'))
-            .ok_or(format!("{name} is not a file inside the template."))?;
-        let target = folder.join(inside);
-        let parent = target.parent().unwrap_or(folder);
-        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot write {name}: {e}"))?;
-        // Read with a limit: what an archive says about sizes is not trusted.
-        let mut bytes = Vec::new();
-        entry
-            .by_ref()
-            .take(left + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Cannot read {name}: {e}"))?;
-        left = left
-            .checked_sub(bytes.len() as u64)
-            .ok_or("The template is over the size limit.")?;
-        std::fs::write(&target, bytes).map_err(|e| format!("Cannot write {name}: {e}"))?;
+        match std::fs::remove_file(folder.join(&name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot remove {name}: {e}")),
+        }
     }
     Ok(())
 }
@@ -46,6 +34,24 @@ pub fn unpack(packed: &[u8], folder: &Path, max_bytes: usize) -> Result<(), Stri
 mod tests {
     use super::*;
     use typesmith_engine::zip;
+
+    #[test]
+    fn a_report_file_leaves_its_connections_and_sample_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let text = typesmith_engine::gst_invoice("bill.data.json").unwrap();
+        for (name, content) in [
+            (ENTRY, text.as_str()),
+            (CONNECTIONS, "secret = \"x\""),
+            ("bill.data.json", "{}"),
+            ("logo.svg", "<svg/>"),
+        ] {
+            std::fs::write(folder.path().join(name), content).unwrap();
+        }
+        strip(folder.path()).unwrap();
+        let left = |name: &str| folder.path().join(name).exists();
+        assert!(left(ENTRY) && left("logo.svg"));
+        assert!(!left(CONNECTIONS) && !left("bill.data.json"));
+    }
 
     #[test]
     fn files_stay_inside_and_within_the_limit() {

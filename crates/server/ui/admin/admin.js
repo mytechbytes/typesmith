@@ -140,6 +140,20 @@ async function savePdf(path, name, body = null) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Sends a file as it is. */
+async function upload(path, file) {
+  let answer;
+  if (app) {
+    const headers = { server, key, path };
+    answer = await app.invoke("upload", new Uint8Array(await file.arrayBuffer()), { headers });
+  } else {
+    const response = await fetch(path, { method: "POST", cache: "no-store", headers: { Authorization: `Bearer ${key}` }, body: file });
+    answer = { status: response.status, body: await response.text() };
+  }
+  if (answer.status < 200 || answer.status > 299) throw refusal(answer.status, answer.body);
+  return JSON.parse(answer.body);
+}
+
 const get = (path) => send("GET", path);
 const admin = (path) => `/api/v1/admin/${path}`;
 
@@ -272,6 +286,7 @@ async function templates() {
   ]);
   return [
     heading("Templates"),
+    can("write") ? uploadForm() : null,
     table(["Name", "Active version", "Versions", ""], rows, "Nothing has been published."),
     hint("Publish from Studio, or with the template publish command."),
   ];
@@ -701,6 +716,196 @@ async function settings() {
   ];
 }
 
+const KINDS = { json: "JSON", csv: "CSV", rest: "REST (web address)", postgres: "PostgreSQL" };
+const AUTH = { none: "No sign-in", basic: "User and password", bearer: "Bearer token", header: "Key in a header" };
+
+const choice = (label, options, chosen) =>
+  element(
+    "select",
+    { ariaLabel: label, className: FIELD },
+    ...Object.entries(options).map(([value, textContent]) => element("option", { value, textContent, selected: value === chosen })),
+  );
+
+const labelled = (label, control) =>
+  element("label", { className: "block text-sm font-medium" }, label, element("div", { className: "mt-1" }, control));
+
+const written = (value = "", more = {}) =>
+  element("input", { type: "text", value, autocapitalize: "none", spellcheck: false, autocomplete: "off", className: FIELD, ...more });
+
+const ticked = (label, checked) => {
+  const box = element("input", { type: "checkbox", checked, className: "size-4 accent-indigo-600" });
+  return [box, element("label", { className: "flex items-center gap-2 text-sm font-medium" }, box, label)];
+};
+
+const lines = (value = "", rows = 3) =>
+  element("textarea", { value, rows, spellcheck: false, autocapitalize: "none", className: `font-mono ${FIELD}` });
+
+/** The fields of one kind of connection, and how to read them back. */
+function sourceFields(source) {
+  if (source.type === "json") {
+    const path = written(source.path, { placeholder: "sales.json" });
+    const text = lines(source.text, 5);
+    return [[labelled("File in connection-files", path), labelled("Or the JSON itself", text)], () => ({ type: "json", path: path.value.trim(), text: text.value })];
+  }
+  if (source.type === "csv") {
+    const path = written(source.path, { placeholder: "sales.csv", required: true });
+    const delimiter = written(source.delimiter ?? ",", { maxLength: 2 });
+    const [header, headerLabel] = ticked("The first row names the columns", source.header ?? true);
+    const [numbers, numbersLabel] = ticked("Read plain numbers as numbers", source.numbers ?? true);
+    return [
+      [labelled("File in connection-files", path), labelled("Separator", delimiter), headerLabel, numbersLabel],
+      () => ({ type: "csv", path: path.value.trim(), delimiter: delimiter.value, header: header.checked, numbers: numbers.checked }),
+    ];
+  }
+  if (source.type === "rest") {
+    const url = written(source.url ?? "https://", { required: true });
+    const method = choice("Method", { GET: "GET", POST: "POST" }, source.method ?? "GET");
+    const kind = choice("Sign in", AUTH, source.auth?.kind ?? "none");
+    const who = written(source.auth?.user ?? source.auth?.name ?? "");
+    const headers = lines(Object.entries(source.headers ?? {}).map(([name, value]) => `${name}: ${value}`).join("\n"), 2);
+    const body = lines(source.body ?? "", 2);
+    const records = written(source.records, { placeholder: "data.items (optional)" });
+    return [
+      [
+        labelled("Address", url),
+        labelled("Method", method),
+        labelled("Sign in", kind),
+        labelled("User, or the key’s header name", who),
+        labelled("Headers, one per line (not for secrets)", headers),
+        labelled("Body of a POST (JSON)", body),
+        labelled("Rows are at", records),
+      ],
+      () => ({
+        type: "rest",
+        url: url.value.trim(),
+        method: method.value,
+        headers: Object.fromEntries(
+          headers.value
+            .split("\n")
+            .filter((line) => line.includes(":"))
+            .map((line) => [line.slice(0, line.indexOf(":")).trim(), line.slice(line.indexOf(":") + 1).trim()]),
+        ),
+        auth:
+          kind.value === "basic" ? { kind: "basic", user: who.value } : kind.value === "header" ? { kind: "header", name: who.value } : { kind: kind.value },
+        body: body.value,
+        records: records.value.trim(),
+      }),
+    ];
+  }
+  const host = written(source.host ?? "localhost", { required: true });
+  const port = written(source.port ?? 5432, { type: "number", min: 1, max: 65535, required: true });
+  const database = written(source.database, { required: true });
+  const user = written(source.user, { required: true });
+  const [tls, tlsLabel] = ticked("Encrypt and check the server’s certificate", source.tls ?? true);
+  const ca = written(source.ca_file, { placeholder: "optional" });
+  return [
+    [labelled("Host", host), labelled("Port", port), labelled("Database", database), labelled("User", user), tlsLabel, labelled("Certificate file in connection-files", ca)],
+    () => ({ type: "postgres", host: host.value.trim(), port: Number(port.value), database: database.value.trim(), user: user.value, tls: tls.checked, ca_file: ca.value.trim() }),
+  ];
+}
+
+const connectionPath = (name) => admin(`connections/${encodeURIComponent(name)}`);
+
+async function connections() {
+  const { connections: listed } = await get(admin("connections"));
+  const editor = element("form", { className: `mb-6 space-y-4 px-4 py-5 sm:p-6 ${CARD}`, hidden: true });
+
+  const edit = (saved) => {
+    const name = written(saved?.name, { placeholder: "billing", required: true, readOnly: Boolean(saved) });
+    const type = choice("Type", KINDS, saved?.source.type ?? "postgres");
+    const secret = written("", { type: "password", autocomplete: "new-password", placeholder: saved?.has_secret ? "kept unless typed" : "" });
+    const fields = element("div", { className: "space-y-4" });
+    let read;
+    const draw = () => {
+      const [made, reader] = sourceFields(saved?.source.type === type.value ? saved.source : { type: type.value });
+      fields.replaceChildren(...made);
+      read = reader;
+    };
+    type.onchange = draw;
+    draw();
+    const given = () => ({ source: read(), secret: secret.value || null });
+    editor.replaceChildren(
+      element("p", { className: "text-base font-semibold", textContent: saved ? `Change ${saved.name}` : "New connection" }),
+      labelled("Name", name),
+      labelled("Type", type),
+      fields,
+      labelled("Password, token or key", secret),
+      element(
+        "div",
+        { className: "flex flex-wrap gap-2" },
+        element("button", { className: PRIMARY, textContent: "Save" }),
+        button("Test", () => act(() => send("POST", `${connectionPath(name.value.trim())}/test`, given()), "The connection works.")),
+        button("Cancel", () => (editor.hidden = true)),
+      ),
+    );
+    editor.onsubmit = (event) => {
+      event.preventDefault();
+      act(async () => {
+        await send("PUT", connectionPath(name.value.trim()), given());
+        await show();
+      }, "Saved.");
+    };
+    editor.hidden = false;
+  };
+
+  const rows = listed.map((c) => [
+    c.name,
+    c.source ? KINDS[c.source.type] : "PostgreSQL",
+    c.from === "settings" ? "config.toml" : "added here",
+    c.has_secret ? "yes" : "no",
+    actions(
+      button("Test", () => act(() => send("POST", `${connectionPath(c.name)}/test`, {}), `${c.name} works.`)),
+      ...(c.from === "settings"
+        ? []
+        : [
+            button("Change", () => edit(c)),
+            button("Delete", async () => {
+              if (await ask(`Delete the connection ${c.name}? Reports that name it stop working.`))
+                act(async () => {
+                  await send("DELETE", connectionPath(c.name));
+                  await show();
+                }, "Deleted.");
+            }),
+          ]),
+    ),
+  ]);
+  return [
+    heading("Connections", button("New connection", () => edit(null), PRIMARY)),
+    editor,
+    table(["Name", "Type", "Set in", "Password", ""], rows, "There are no connections."),
+    hint("A report names one of these. Nothing a report file says about a connection is used here."),
+  ];
+}
+
+/** Publishes a report file that Studio saved. */
+function uploadForm() {
+  const file = element("input", { type: "file", accept: ".tsreport,.zip", required: true, ariaLabel: "Report file", className: "text-sm" });
+  const name = written("", { placeholder: "Report name, such as gst-invoice", required: true, className: `sm:max-w-xs ${FIELD}` });
+  const version = written("", { placeholder: "Version", required: true, className: `sm:max-w-32 ${FIELD}` });
+  const [draft, draftLabel] = ticked("Draft", false);
+  file.onchange = () => {
+    if (!name.value && file.files[0]) name.value = file.files[0].name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]+/g, "-");
+  };
+  const form = element(
+    "form",
+    { className: `mb-6 flex flex-col gap-3 px-4 py-5 sm:p-6 ${CARD}` },
+    element("p", { className: "text-base font-semibold", textContent: "Upload a report file" }),
+    file,
+    element("div", { className: "flex flex-col gap-3 sm:flex-row sm:items-center" }, name, version, draftLabel),
+    element("div", {}, element("button", { className: PRIMARY, textContent: "Upload" })),
+  );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    act(async () => {
+      const path = `/api/v1/templates/${encodeURIComponent(name.value.trim())}/versions/${encodeURIComponent(version.value.trim())}`;
+      const answer = await upload(draft.checked ? `${path}?draft=true` : path, file.files[0]);
+      await show();
+      say(answer.state === "pending" ? "Uploaded. It now waits to be approved." : "Uploaded.");
+    });
+  };
+  return form;
+}
+
 async function restart() {
   const { uptime_seconds: before } = await get(admin("status"));
   const asked = Date.now();
@@ -719,7 +924,7 @@ async function restart() {
   throw new Error("The server has not come back. Look at its log.");
 }
 
-const pages = { overview, templates, approvals, keys, users, jobs, settings, account };
+const pages = { overview, templates, approvals, connections, keys, users, jobs, settings, account };
 let showing = 0;
 
 /** Shows the links to what may be done, and gives the pages they lead to. */

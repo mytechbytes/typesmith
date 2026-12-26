@@ -7,7 +7,7 @@ use serde_json::value::RawValue;
 
 use crate::database::Database;
 use crate::render::{Failure, Kind};
-use crate::report::Report;
+use typesmith_connect::Report;
 
 pub type Params = BTreeMap<String, Box<RawValue>>;
 

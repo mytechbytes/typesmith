@@ -53,6 +53,8 @@ import { CommandSearch } from "./CommandSearch";
 import { ExportDialog, type ExportChoice } from "./ExportDialog";
 import { PublishDialog } from "./PublishDialog";
 import { ConnectionsDialog } from "./ConnectionsDialog";
+import { ConnectionData } from "./ConnectionData";
+import { ExportReportDialog } from "./ExportReportDialog";
 import { HelpDialog } from "./HelpDialog";
 import type { Entry } from "./search";
 import { hush, speak } from "./speech";
@@ -575,6 +577,9 @@ export function App() {
   const [help, setHelp] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  /** Counts the times the saved connections may have changed. */
+  const [connectionsChanged, setConnectionsChanged] = useState(0);
+  const [packing, setPacking] = useState(false);
   const publishSecret = useRef({ key: "", password: "" });
   /** Says that output carries tracked changes as if accepted. */
   const noteAccepted = () => {
@@ -898,6 +903,9 @@ export function App() {
           if (open.current) setExporting(true);
         },
         connections: () => setConnecting(true),
+        exportReport: () => {
+          if (open.current) setPacking(true);
+        },
         publish: () => {
           if (open.current) setPublishing(true);
         },
@@ -1326,7 +1334,17 @@ export function App() {
         load={() => changeData("load_data")}
         reload={refreshData}
         loadSchema={() => changeData("load_schema")}
-        connections={() => setConnecting(true)}
+        source={
+          document && (
+            <ConnectionData
+              key={document.id}
+              document={document.id}
+              version={`${snapshot.tabs.find((t) => t.id === document.id)?.name ?? ""} ${connectionsChanged}`}
+              filled={() => changeData()}
+              manage={() => setConnecting(true)}
+            />
+          )
+        }
         setup={(next) => onDocument("data_field", { op: { op: "setup", at: cursor, setup: next } })}
       />
     ),
@@ -1731,8 +1749,14 @@ export function App() {
         />
       )}
       {connecting && (
-        <ConnectionsDialog document={document?.id ?? null} used={() => changeData()} close={() => setConnecting(false)} />
+        <ConnectionsDialog
+          close={() => {
+            setConnecting(false);
+            setConnectionsChanged((n) => n + 1);
+          }}
+        />
       )}
+      {packing && document && <ExportReportDialog id={document.id} close={() => setPacking(false)} />}
       {help && <HelpDialog close={() => setHelp(false)} />}
 
       {setup && document && (

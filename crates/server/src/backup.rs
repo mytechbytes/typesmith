@@ -14,6 +14,9 @@ use crate::store::{Store, database};
 const DATABASE: &str = "typesmith.db";
 /// What an admin changed over HTTP.
 const SETTINGS: &str = "settings.toml";
+/// Connections an admin added, with their passwords, and the files they read.
+const CONNECTIONS: &str = "connections.json";
+const FILES: &str = crate::database::FILES;
 
 fn add<W: Write + Seek>(zip: &mut ZipWriter<W>, path: &Path, name: &str) -> Result<(), String> {
     let failed = |e: std::io::Error| {
@@ -73,6 +76,11 @@ pub fn backup(data: &Path, to: &Path) -> Result<(), String> {
         if data.join(SETTINGS).is_file() {
             add(&mut zip, &data.join(SETTINGS), SETTINGS)?;
         }
+        for name in [CONNECTIONS, FILES] {
+            if data.join(name).exists() {
+                add(&mut zip, &data.join(name), name)?;
+            }
+        }
         for folder in folders {
             add(&mut zip, &data.join(&folder), &folder)?;
         }
@@ -109,6 +117,8 @@ pub fn restore(data: &Path, from: &Path) -> Result<(), String> {
             .filter(|name| {
                 name == Path::new(DATABASE)
                     || name == Path::new(SETTINGS)
+                    || name == Path::new(CONNECTIONS)
+                    || name.starts_with(FILES)
                     || name.starts_with("files")
             })
             .filter(|_| !entry.is_symlink())
@@ -143,6 +153,9 @@ mod tests {
         let mut store = Store::open(&data).unwrap();
         store.publish(&template, "a", "1", false).unwrap();
         std::fs::write(data.join(SETTINGS), "workers = 2").unwrap();
+        std::fs::write(data.join(CONNECTIONS), "{}").unwrap();
+        std::fs::create_dir(data.join(FILES)).unwrap();
+        std::fs::write(data.join(FILES).join("a.csv"), "a").unwrap();
 
         let file = folder.path().join("backup.zip");
         // The store is still open, as a server's would be.
@@ -151,6 +164,8 @@ mod tests {
 
         let again = folder.path().join("again");
         restore(&again, &file).unwrap();
+        assert!(again.join(CONNECTIONS).is_file());
+        assert!(again.join(FILES).join("a.csv").is_file());
         let found = Store::open(&again)
             .unwrap()
             .find("a", None)

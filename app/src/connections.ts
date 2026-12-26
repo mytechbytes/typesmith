@@ -66,6 +66,3 @@ export const writeHeaders = (headers: Record<string, string>) =>
   Object.entries(headers)
     .map(([name, value]) => `${name}: ${value}`)
     .join("\n");
-
-/** A name for data in the document, made from the connection's. */
-export const dataKey = (name: string) => name.replace(/[^\p{L}\p{N}_]+/gu, "_");

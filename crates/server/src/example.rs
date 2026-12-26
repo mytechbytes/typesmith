@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use typesmith_engine::{ParamType, data_fields, data_lists, data_setup};
 
 use crate::render::{ENTRY, schema_of};
-use crate::report::{Parameter, Report};
+use typesmith_connect::report::{Parameter, Report};
 
 fn from_schema(schema: &Value, depth: usize) -> Value {
     let kind = schema.get("type").and_then(Value::as_str);

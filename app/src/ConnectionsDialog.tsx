@@ -3,7 +3,6 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   KINDS,
   blank,
-  dataKey,
   parseHeaders,
   secretLabel,
   writeHeaders,
@@ -14,17 +13,7 @@ import {
   type Source,
 } from "./connections";
 
-interface Preview {
-  text: string;
-  rows: number | null;
-  truncated: boolean;
-}
-
 interface Props {
-  /** The open document, to put data into. */
-  document: number | null;
-  /** The document's data changed. */
-  used: () => void;
   close: () => void;
 }
 
@@ -34,16 +23,13 @@ const exact = { autoCapitalize: "none", autoCorrect: "off", spellCheck: false };
 const NEW: Connection = { name: "", ...blank("json") };
 
 /** The list of saved connections, and the one being edited. */
-export function ConnectionsDialog({ document, used, close }: Props) {
+export function ConnectionsDialog({ close }: Props) {
   const [list, setList] = useState<Saved[]>([]);
   /** The saved name of the connection being edited; none for a new one. */
   const [previous, setPrevious] = useState<string | null>(null);
   const [draft, setDraft] = useState<Connection>(NEW);
   const [headers, setHeaders] = useState("");
   const [secret, setSecret] = useState("");
-  const [query, setQuery] = useState("");
-  const [key, setKey] = useState("");
-  const [preview, setPreview] = useState<Preview | null>(null);
   const [message, setMessage] = useState("");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -61,9 +47,6 @@ export function ConnectionsDialog({ document, used, close }: Props) {
     setPrevious(name);
     setHeaders(connection.type === "rest" ? writeHeaders(connection.headers) : "");
     setSecret("");
-    setQuery("");
-    setKey(dataKey(connection.name));
-    setPreview(null);
     setMessage("");
     setProblem("");
     setRemoving(false);
@@ -96,7 +79,6 @@ export function ConnectionsDialog({ document, used, close }: Props) {
       await load();
       setPrevious(draft.name);
       setSecret("");
-      setKey((old) => old || dataKey(draft.name));
       setMessage("Saved.");
     });
   };
@@ -105,21 +87,6 @@ export function ConnectionsDialog({ document, used, close }: Props) {
     ask(async () => {
       await invoke("connection_test", given);
       setMessage("The connection works.");
-    });
-
-  const look = () =>
-    ask(async () => {
-      setPreview(null);
-      setPreview(await invoke<Preview>("connection_preview", { ...given, query }));
-    });
-
-  const use = () =>
-    ask(async () => {
-      const done = await invoke<boolean>("connection_use", { id: document, name: previous, key, query });
-      if (done) {
-        used();
-        setMessage(`Added to the document's data as ${key}. The Data panel lists its fields.`);
-      }
     });
 
   const remove = () =>
@@ -316,39 +283,6 @@ export function ConnectionsDialog({ document, used, close }: Props) {
               </button>
             </div>
 
-            <h3>Data</h3>
-            {draft.type === "postgres" && (
-              <label className="stacked">
-                Query (one SELECT)
-                <textarea {...exact} rows={3} value={query} placeholder="select * from invoices" onChange={(e) => setQuery(e.target.value)} />
-              </label>
-            )}
-            <div className="buttons">
-              <button type="button" disabled={busy} onClick={look}>
-                Preview
-              </button>
-            </div>
-            {preview && (
-              <>
-                <p className="hint">
-                  {preview.truncated
-                    ? `The first ${preview.rows} rows.`
-                    : preview.rows === null
-                      ? ""
-                      : `${preview.rows} ${preview.rows === 1 ? "row" : "rows"}.`}
-                </p>
-                <pre>{preview.text}</pre>
-              </>
-            )}
-            {document !== null && (
-              <div className="row">
-                {text("Name in the document", key, setKey, { placeholder: "items" })}
-                <button type="button" disabled={busy || changed || !key} onClick={use}>
-                  Use in document
-                </button>
-              </div>
-            )}
-            {document !== null && changed && <p className="hint">Save the connection to use its data in the document.</p>}
           </form>
         </div>
         {problem && <p role="alert">{problem}</p>}

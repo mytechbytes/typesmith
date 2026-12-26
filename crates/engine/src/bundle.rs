@@ -18,6 +18,8 @@ use crate::layout::{Renderer, carried_families, read};
 /// The names the server looks for.
 const ENTRY: &str = "report.typ";
 const MANIFEST: &str = "report.toml";
+/// Where a report file keeps the connections it was designed with.
+pub const CONNECTIONS: &str = "connections.toml";
 
 /// A document and what it needs, as the files of a template folder.
 #[derive(Debug, Default)]
@@ -159,12 +161,14 @@ impl Renderer {
             used_fonts(&page.frame, &mut used);
         }
         let mut fonts = BTreeSet::new();
-        let mut added: Vec<&[u8]> = Vec::new();
         for font in used.iter().filter(|f| !carried.contains(&f.info().family)) {
             fonts.insert(font.info().family.clone());
             // Several fonts may come from one collection file.
             let bytes: &[u8] = font.data();
-            if added.contains(&bytes) {
+            let there = files
+                .iter()
+                .any(|(name, held)| name.starts_with("fonts/") && held.as_slice() == bytes);
+            if there {
                 continue;
             }
             let extension = match bytes.get(..4) {
@@ -172,11 +176,14 @@ impl Renderer {
                 Some(b"ttcf") => "ttc",
                 _ => "ttf",
             };
-            files.insert(
-                format!("fonts/system-{}.{extension}", added.len() + 1),
-                bytes.to_vec(),
-            );
-            added.push(bytes);
+            // Never over a font the folder already has.
+            let free = (1..)
+                .find(|n| {
+                    let start = format!("fonts/system-{n}.");
+                    !files.keys().any(|name| name.starts_with(&start))
+                })
+                .unwrap_or_default();
+            files.insert(format!("fonts/system-{free}.{extension}"), bytes.to_vec());
         }
 
         files.insert(ENTRY.to_owned(), text.as_bytes().to_vec());

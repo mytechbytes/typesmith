@@ -16,11 +16,10 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "net", "sync", "time", "signal"] }
 tokio-postgres = "0.7"
 toml = { version = "1", features = ["preserve_order"] }
+typesmith-connect = { path = "../connect" }
 typesmith-engine = { path = "../engine" }
 zip = { version = "8", default-features = false, features = ["deflate"] }
-
-[dev-dependencies]
-tempfile = "3"

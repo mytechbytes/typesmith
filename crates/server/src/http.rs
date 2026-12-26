@@ -27,12 +27,12 @@ use crate::keys::Permissions;
 use crate::metrics::Metrics;
 use crate::page;
 use crate::pool::Pool;
-use crate::publish::unpack;
+use crate::publish::{strip, unpack};
 use crate::render::{Failure, Job, Kind, Rendered};
-use crate::report::Report;
 use crate::source::{self, Params};
 use crate::store::{State as Version, Store, is_label, is_name};
 use crate::users::TOKEN;
+use typesmith_connect::Report;
 
 pub struct Server {
     pub store: Mutex<Store>,
@@ -381,6 +381,18 @@ fn accept(
     let refused = |e: String| Failure::new(Kind::BadRequest, e);
     let published = unpack(packed, &unpacked, server.max_template_bytes)
         .map_err(refused)
+        .and_then(|()| strip(&unpacked).map_err(refused))
+        .and_then(|()| {
+            // Refused here rather than at the first request for it.
+            let report = Report::load(&unpacked).map_err(refused)?;
+            match report.filter(|r| !server.database.has(&r.connection)) {
+                Some(report) => Err(refused(format!(
+                    "The server has no connection called {}. Add it, then publish again.",
+                    report.connection
+                ))),
+                None => Ok(()),
+            }
+        })
         .and_then(|()| {
             store(server)?
                 .submit(&unpacked, name, version, draft, key)
@@ -391,13 +403,7 @@ fn accept(
 
     let (folder, _) = version_of(server, name, version)?;
     let (request, params) = example(&folder, name).map_err(|e| Failure::new(Kind::Internal, e))?;
-    let warnings: Vec<String> = Report::load(&folder)
-        .ok()
-        .flatten()
-        .filter(|report| !server.database.has(&report.connection))
-        .map(|report| format!("The server has no connection called {}.", report.connection))
-        .into_iter()
-        .collect();
+    let warnings: Vec<String> = Vec::new();
     Ok(json!({
         "template": name,
         "version": version,

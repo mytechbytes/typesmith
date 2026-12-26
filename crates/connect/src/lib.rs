@@ -5,7 +5,9 @@
 
 mod delimited;
 mod postgres;
+pub mod report;
 mod rest;
+mod run;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -50,7 +52,10 @@ pub enum Source {
 }
 
 pub use postgres::Postgres;
+pub use report::{Definition, Report};
+pub use rest::at;
 pub use rest::{Auth, Rest};
+pub use run::{Error, ErrorKind, Origin, TIMEOUT, gather};
 
 fn comma() -> String {
     ",".into()

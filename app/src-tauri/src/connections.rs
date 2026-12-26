@@ -6,25 +6,18 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager};
-use typesmith_connect::{Connection, Limits, Source, fetch, is_name, test};
+use typesmith_connect::{Connection, Limits, Source, is_name, test};
 use typesmith_workspace::write_safely;
 
-use crate::{App, data, files};
+use crate::files;
 
 /// The service the secrets are filed under in the keychain.
 const SERVICE: &str = "TypeSmith Studio";
 
-const PREVIEW: Limits = Limits {
+const TEST: Limits = Limits {
     rows: 100,
     timeout: Duration::from_secs(30),
-};
-
-/// What goes into a document's data.
-const FILL: Limits = Limits {
-    rows: 10_000,
-    timeout: Duration::from_secs(60),
 };
 
 pub struct Connections {
@@ -38,13 +31,6 @@ pub struct Saved {
     connection: Connection,
     /// A password or token is in the keychain for it.
     has_secret: bool,
-}
-
-#[derive(Serialize)]
-pub struct Preview {
-    text: String,
-    rows: Option<usize>,
-    truncated: bool,
 }
 
 impl Connections {
@@ -234,24 +220,7 @@ pub async fn connection_test(
     previous: Option<String>,
 ) -> Result<(), String> {
     let secret = secret_for(&handle, &connection.source, secret, previous.as_deref())?;
-    test(&connection.source, secret.as_deref(), PREVIEW).await
-}
-
-#[tauri::command]
-pub async fn connection_preview(
-    handle: AppHandle,
-    connection: Connection,
-    secret: Option<String>,
-    previous: Option<String>,
-    query: String,
-) -> Result<Preview, String> {
-    let secret = secret_for(&handle, &connection.source, secret, previous.as_deref())?;
-    let found = fetch(&connection.source, secret.as_deref(), &query, PREVIEW).await?;
-    Ok(Preview {
-        rows: found.value.as_array().map(Vec::len),
-        text: serde_json::to_string_pretty(&found.value).map_err(|e| e.to_string())?,
-        truncated: found.truncated,
-    })
+    test(&connection.source, secret.as_deref(), TEST).await
 }
 
 /// A file for a connection to read.
@@ -268,53 +237,37 @@ pub async fn connection_file(handle: AppHandle, csv: bool) -> Result<Option<Stri
         .map(|p| p.to_string_lossy().into_owned()))
 }
 
-/// The document's data with `value` under `key`; other names are kept.
-fn filled(text: Option<&str>, key: &str, value: Value) -> Result<String, String> {
-    let mut data: Map<String, Value> = match text.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(text) => serde_json::from_str(text).map_err(|_| {
-            "The document's data file is not a JSON object. Correct it first.".to_owned()
-        })?,
-        None => Map::new(),
+/// A saved connection and its password or token.
+pub(crate) fn ready(
+    handle: &AppHandle,
+    name: &str,
+) -> Result<Option<(Connection, Option<String>)>, String> {
+    let Some(connection) = handle.state::<Connections>().find(name)? else {
+        return Ok(None);
     };
-    data.insert(key.to_owned(), value);
-    let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
-    Ok(format!("{text}\n"))
-}
-
-/// Puts a saved connection's data into the open document's data, as `key`.
-/// `false` when the document was not saved, so has nowhere to keep it.
-#[tauri::command]
-pub async fn connection_use(
-    handle: AppHandle,
-    id: u32,
-    name: String,
-    key: String,
-    query: String,
-) -> Result<bool, String> {
-    let key = key.trim();
-    if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        return Err("Give it a name of letters, digits and _, such as items.".into());
-    }
-    let connection = handle
-        .state::<Connections>()
-        .find(&name)?
-        .ok_or("Save the connection first.")?;
-    if !data::saved(&handle, id)? {
-        return Ok(false);
-    }
     let secret = if connection.source.takes_secret() {
-        stored(&name)?
+        stored(name)?
     } else {
         None
     };
-    let found = fetch(&connection.source, secret.as_deref(), &query, FILL).await?;
-    if found.truncated {
-        return Err("There are more than 10,000 rows. Ask for fewer.".into());
+    Ok(Some((connection, secret)))
+}
+
+/// Saves a connection that a report file carried, unless the name is taken.
+pub(crate) fn add(
+    handle: &AppHandle,
+    connection: Connection,
+    secret: Option<String>,
+) -> Result<(), String> {
+    let store = handle.state::<Connections>();
+    let _turn = store.changing.lock().unwrap();
+    let name = connection.name.clone();
+    let takes = connection.source.takes_secret();
+    let list = placed(store.read()?, connection, None)?;
+    if let Some(secret) = secret.filter(|s| takes && !s.is_empty()) {
+        keep(&name, Some(&secret))?;
     }
-    let app = handle.state::<App>();
-    let text = data::text(&app, id)?;
-    data::save_data(app, id, filled(text.as_deref(), key, found.value)?)?;
-    Ok(true)
+    store.write(&list)
 }
 
 #[cfg(test)]
@@ -354,14 +307,6 @@ mod tests {
         assert!(store.read().unwrap().is_empty());
         store.write(&[json("sales")]).unwrap();
         assert_eq!(store.find("sales").unwrap(), Some(json("sales")));
-    }
-
-    #[test]
-    fn data_goes_under_its_name_and_the_rest_stays() {
-        let text = filled(Some(r#"{"b":1,"items":[]}"#), "items", Value::from(vec![2])).unwrap();
-        assert_eq!(text, "{\n  \"b\": 1,\n  \"items\": [\n    2\n  ]\n}\n");
-        assert!(filled(None, "a", Value::Null).is_ok());
-        assert!(filled(Some("[1]"), "a", Value::Null).is_err());
     }
 
     /// Writes a made-up entry to the real keychain and removes it.

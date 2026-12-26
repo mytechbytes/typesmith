@@ -11,7 +11,7 @@ use typesmith_engine::{
 };
 use typesmith_workspace::{Tab, write_safely};
 
-use crate::{App, Snapshot, current, files, home, save_tab, snapshot};
+use crate::{App, Snapshot, current, files, home, package, save_tab, snapshot};
 
 #[derive(Serialize)]
 pub struct DataInfo {
@@ -154,9 +154,14 @@ pub(crate) fn text(app: &App, id: u32) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn save_data(app: State<App>, id: u32, text: String) -> Result<(), String> {
+pub fn save_data(handle: AppHandle, id: u32, text: String) -> Result<(), String> {
+    write_data(&handle.state::<App>(), id, &text)?;
+    package::keep(&handle, id)
+}
+
+pub(crate) fn write_data(app: &App, id: u32, text: &str) -> Result<(), String> {
     let workspace = app.workspace.lock().unwrap();
-    store(workspace.tab(id).map_err(|e| e.to_string())?, &text)
+    store(workspace.tab(id).map_err(|e| e.to_string())?, text)
 }
 
 /// Copies a chosen JSON file over the document's data.
@@ -175,7 +180,7 @@ pub async fn load_data(handle: AppHandle, id: u32) -> Result<(), String> {
     let picked = file.into_path().map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&picked)
         .map_err(|e| format!("Could not read {}: {e}", picked.display()))?;
-    save_data(handle.state::<App>(), id, text)
+    save_data(handle.clone(), id, text)
 }
 
 /// Copies a chosen JSON Schema beside the document, to check its data.

@@ -64,7 +64,7 @@ impl Postgres {
         Ok(MakeRustlsConnect::new(config))
     }
 
-    async fn connect(&self, secret: Option<&str>) -> Result<Client, String> {
+    pub(crate) async fn connect(&self, secret: Option<&str>) -> Result<Client, String> {
         if self.host.trim().is_empty() || self.database.trim().is_empty() || self.user.is_empty() {
             return Err("Give the host, database and user.".into());
         }

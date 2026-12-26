@@ -33,7 +33,7 @@ mod symbols;
 mod table;
 mod track;
 
-pub use bundle::Bundle;
+pub use bundle::{Bundle, CONNECTIONS};
 pub use citation::{Citation, Citations, CiteOp, STYLES, citations};
 pub use code::{CODE_FOLDER, Code, CodeKind, CodeOp, DocumentCode, code_files, codes};
 pub use comment::{Comment, CommentOp, Message, comments, without_comments};
@@ -44,7 +44,7 @@ pub use data::{
     data_problems, data_setup, is_date, is_path, typed_field,
 };
 pub use document::{Document, Edit, EditError, Replaced};
-pub use export::{ExportFormat, ExportOptions, Exported, page_numbers, zip};
+pub use export::{ExportFormat, ExportOptions, Exported, page_numbers, unpack, zip};
 pub use find::{Query, find};
 pub use format::{Case, FormatOp, Styles, styles_of};
 pub use fragment::{Block, BlockKind, Run, fragment};

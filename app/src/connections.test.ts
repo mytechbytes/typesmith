@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blank, dataKey, parseHeaders, secretLabel, writeHeaders } from "./connections";
+import { blank, parseHeaders, secretLabel, writeHeaders } from "./connections";
 
 describe("connections", () => {
   it("reads and writes headers", () => {
@@ -12,9 +12,5 @@ describe("connections", () => {
     expect(secretLabel(blank("json"))).toBeNull();
     expect(secretLabel(blank("rest"))).toBeNull();
     expect(secretLabel(blank("postgres"))).toBe("Password");
-  });
-
-  it("makes a data name", () => {
-    expect(dataKey("sales-2026 (old)")).toBe("sales_2026_old_");
   });
 });
